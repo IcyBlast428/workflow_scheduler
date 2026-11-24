@@ -12,7 +12,7 @@ const nextDay={date:'2026-10-04',incremental:false,records:[]};assert.equal(merg
 assert.equal('date' in matrixQuery(true,'2026-10-03','old'),false);
 assert.equal(matrixQuery(false,'2026-10-03').date,'2026-10-03');
 assert.equal(matrixViewMode(undefined,390),'2d');
-assert.equal(matrixViewMode(undefined,1440),'3d');
+assert.equal(matrixViewMode(undefined,1440),'2d');
 assert.equal(matrixViewMode('3d',390),'3d');
 assert.equal(matrixViewMode('invalid',390),'2d');
 assert.equal(emptyExecutionLog('success','missing'),'没有匹配的日志内容。');

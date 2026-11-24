@@ -4,6 +4,7 @@ import os
 import threading
 import uuid
 import pathlib
+from collections import Counter
 
 # BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 项目根路径
 BASE_DIR = pathlib.Path(__file__).resolve().parents[1]  # 项目根路径
@@ -76,6 +77,10 @@ class RunningState:
     def count(self, pid=None):
         with self._lock:
             return sum(pid is None or pid in item for item in self._peddings)
+
+    def counts_by_task(self):
+        with self._lock:
+            return Counter(pid for reservation in self._peddings for pid in reservation)
 
     def claim(self, pid, limit=1, group_name=''):
         with self._lock:

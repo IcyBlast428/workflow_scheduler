@@ -1,7 +1,7 @@
 import {reactive,onScopeDispose} from 'vue';
 import {api} from '../api.js';
 import {scheduleRequest} from '../scheduleForm.js';
-export function useScheduleWorkspace({markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,loadTasks,loadDashboard}) {
+export function useScheduleWorkspace({view,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,loadTasks,loadDashboard}) {
   let scheduleLoadSeq=0,schedulePreviewSeq=0;
   let afterScheduleSaved;
   onScopeDispose(()=>{scheduleLoadSeq++;schedulePreviewSeq++;});
@@ -152,7 +152,10 @@ export function useScheduleWorkspace({markBackendHealthy,handleRequestFailure,re
           ? `保存成功，但生效失败：${data.application.message}。请刷新任务重新应用。`
           : `${taskId} 已生效。`,
       );
-      await Promise.all([loadTasks(), loadDashboard({ silent: true }), onSaved?.()]);
+      const refreshes = [onSaved?.()];
+      if (view.value === 'tasks') refreshes.push(loadTasks());
+      if (view.value === 'dashboard') refreshes.push(loadDashboard({ silent: true }));
+      await Promise.all(refreshes);
     } catch (error) {
       scheduleDialog.error = error.message;
       await handleRequestFailure(error, { toastTitle: '调度策略保存失败' });

@@ -42,8 +42,19 @@ try {
   assert.match(multiple,/id="daily-time-0"[^>]*value="05:05"/);
   assert.match(multiple,/id="daily-time-1"[^>]*value="06:55"/);
   assert.match(multiple,/id="task-memory"[^>]*value="512"/);
+  assert.match(multiple,/原负责人为 责任人/);
+  assert.match(multiple,/<button[^>]*id="schedule-owner"/);
+  assert.doesNotMatch(multiple,/<input[^>]*id="schedule-owner"/,'The owner field accepts directory selections only');
+  assert.match(multiple,/<fieldset[^>]*disabled>/,'A legacy name alone cannot enable notification delivery');
   assert.match(multiple,/数据库配置 · 1 个后续时间点/);
   assert.match(multiple,/05:05:00/);
+  const selectedOwners=await renderDialog({...props,error:'',schedule:{source:'database',form:{
+    owner:'王明、赵宁',owner_ids:['contact-a','contact-b'],owner_email_on_failure:true,
+  }}});
+  assert.match(selectedOwners,/aria-label="移除王明"/);
+  assert.match(selectedOwners,/aria-label="移除赵宁"/);
+  assert.match(selectedOwners,/<input[^>]*type="checkbox"[^>]*checked[^>]*>\s*执行失败或超时时发送错误信息/);
+  assert.doesNotMatch(selectedOwners,/本次将修改/,'Opening a saved multi-owner schedule leaves its draft clean');
   const unsavedDefaults=await renderDialog({...props,error:'',schedule:{
     source:'unconfigured',configured:false,form:{version:0,task_name:'首次配置'},
   }});

@@ -73,11 +73,11 @@ const props = defineProps({userKey:{type:String,default:''},active:Boolean});
 defineEmits(['task', 'execution', 'logs']);
 const canvas=ref(null),data=ref(null),date=ref(''),loading=ref(false),error=ref(''),selectedPid=ref(''),selectedKey=ref(''),focus=ref(false);
 const recordLimit=ref(200);
-const displayMode=ref(matrixViewMode(null,window.innerWidth)),filtersOpen=ref(false);
+const displayMode=ref(matrixViewMode()),filtersOpen=ref(false);
 const live=ref(true),category=ref(''),timeWindow=ref('day'),onlyAbnormal=ref(false);
 const preferenceKey=()=>`wfs:matrix:${props.userKey || 'anonymous'}`;
 let savedCamera;
-function restorePreferences(){const value=readPreference(preferenceKey(),{});displayMode.value=matrixViewMode(value.displayMode,window.innerWidth);category.value=typeof value.category==='string'?value.category:'';timeWindow.value=['day','360','60'].includes(value.timeWindow)?value.timeWindow:'day';onlyAbnormal.value=Boolean(value.onlyAbnormal);savedCamera=value.orientation==='horizontal-time-v1'?value.camera:undefined;scene?.setCamera(savedCamera);}
+function restorePreferences(){const value=readPreference(preferenceKey(),{});displayMode.value=matrixViewMode(value.displayMode);category.value=typeof value.category==='string'?value.category:'';timeWindow.value=['day','360','60'].includes(value.timeWindow)?value.timeWindow:'day';onlyAbnormal.value=Boolean(value.onlyAbnormal);savedCamera=value.orientation==='horizontal-time-v1'?value.camera:undefined;scene?.setCamera(savedCamera);}
 function savePreferences(camera=scene?.getCamera()){writePreference(preferenceKey(),{orientation:'horizontal-time-v1',displayMode:displayMode.value,category:category.value,timeWindow:timeWindow.value,onlyAbnormal:onlyAbnormal.value,camera});}
 let scene=null,serial=0,disposed=false,inFlight=false;
 const allGroups=computed(()=>[...new Set((data.value?.tasks || []).map(task=>task.group))]);

@@ -110,12 +110,11 @@ def _context():
     return config, snapshot
 
 
-def _local_release_available(record):
-    if not record or not record.get('active_version'):
+def _local_release_available(record, data):
+    if not data:
         return False
     try:
-        data = packages.release(record['pid'], record['active_version'])
-        root = packages.release_dir(record['pid'], data['version'])
+        root = packages.release_dir(record['pid'], record['active_version'])
         return (root / 'code' / data['main_file']).is_file() and (root / data['python']).is_file()
     except (KeyError, packages.PackageError):
         return False
@@ -141,21 +140,32 @@ def changes():
     items = []
     paths = {item['path'] for item in inventory.get('tasks', [])}
     remote_ids = {item['pid'] for item in inventory.get('tasks', [])}
+    directories = {}
+    for record in managed.values():
+        location = (record['group_name'], record['folder_name'])
+        directories.setdefault(location, []).append(record)
+    bindings = {(item['pid'], item['path']) for item in config['tasks']}
+    baseline_bindings = {item['pid']: item for item in reversed(config['tasks']) if item['commit']}
+    active = [(pid, record['active_version']) for pid, record in managed.items()
+              if pid in remote_ids and record.get('active_version') and not record.get('deleted_at')]
+    releases = packages.release_records(active)
     for remote in inventory.get('tasks', []):
         record = managed.get(remote['pid'])
         if not remote['discoverable'] and not record:
             continue
         source = (record or {}).get('git_source') or {}
-        explicitly_bound = any(t['pid'] == remote['pid'] and t['path'] == remote['path'] for t in config['tasks'])
+        explicitly_bound = (remote['pid'], remote['path']) in bindings
         # Directory bindings may attach an existing platform task, but must not
         # steal an identity already associated with a different repository.
         foreign_identity = bool(record and (
             (bool(source) and source.get('project_key') != key)
             or (source.get('path') != remote['path'] and not explicitly_bound)))
-        if record and not record.get('deleted_at') and not foreign_identity and source.get('fingerprint') == remote['fingerprint'] and source.get('path') == remote['path'] and _local_release_available(record):
+        local_task = record and not record.get('deleted_at') and not foreign_identity
+        local_release = local_task and _local_release_available(record, releases.get((record['pid'], record.get('active_version'))))
+        if local_release and source.get('fingerprint') == remote['fingerprint'] and source.get('path') == remote['path']:
             continue
-        collision = next((r for r in managed.values() if r['pid'] != remote['pid'] and
-                          r['group_name'] == remote['group_name'] and r['folder_name'] == remote['folder_name']), None)
+        location = (remote['group_name'], remote['folder_name'])
+        collision = next((r for r in directories.get(location, ()) if r['pid'] != remote['pid']), None)
         item = {**{k: v for k, v in remote.items() if k not in ('files', 'discoverable')},
                 'kind': 'update' if record and record.get('active_version') else 'new',
                 'revision': (record or {}).get('revision', 0), 'active_version': (record or {}).get('active_version'),
@@ -181,7 +191,7 @@ def changes():
                                     task_name=owner['task_name'], deleted=bool(owner.get('deleted_at')))
             item['kind'] = 'recover'
             item['error'] = ''
-        elif record and not record.get('deleted_at') and not foreign_identity and not _local_release_available(record):
+        elif local_task and not local_release:
             item['recovery_required'] = True
         items.append(item)
     if complete:
@@ -191,7 +201,7 @@ def changes():
                 # Legacy deployments can establish provenance through an
                 # explicitly confirmed baseline. A missing or mistyped binding
                 # alone is never evidence that the repository deleted a task.
-                binding = next((t for t in config['tasks'] if t['pid'] == record['pid'] and t['commit']), None)
+                binding = baseline_bindings.get(record['pid'])
                 proof = next((i for i in snapshot.get('items', []) if binding and i['kind'] == 'task' and
                               i['pid'] == record['pid'] and i['base'] == binding['commit'] and i['head'] == inventory['sha'] and
                               not i['incomplete'] and any(f['kind'] == 'deleted' and updates._under(f['old_path'], binding['path']) for f in i['files'])), None)

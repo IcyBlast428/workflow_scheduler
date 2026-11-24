@@ -64,15 +64,15 @@
   <section class="runtime-card schedule-metadata">
     <strong>负责人、说明与执行资源</strong>
     <div class="schedule-grid">
-      <div class="form-row">
-        <label for="schedule-owner">负责人</label
-        ><input
-          id="schedule-owner"
-          v-model.trim="form.owner"
-          class="input"
-          maxlength="200"
-        />
-      </div>
+      <ScheduleOwnerPicker
+        :model-value="form.owner_ids"
+        :legacy-owner="legacyOwner"
+        :directory="ownerDirectory"
+        :owner-labels="ownerLabels"
+        :disabled="saving"
+        @load="$emit('load-owners')"
+        @update:model-value="updateOwners"
+      />
       <div class="form-row">
         <label for="task-description">任务说明</label
         ><textarea
@@ -83,6 +83,19 @@
           rows="1"
         ></textarea>
       </div>
+      <fieldset class="owner-email form-row wide" :disabled="saving || !form.owner_ids.length">
+        <legend>负责人邮件</legend>
+        <label class="checkbox-row">
+          <input v-model="form.owner_email_on_success" type="checkbox" />
+          执行成功时发送输出
+        </label>
+        <label class="checkbox-row">
+          <input v-model="form.owner_email_on_failure" type="checkbox" />
+          执行失败或超时时发送错误信息
+        </label>
+        <p v-if="!form.owner_ids.length" class="hint">选择负责人后可启用邮件通知。</p>
+        <p v-else class="hint">保存后，正式执行的日志摘要会按选项发送给已选负责人。</p>
+      </fieldset>
       <div class="form-row">
         <label for="task-memory">内存地址空间上限（MiB）</label
         ><input
@@ -132,9 +145,38 @@
 </div>
 </template>
 <script setup>
+import ScheduleOwnerPicker from './ScheduleOwnerPicker.vue';
+
 // All sections edit the same draft; saving, dirty checks and resets belong to ScheduleDialog.
-defineProps({form:{type:Object,required:true},mainFileOptions:{type:Array,default:()=>[]}});
+const props = defineProps({
+  form: { type: Object, required: true },
+  mainFileOptions: { type: Array, default: () => [] },
+  ownerDirectory: { type: Object, required: true },
+  ownerLabels: { type: Map, required: true },
+  legacyOwner: { type: String, default: '' },
+  saving: Boolean,
+});
+defineEmits(['load-owners']);
+
+function updateOwners(ids) {
+  props.form.owner_ids = ids;
+  if (ids.length === 0) {
+    props.form.owner_email_on_success = false;
+    props.form.owner_email_on_failure = false;
+  }
+}
 </script>
 <style scoped>
 .entry-summary{display:block;padding:10px 12px;min-height:40px;background:var(--panel-soft);border-radius:6px;overflow-wrap:anywhere}.entry-override{margin-top:8px}.entry-override summary{cursor:pointer;color:var(--muted);font-size:13px}.entry-override .hint{line-height:1.6}.field-label{min-height:20px;line-height:20px;font-weight:600}
+.owner-email {
+  min-width: 0;
+  gap: 4px;
+  margin: 0;
+  padding: 4px 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.owner-email legend { padding: 0 4px; color: var(--muted-strong); font-size: 13px; font-weight: 700; }
+.owner-email .hint { margin: 4px 0 0; font-size: 12px; }
+.owner-email:disabled .checkbox-row { color: var(--muted); cursor: default; }
 </style>

@@ -80,6 +80,20 @@ def release(pid, version):
         raise PackageError('版本不存在。', 404)
     return json.loads(rows[0][0])
 
+
+def release_records(pairs):
+    releases = {}
+    if not pairs:
+        return releases
+    with GaussDB() as db:
+        for offset in range(0, len(pairs), 100):
+            batch = pairs[offset:offset + 100]
+            where = ' OR '.join('(pid=? AND version=?)' for _ in batch)
+            params = tuple(value for pair in batch for value in pair)
+            rows = db.execute_query_sql('SELECT pid,version,payload FROM wfs_task_releases WHERE ' + where, params=params)
+            releases.update({(pid, version): json.loads(payload) for pid, version, payload in rows})
+    return releases
+
 def _write_task(record, expected=None):
     """CAS protects registry writes across processes as well as API requests."""
     with GaussDB() as db:
@@ -737,24 +751,25 @@ def discovery(records_by_pid):
     return result
 
 def overview(pid=None):
-    from app.bootstrap.task_loader import discover_task_specs
-    from app.bootstrap.task_loader import _record_maps
-    managed = registry()
-    configurations = _record_maps()
-
-    def display(record):
-        name = (configurations.get(record['pid']) or {}).get('task_name')
-        return {**record, 'task_name': name or record['task_name']}
-    if pid:
-        record = display(task(pid))
-        with GaussDB() as db:
-            rows = db.execute_query_sql('SELECT payload FROM wfs_task_releases WHERE pid=? ORDER BY created_at DESC LIMIT 50', params=(pid,))
-        versions = [json.loads(row[0]) for row in rows]
-        for data in versions:
-            data['file_count'] = len(data.pop('manifest', []))
-        return {'task': record, 'versions': versions, 'limits': limits()}
-    summaries = [display(record) for record in managed.values()]
-    return {'tasks': summaries, 'limits': limits()}
+    query = """SELECT t.revision, t.payload, c.task_name
+               FROM wfs_package_tasks t LEFT JOIN wfs_task_config c ON c.pid=t.pid"""
+    with GaussDB() as db:
+        rows = db.execute_query_sql(query + (' WHERE t.pid=?' if pid else ''), params=(pid,) if pid else None)
+        tasks = []
+        for revision, payload, configured_name in rows:
+            record = json.loads(payload)
+            record['revision'] = int(revision)
+            record['task_name'] = configured_name or record['task_name']
+            tasks.append(record)
+        if not pid:
+            return {'tasks': tasks, 'limits': limits()}
+        if not tasks:
+            raise PackageError('任务尚未纳入版本管理。', 404)
+        rows = db.execute_query_sql('SELECT payload FROM wfs_task_releases WHERE pid=? ORDER BY created_at DESC LIMIT 50', params=(pid,))
+    versions = [json.loads(row[0]) for row in rows]
+    for data in versions:
+        data['file_count'] = len(data.pop('manifest', []))
+    return {'task': tasks[0], 'versions': versions, 'limits': limits()}
 
 def preview(pid, version, filename=None):
     data = release(pid, version)
@@ -808,12 +823,32 @@ def preview(pid, version, filename=None):
 
 def download(pid, version):
     data = release(pid, version)
-    result = io.BytesIO()
-    with zipfile.ZipFile(result, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-        for item in data['manifest']:
-            path = release_dir(pid, version) / 'code' / item['path']
-            if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != item['sha256']:
-                raise PackageError('版本文件校验失败。', 409)
-            archive.write(path, item['path'])
-    result.seek(0)
-    return result
+    root = release_dir(pid, version) / 'code'
+    if root.is_symlink():
+        raise PackageError('版本文件校验失败。', 409)
+    resolved_root = root.resolve()
+    result = tempfile.SpooledTemporaryFile(max_size=8 * 1024**2, mode='w+b')
+    try:
+        with zipfile.ZipFile(result, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for item in data['manifest']:
+                path = root / item['path']
+                if path.is_symlink() or not path.resolve().is_relative_to(resolved_root):
+                    raise PackageError('版本文件校验失败。', 409)
+                checksum = hashlib.sha256()
+                with path.open('rb') as source:
+                    info = zipfile.ZipInfo.from_file(path, item['path'])
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    with archive.open(info, 'w') as member:
+                        while chunk := source.read(1024 * 1024):
+                            checksum.update(chunk)
+                            member.write(chunk)
+                if checksum.hexdigest() != item['sha256']:
+                    raise PackageError('版本文件校验失败。', 409)
+        result.seek(0)
+        return result
+    except OSError as exc:
+        result.close()
+        raise PackageError('无法读取或打包版本文件。', 409) from exc
+    except BaseException:
+        result.close()
+        raise

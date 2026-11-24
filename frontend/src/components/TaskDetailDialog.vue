@@ -1,6 +1,12 @@
 <template>
   <ModalShell :open="Boolean(pid)" :label="`任务详情：${data.task_name || pid}`" panel-class="task-detail-modal task-workbench" backdrop-class="task-workbench-backdrop" @close="close">
-      <header class="modal-head"><h3>任务详情：{{ data.task_name || pid }}</h3><button class="btn icon-only" title="关闭" aria-label="关闭" @click="close">×</button></header>
+      <header class="modal-head task-detail-head">
+        <h3>任务详情：{{ data.task_name || pid }}</h3>
+        <div class="task-detail-head-actions">
+          <button v-if="permitted('schedule')" class="btn" type="button" :disabled="data.pid !== pid" @click="editSchedule">编辑调度</button>
+          <button class="btn icon-only" type="button" title="关闭" aria-label="关闭" @click="close">×</button>
+        </div>
+      </header>
       <div class="modal-body task-detail-body">
         <section v-if="data.pid" class="workbench-summary" aria-label="任务运行摘要">
           <div><small>调度状态</small><strong>{{ scheduleStatus }}</strong></div>
@@ -8,7 +14,6 @@
           <div>
             <small>下次执行</small>
             <strong>{{ displayDateTime(data.diagnostics?.next_run_time, '未安排') }}</strong>
-            <button v-if="tab !== 'schedule' && permitted('schedule')" class="btn next-run-edit" type="button" @click="editSchedule">编辑调度</button>
           </div>
           <div><small>当前代码版本</small><strong class="mono" :title="data.current_version">{{ data.current_version?.slice(0,12) || '未记录' }}</strong></div>
         </section>
@@ -25,7 +30,8 @@
         <p v-if="linkError" class="hint" role="status">{{ linkError }}</p>
         <LoadingStatus :active="loading || (tab === 'source' && sourceLoading) || (tab === 'flow' && flowLoading)" :label="tab === 'source' && sourceLoading ? '正在读取任务文件…' : tab === 'flow' && flowLoading ? '正在分析任务执行流程…' : '正在更新任务详情…'" />
         <div v-if="error" class="inline-alert danger" role="alert">{{ error }}</div>
-        <div class="detail-panels" :aria-busy="loading">
+        <div v-if="sectionErrors[tab]" class="inline-alert danger" role="alert">{{ sectionErrors[tab] }}</div>
+        <div class="detail-panels" :aria-busy="loading || sectionLoading[tab]">
         <div v-show="tab === 'description'" role="tabpanel" :id="`${dialogId}-panel-description`" :aria-labelledby="`${dialogId}-description`" tabindex="0" class="detail-tab-panel" aria-label="说明与配置">
           <dl class="task-metadata" aria-label="任务配置信息">
             <div><dt>负责人</dt><dd>{{ data.schedule?.form?.owner || '未填写' }}</dd></div>
@@ -46,22 +52,21 @@
         </div>
         <div v-if="tab === 'schema'" class="detail-tab-panel"><TaskSchema :pid="pid" :editable="permitted('publish')" :confirm="confirm" /></div>
         <div v-show="tab === 'runs'" role="tabpanel" :id="`${dialogId}-panel-runs`" :aria-labelledby="`${dialogId}-runs`" tabindex="0" class="table-wrap detail-tab-panel" aria-label="执行记录"><table><thead><tr><th>执行编号</th><th>状态</th><th>来源 / 操作人</th><th>时间 / 耗时</th><th>操作</th></tr></thead><tbody>
-          <tr v-for="run in data.runs || []" :key="run.run_id"><td class="mono">{{ run.run_id.slice(0,12) }}</td><td><span class="tag" :class="statusClass(run.status)">{{ statusLabel(run.status) }}</span><small class="cell-subtitle">{{ run.reason }}</small></td><td>{{ ({manual:'手动',trial:'试运行',retry:'自动重试',backfill:'业务日期补跑'})[run.source] || '自动调度' }} / {{ run.actor }}</td><td :title="run.created_at">{{ displayDateTime(run.created_at) }}<small class="cell-subtitle">{{ duration(run) }}</small></td><td><button class="btn" @click="selectedRun = run.run_id">查看执行</button></td></tr>
-        </tbody></table><p v-if="!data.runs?.length" class="hint">还没有新版本的执行记录；旧历史可在执行记录中查看。</p></div>
+          <tr v-for="run in sections.runs || []" :key="run.run_id"><td class="mono">{{ run.run_id.slice(0,12) }}</td><td><span class="tag" :class="statusClass(run.status)">{{ statusLabel(run.status) }}</span><small class="cell-subtitle">{{ run.reason }}</small></td><td>{{ executionSource(run) }} / {{ run.actor }}</td><td :title="run.created_at">{{ displayDateTime(run.created_at) }}<small class="cell-subtitle">{{ duration(run) }}</small></td><td><button class="btn" @click="selectedRun = run.run_id">查看执行</button></td></tr>
+        </tbody></table><p v-if="sections.runs && !sections.runs.length" class="hint">还没有新版本的执行记录；旧历史可在执行记录中查看。</p></div>
         <div v-if="tab === 'releases' && permitted('publish')" role="tabpanel" :id="`${dialogId}-panel-releases`" :aria-labelledby="`${dialogId}-releases`"><TaskReleaseDialog embedded :pid="pid" :allow-operations="canManage" :confirm="confirm" @changed="load" @execution="selectedRun=$event;tab='runs'" /></div>
         <div v-if="tab === 'connections' && canManage" role="tabpanel" :id="`${dialogId}-panel-connections`" :aria-labelledby="`${dialogId}-connections`"><TaskConnections :pid="pid" :confirm="confirm" /></div>
         <div v-if="tab === 'schedule' && permitted('schedule')" role="tabpanel" :id="`${dialogId}-panel-schedule`" :aria-labelledby="`${dialogId}-schedule`" tabindex="0" class="detail-tab-panel">
           <div class="schedule-entry">
             <strong>{{ scheduleRule || '尚未配置调度规则' }}</strong>
-            <button class="btn primary" type="button" @click="editSchedule">编辑调度</button>
           </div>
         </div>
         <div v-if="tab === 'operations' && canManage" role="tabpanel" :id="`${dialogId}-panel-operations`" :aria-labelledby="`${dialogId}-operations`"><TaskOperations :pid="pid" :confirm="confirm" @execution="selectedRun=$event;tab='runs'" /></div>
-        <div v-if="tab === 'runs' && selectedRun"><ExecutionDialog embedded :run-id="selectedRun" @close="selectedRun = ''" /></div>
+        <div v-if="tab === 'runs' && selectedRun"><ExecutionDialog embedded :run-id="selectedRun" :can-replay="canManage" :replay-pending="replayPending" @replay="$emit('replay', $event)" @close="selectedRun = ''" /></div>
         <div v-show="tab === 'versions'" role="tabpanel" :id="`${dialogId}-panel-versions`" :aria-labelledby="`${dialogId}-versions`" tabindex="0" class="table-wrap detail-tab-panel" aria-label="配置历史"><table><thead><tr><th>版本</th><th>修改人</th><th>时间</th><th>操作</th></tr></thead><tbody>
-          <tr v-for="item in data.versions || []" :key="item.version"><td>{{ item.version }}</td><td>{{ item.changed_by }}</td><td :title="item.changed_at">{{ displayDateTime(item.changed_at) }}</td><td><button v-if="permitted('schedule')" class="btn" :disabled="restoring" @click="restore(item.version)">恢复此配置</button></td></tr>
+          <tr v-for="item in sections.versions || []" :key="item.version"><td>{{ item.version }}</td><td>{{ item.changed_by }}</td><td :title="item.changed_at">{{ displayDateTime(item.changed_at) }}</td><td><button v-if="permitted('schedule')" class="btn" :disabled="restoring" @click="restore(item.version)">恢复此配置</button></td></tr>
         </tbody></table><p class="hint">恢复会生成新版本，不删除历史；沿用该版本的调度启用状态。</p></div>
-        <div v-show="tab === 'audit'" role="tabpanel" :id="`${dialogId}-panel-audit`" :aria-labelledby="`${dialogId}-audit`" tabindex="0" class="table-wrap detail-tab-panel" aria-label="操作记录"><table><thead><tr><th>操作人</th><th>操作</th><th>结果</th><th>时间</th></tr></thead><tbody><tr v-for="(item,index) in data.audit || []" :key="index"><td>{{ item.actor }}</td><td>{{ actionLabel(item.action) }}</td><td>{{ item.outcome === 'success' ? '成功' : '失败' }}</td><td :title="item.created_at">{{ displayDateTime(item.created_at) }}</td></tr></tbody></table></div>
+        <div v-show="tab === 'audit'" role="tabpanel" :id="`${dialogId}-panel-audit`" :aria-labelledby="`${dialogId}-audit`" tabindex="0" class="table-wrap detail-tab-panel" aria-label="操作记录"><table><thead><tr><th>操作人</th><th>操作</th><th>结果</th><th>时间</th></tr></thead><tbody><tr v-for="(item,index) in sections.audit || []" :key="index"><td>{{ item.actor }}</td><td>{{ actionLabel(item.action) }}</td><td>{{ item.outcome === 'success' ? '成功' : '失败' }}</td><td :title="item.created_at">{{ displayDateTime(item.created_at) }}</td></tr></tbody></table></div>
         <div v-if="flowVisited" v-show="tab === 'flow'" role="tabpanel" :id="`${dialogId}-panel-flow`" :aria-labelledby="`${dialogId}-flow`" tabindex="0" class="detail-tab-panel"><TaskFlowViewer :key="pid" :pid="pid" :revision="flowRevision" @source="showFlowSource" @loading="flowLoading=$event" /></div>
         <div v-if="sourceVisited" v-show="tab === 'source'" role="tabpanel" :id="`${dialogId}-panel-source`" :aria-labelledby="`${dialogId}-source`" tabindex="0" class="detail-tab-panel"><TaskSourceViewer :key="pid" :pid="pid" :location="sourceLocation" :show-loading-status="false" @loading="sourceLoading = $event" /></div>
         </div>
@@ -80,14 +85,38 @@ import ModalShell from './ModalShell.vue';
 import { defineAsyncComponent, computed, onMounted, onBeforeUnmount, ref, watch, nextTick, useId } from 'vue';
 import { api } from '../api';
 import {confirmUnsaved} from '../composables/useUnsavedChanges';
-import { statusLabel, actionLabel, statusClass } from '../executionLabels';
+import { statusLabel, actionLabel, statusClass, executionSource } from '../executionLabels';
 import TaskSourceViewer from './TaskSourceViewer.vue';
 import TaskFlowViewer from './TaskFlowViewer.vue';
 import LoadingStatus from './LoadingStatus.vue';
 import {typeOptions} from '../scheduleForm';
-const props = defineProps({ pid: {type:String,default:''}, canManage:Boolean, confirm:Function });
-const emit = defineEmits(['close','execution','confirmRestore','packages','schedule']);
+const props = defineProps({ pid: {type:String,default:''}, canManage:Boolean, confirm:Function, replayPending:Boolean });
+const emit = defineEmits(['close','execution','confirmRestore','packages','schedule','replay']);
 const data = ref({}), tab = ref('description'), error = ref(''), loading = ref(false), restoring = ref(false);
+const sections = ref({}), sectionErrors = ref({}), sectionLoading = ref({});
+const sectionReaders = {
+  runs: pid => api.runs(pid),
+  versions: pid => api.taskDetail(pid, 'versions'),
+  audit: pid => api.taskDetail(pid, 'audit'),
+};
+let sectionGeneration = 0;
+async function loadSection(id, force = false) {
+  const pid = props.pid;
+  if (!pid || data.value.pid !== pid || !sectionReaders[id] || sectionLoading.value[id]) return;
+  if (!force && sections.value[id]) return;
+  const generation = sectionGeneration;
+  sectionLoading.value[id] = true;
+  sectionErrors.value[id] = '';
+  try {
+    const records = await sectionReaders[id](pid);
+    if (generation === sectionGeneration) sections.value[id] = records;
+  } catch (err) {
+    if (generation === sectionGeneration) sectionErrors.value[id] = err.message;
+  } finally {
+    if (generation === sectionGeneration) sectionLoading.value[id] = false;
+  }
+}
+watch(tab, id => loadSection(id));
 const latestCompleted=computed(()=>data.value.runs?.find(run=>!['queued','running'].includes(run.status) && run.source!=='trial'));
 const scheduleStatus=computed(()=>data.value.configuration_error?'配置异常':data.value.schedule?.application?.status==='failed'?'生效失败':data.value.schedule?.application?.status==='pending'?'待生效':!data.value.schedule?.configured?'未配置':data.value.schedule.enabled?'已启用':'已暂停');
 const scheduleTypes = Object.values(typeOptions).flat();
@@ -159,7 +188,16 @@ let generation = 0;
 async function load() {
   if (!props.pid) return;
   const seq = ++generation; loading.value = true;
-  try { const result = await api.taskDetail(props.pid); if (seq === generation) { data.value = result; error.value = ''; if(flowVisited.value)flowRevision.value++; await restoreLocation(); } }
+    try {
+      const result = await api.taskDetail(props.pid);
+      if (seq === generation) {
+        data.value = result;
+        error.value = '';
+        if (flowVisited.value) flowRevision.value++;
+        await restoreLocation();
+        if (seq === generation) await loadSection(tab.value, true);
+      }
+    }
   catch (err) { if (seq === generation) error.value = err.message; }
   finally { if (seq === generation) loading.value = false; }
 }
@@ -178,8 +216,8 @@ function editSchedule() {
   }, () => props.pid === pid ? load() : undefined);
 }
 function restore(version) { emit('confirmRestore', {pid:props.pid, restore_version:version, version:data.value.schedule.version, done:load}); }
-watch(() => props.pid, () => { generation++; selectedRun.value=''; tab.value = 'description'; sourceVisited.value = false; sourceLoading.value = false; flowVisited.value=false;flowRevision.value=0;flowLoading.value=false;sourceLocation.value=null;data.value = {}; linkCopied.value=false;linkError.value=''; error.value = ''; loading.value = false; load(); }, {immediate:true});
-onBeforeUnmount(() => {generation++;window.removeEventListener('hashchange',restoreLocation);});
+watch(() => props.pid, () => { generation++; sectionGeneration++; sections.value={}; sectionErrors.value={}; sectionLoading.value={}; selectedRun.value=''; tab.value = 'description'; sourceVisited.value = false; sourceLoading.value = false; flowVisited.value=false;flowRevision.value=0;flowLoading.value=false;sourceLocation.value=null;data.value = {}; linkCopied.value=false;linkError.value=''; error.value = ''; loading.value = false; load(); }, {immediate:true});
+onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListener('hashchange',restoreLocation);});
 </script>
 
 <style>
@@ -198,14 +236,12 @@ onBeforeUnmount(() => {generation++;window.removeEventListener('hashchange',rest
 .task-metadata{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px 24px;margin:4px 0 20px;padding-bottom:20px;border-bottom:1px solid var(--line)}
 .task-metadata>div{min-width:0}.task-metadata dt{font-size:12px;color:var(--muted);margin-bottom:6px}.task-metadata dd{margin:0;font-size:14px;line-height:1.6;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .task-description{padding:0 0 20px;border-bottom:1px solid var(--line)}.task-description>h4{font-size:13px;color:var(--muted);margin:0 0 12px}.quiet-notifications{font-size:12px;padding-top:12px;border-top:1px solid var(--line)}
+.task-detail-head { flex-direction: row; align-items: center; gap: 12px; }
+.task-detail-head h3 { min-width: 0; overflow-wrap: anywhere; }
+.task-detail-head-actions { display: flex; align-items: center; flex: none; gap: 8px; }
+.task-detail-head-actions .btn { white-space: nowrap; }
 .workbench-summary > div { align-content: start; }
-.next-run-edit { justify-self: start; min-height: 36px; padding: 4px 10px; }
 .schedule-entry {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius);

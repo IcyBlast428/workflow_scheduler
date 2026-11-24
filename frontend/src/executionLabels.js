@@ -3,6 +3,10 @@ export const statusLabels = {
   timed_out: '超时或资源终止', cancelled: '已取消', interrupted: '重启中断', skipped: '已跳过', missed:'错过调度窗口', unknown:'未知',pending:'待执行',
 };
 export function statusLabel(status) { return statusLabels[status] || status || '未知'; }
+export function executionSource(record) {
+  if (record.replay_of) return record.source === 'trial' ? '历史试运行重跑' : '历史重跑';
+  return ({manual:'手动',trial:'试运行',retry:'自动重试',backfill:'业务日期补跑'})[record.source] || '自动调度';
+}
 export function emptyExecutionLog(status, search = '') {
   if (search) return '没有匹配的日志内容。';
   if (status && !['queued', 'running'].includes(status)) return '本次执行没有日志输出。';
@@ -25,6 +29,13 @@ export function exitLabel(state) {
 }
 export function canTrigger(row) {
   return row.state !== 'invalid' && (row.running_instances || 0) < (row.max_instances || 1);
+}
+export function callTaskTitle(row) {
+  if (row.state === 'invalid') return '入口文件或任务配置错误，不能手动触发';
+  if (!canTrigger(row)) return '并发名额已满，请等待正在运行的实例结束';
+  if (!row.schedule_configured) return '尚未配置调度，也可以手动执行一次';
+  if (row.state === 'pause') return '暂停任务也可以手动执行一次';
+  return '立即执行一次任务';
 }
 export function actionLabel(action) {
   const packages = {package_upload:'上传任务包',package_import:'导入任务版本',package_prepare:'检查任务依赖',package_publish:'发布任务版本',package_rollback:'回滚任务代码',package_trash:'任务移入回收站',package_restore:'恢复任务'};

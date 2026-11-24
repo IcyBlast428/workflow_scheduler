@@ -101,6 +101,7 @@ export const api = {
   saveOperationalPolicy(kind,body,pid='') { return request(`/api/admin/operational/policy/${kind}`,{method:'POST',params:{pid},body}); },
   cancelExecutionRequest(id) {return request('/api/admin/operational/requests',{method:'POST',body:{action:'cancel',id}});},
   executionRequests(pid='') { return request('/api/admin/operational/requests',{params:{pid}}); },
+  replayPreview(run_id) { return request('/api/admin/operational/replay-preview', {params:{run_id}}); },
   // 同一会话、任务和执行上下文复用请求编号，让结果不确定后的重试取回原回执。
   // 仅成功或明确拒绝时清除；网络超时保留编号，避免下一次点击启动重复任务。
   async submitExecutionRequest(pid,body) {
@@ -183,6 +184,9 @@ export const api = {
   taskSchedule(params) {
     return request('/api/taskinfo/schedule', { params });
   },
+  taskOwners(pid) {
+    return request('/api/taskinfo/owners', { params: { pid } });
+  },
   previewTaskSchedule(payload) {
     return request('/api/taskinfo/schedule', { method: 'POST', body: payload });
   },
@@ -221,7 +225,7 @@ export const api = {
     const data = await request('/api/taskinfo/call_task', { method: 'POST', params, body: { request_id: requestId } });
     sessionStorage.removeItem(storageKey); return data;
   },
-  taskDetail(pid) { return request('/api/taskinfo/detail', { params: { pid } }); },
+  taskDetail(pid, section = 'summary') { return request('/api/taskinfo/detail', { params: { pid, section } }); },
   taskFlow(pid) { return request('/api/taskinfo/flow', { params: { pid }, timeout: 30000 }); },
   executionMatrix(params = {}) { return request('/api/taskinfo/matrix', { params, timeout: 30000 }); },
   recentExecutionMatrix(limit) { return request('/api/taskinfo/matrix-recent', {params:{limit},timeout:30000}); },

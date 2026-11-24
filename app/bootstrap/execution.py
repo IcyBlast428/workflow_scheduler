@@ -111,6 +111,8 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
     try:
         current = read_run(run_id)
         provenance = execution_version(path, python_executable)
+        if current.get('expected_entry_sha256') and provenance['entry_sha256'] != current['expected_entry_sha256']:
+            raise ValueError('历史入口校验值已变化。')
         update_run(run_id, code_version=provenance, start_delay_seconds=max(0,(start-datetime.datetime.fromisoformat(current.get('scheduled_time') or current['created_at'])).total_seconds()))
         if runnings.is_cancelled(reservation):
             state, output = -15, 'Task stopped before execution.'
@@ -125,10 +127,12 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
             from app.bootstrap.operational_policy import load as operational_policy
             runtime_policy=operational_policy('task',PID)
             import json
-            run_context=read_run(run_id)
-            child_env['WFS_PARAMETERS_JSON']=json.dumps(run_context.get('parameters',runtime_policy['parameters']),ensure_ascii=True)
-            child_env['WFS_BUSINESS_DATE']=run_context.get('business_date','')
-            child_env['WFS_EXECUTION_SOURCE']=run_context.get('source','scheduled')
+            parameters = current.get('parameters', runtime_policy['parameters'])
+            business_date = current.get('business_date') or ''
+            child_env['WFS_PARAMETERS_JSON'] = json.dumps(parameters, ensure_ascii=True)
+            child_env['WFS_BUSINESS_DATE'] = business_date
+            child_env['WFS_EXECUTION_SOURCE'] = current.get('original_source') or current.get('source', 'scheduled')
+            context_used = {'parameters': parameters, 'business_date': business_date}
             child_env['PYTHONIOENCODING'] = 'utf-8'
             if provenance.get('task_release'):
                 child_env['PYTHONDONTWRITEBYTECODE'] = '1'
@@ -151,14 +155,17 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
             for key in ('WFS_SECRET_KEY', 'WFS_CONNECTIONS_KEY', 'WFS_TASK_DATABASE_KEY', 'WFS_ADMIN_PASSWORD_HASH', 'WFS_USERS_JSON','WFS_GITLAB_WEBHOOK_TOKEN'):
                 child_env.pop(key, None)
             restricted = admission.connection_environment(PID)
-            if run_context.get('source')=='trial':
+            if current.get('source')=='trial':
                 from app.bootstrap.connection_settings import business_profile
+                mapping = current.get('test_connections', runtime_policy['test_connections'])
+                context_used['test_connections'] = mapping
                 selected={}
-                for original,test in runtime_policy['test_connections'].items():
+                for original,test in mapping.items():
                     profile=business_profile(test)
                     if not profile or not profile.get('enabled',True): raise ValueError('测试连接不可用：'+test)
                     selected[original]={**profile,'id':original}
                 restricted=json.dumps(selected,ensure_ascii=True)
+            update_run(run_id, persist=False, **context_used)
             child_env.pop('WFS_TASK_CONNECTIONS_JSON', None)
             if restricted is not None:
                 allowed_env = {'PATH','HOME','USER','LOGNAME','LANG','LC_ALL','LC_CTYPE','TZ',

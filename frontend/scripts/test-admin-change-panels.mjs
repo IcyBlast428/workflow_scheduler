@@ -124,6 +124,20 @@ try {
   assert.equal(release.state.error.value, '');
   assert.deepEqual(release.state.quotas.value, [{ group: 'current', limit: 3 }]);
 
+  release.state.quotas.value[0].limit = 7;
+  release.props.section = 'release';
+  const readRelease = release.state.load();
+  requests.shift().resolve({ revision: 2, branches: ['main'] });
+  await readRelease;
+  release.state.branches.value = 'production';
+  release.props.section = 'runtime';
+  await release.state.load();
+  assert.equal(release.state.quotas.value[0].limit, 7, 'Retain an edited quota across sections');
+  release.props.section = 'release';
+  await release.state.load();
+  assert.equal(release.state.branches.value, 'production', 'Retain the release draft independently');
+  assert.equal(requests.length, 0);
+
   const storage = await setup('storage');
   assert.deepEqual(requests.map(r => r.kind), ['backup']);
   requests.shift().resolve({ backup: { path: 'archive.zip' } });

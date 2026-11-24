@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { api, setToken } from '../src/api.js';
 import { createRequestId } from '../src/requestId.js';
+import { useTaskActions } from '../src/composables/useTaskActions.js';
 
 const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
 const values = new Map();
@@ -50,6 +51,24 @@ try {
       assert.notEqual(failed, calls.at(-1).request_id);
     }
   }
+  // Exercise the actual history button: a lost acknowledgement must keep the receipt.
+  const attempts = [], opened = [];
+  const actions = useTaskActions({
+    view: { value: 'matrix' }, requestConfirm: async () => true,
+    handleRequestFailure() {}, markBackendHealthy() {}, pushToast() {},
+    openExecution: id => opened.push(id),
+  });
+  globalThis.fetch = async (_url, options) => {
+    attempts.push(JSON.parse(options.body).request_id);
+    if (attempts.length === 1) throw new Error('response lost');
+    return { ok: true, headers: {get: () => 'application/json'},
+      json: async () => ({code: 20000, data: {run_id: 'accepted', replayed: true}}) };
+  };
+  await actions.retryExecution({pid: 'history-task'});
+  await actions.retryExecution({pid: 'history-task'});
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0], attempts[1]);
+  assert.deepEqual(opened, ['accepted']);
   useCrypto(undefined);
   assert.throws(createRequestId, /新版 Chrome 或 Edge/);
 } finally {

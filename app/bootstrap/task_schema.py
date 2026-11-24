@@ -16,8 +16,15 @@ def spec(pid):
         raise ValueError('任务不存在或已删除。')
     return item
 
-def tags_all():
+def tags_all(pids=None):
+    if pids is not None and not pids:
+        return {}
     with admission.store() as db:
+        if pids is not None:
+            keys = tuple('tags:' + pid for pid in pids)
+            placeholders = ','.join('?' for _ in keys)
+            return {k[5:]: json.loads(v) for k, v in db.execute(
+                f'SELECT key,payload FROM settings WHERE key IN ({placeholders})', keys)}
         return {k[5:]: json.loads(v) for k, v in db.execute("SELECT key,payload FROM settings WHERE key LIKE 'tags:%'")}
 
 def tags(pid):

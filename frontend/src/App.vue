@@ -164,6 +164,7 @@
           type="button"
           :title="item.label"
           :aria-label="item.label"
+          :aria-describedby="item.id === 'gitlab' && unreadUpdates ? 'gitlab-unread' : undefined"
           :aria-current="activeNav.id === item.id ? 'page' : undefined"
           @mouseenter="showNavHint(item, $event)"
           @mouseleave="navHint = null"
@@ -180,6 +181,7 @@
             </svg>
           </span>
           <span class="nav-label">{{ item.label }}</span>
+          <span v-if="item.id === 'gitlab' && unreadUpdates" id="gitlab-unread" class="nav-unread" :aria-label="`${unreadUpdates} 项未读更新`">{{ unreadUpdates }}</span>
         </button>
       </nav>
       <div class="sidebar-account">
@@ -202,10 +204,8 @@
           <strong>{{ activeNav.label }}</strong>
           <span>{{ canManage ? activeNav.description : user.roles.includes('maintainer') ? '任务维护工作区 · 按授权操作' : '用户工作区 · 只读查看任务' }}</span>
         </div>
-        <div class="top-actions">
-          <button v-if="canManage" class="btn" type="button" @click="switchView('gitlab')">代码更新<span v-if="gitlabSummary?.unread && gitlabSummary.count"> · {{ gitlabSummary.count }}</span></button>
-          <button v-if="canManage && (!backendStatus.reachable || Object.values(backendStatus.components || {}).some(item => item.status === 'unavailable'))" class="btn warning" @click="switchView('systemLogs')">查看平台事件</button>
-
+        <div v-if="canManage && (!backendStatus.reachable || Object.values(backendStatus.components || {}).some(item => item.status === 'unavailable'))" class="top-actions">
+          <button class="btn warning" @click="switchView('systemLogs')">查看平台事件</button>
         </div>
       </header>
 
@@ -279,14 +279,13 @@
             :favorites="favorites"
             :only-favorites="onlyFavorites"
             :batch-busy="batchBusy"
-            :busy="busy"
             :pending-actions="pendingActions"
             :can-manage="canManage"
             :can-operate="canOperate"
             :can-publish="canPublish"
             @release="openPackages"
             @gitlab="switchView('gitlab')"
-            @search="loadTasks(true)"
+            @search="searchTasks()"
             @reset="resetTaskFilters"
             @page="setTaskPage"
             @page-size="setTaskPageSize"
@@ -302,10 +301,7 @@
             @call="handleCallTask"
             @schedule="openScheduleDialog"
             @log="openLatestLog"
-            @favorites-only="
-              onlyFavorites = $event;
-              loadTasks(true);
-            "
+            @favorites-only="setFavoritesOnly"
           />
         </template>
 
@@ -392,6 +388,8 @@
     :pid="detailPid"
     :confirm="requestConfirm"
     :can-manage="canManage"
+    :replay-pending="replayPending"
+    @replay="replayExecution"
     @close="detailPid = ''"
     @schedule="openScheduleDialog"
     @execution="openExecution"
@@ -403,6 +401,9 @@
     :initial-execution="executionInitial"
     :can-operate="canOperate"
     :retrying="retryingExecution"
+    :can-replay="canManage"
+    :replay-pending="replayPending"
+    @replay="replayExecution"
     @retry="retryExecution"
     @close="executionRunId = ''"
   />
@@ -511,7 +512,6 @@ const matrixTab = ref(readRoute(window.location.hash).params.get('tab') || 'rece
 const packagePid = ref('');
 const mobileNavOpen = ref(false);
 const loginLoading = ref(false);
-const busy = ref(false);
 const detailPid = ref('');
 const executionRunId = ref('');
 const executionInitial = ref(null);
@@ -542,6 +542,7 @@ const canManage = computed(() => user.roles.includes('admin'));
 const canPublish = computed(() => canManage.value || user.taskAccess.capabilities.includes('publish'));
 const gitlabEnabled = computed(() => Boolean(token.value) && canManage.value);
 const { summary: gitlabSummary, showReminder: showGitlabReminder, accept: acceptGitlabState, dismiss: dismissGitlabReminder } = useGitlabUpdates(gitlabEnabled);
+const unreadUpdates = computed(() => gitlabSummary.value?.unread ? gitlabSummary.value.count : 0);
 const canOperate = computed(() => canManage.value || user.roles.includes('maintainer'));
 const visibleNavItems = computed(() =>
   navItems.filter(
@@ -560,6 +561,8 @@ const {
   loadTasks,
   loadGroups,
   resetTaskFilters,
+  searchTasks,
+  setFavoritesOnly,
   setTaskOverview,
   setTaskPage,
   setTaskPageSize,
@@ -620,8 +623,8 @@ const modal = reactive({
   record: null,
 });
 
-const {scheduleDialog,openScheduleDialog,closeScheduleDialog,previewSchedule,saveSchedule}=useScheduleWorkspace({markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,loadTasks,loadDashboard});
-const {pendingActions,retryingExecution,canCallTask,callTaskTitle,editTask,handleCallTask,pauseTask,retryExecution,confirmRestore}=useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,openExecution});
+const {scheduleDialog,openScheduleDialog,closeScheduleDialog,previewSchedule,saveSchedule}=useScheduleWorkspace({view,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,loadTasks,loadDashboard});
+const {pendingActions,retryingExecution,replayPending,editTask,handleCallTask,pauseTask,retryExecution,replayExecution,confirmRestore}=useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,openExecution});
 
 const activeNav = computed(
   () => navItems.find((item) => item.id === (['queue','taskLogs'].includes(view.value)?'matrix':['connections','repository'].includes(view.value)?'admin':view.value)) || navItems[0],
@@ -741,12 +744,7 @@ async function loadUser() {
 }
 
 async function handleLogin() {
-  const reachable = await checkBackend({ silent: true });
-  if (!reachable) {
-    pushToast('error', '登录失败', backendStatus.error);
-    return;
-  }
-
+  if (loginLoading.value) return;
   loginLoading.value = true;
   workspaceReady.value = false;
   try {
@@ -982,6 +980,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.nav-unread { position: absolute; inset-block-start: 3px; inset-inline-end: 4px; padding: 1px 5px; border-radius: 10px; background: var(--brand); color: var(--input-bg); font-size: 11px; }
 .task-content-with-footer {
   display: flex;
   flex-direction: column;

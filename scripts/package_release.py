@@ -118,12 +118,15 @@ def package(output, root=ROOT):
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, blob)
     with zipfile.ZipFile(output) as archive:
-        if archive.testzip() is not None:
-            raise ValueError('ZIP integrity check failed')
+        if archive.read('workflow_scheduler/PACKAGE-MANIFEST.json') != payload['PACKAGE-MANIFEST.json']:
+            raise ValueError('Package manifest verification failed')
         for item in metadata['files']:
-            if hashlib.sha256(archive.read('workflow_scheduler/'+item['path'])).hexdigest() != item['sha256']:
+            with archive.open('workflow_scheduler/'+item['path']) as member:
+                checksum = hashlib.file_digest(member, 'sha256').hexdigest()
+            if checksum != item['sha256']:
                 raise ValueError('Package checksum failed: ' + item['path'])
-    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    with output.open('rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     output.with_suffix('.zip.sha256').write_text(digest+'  '+output.name+'\n', encoding='ascii')
     return {'path':str(output.resolve()), 'bytes':output.stat().st_size, 'files':len(payload),
             'sha256':digest, 'base_revision':revision, 'working_tree_changes':dirty}

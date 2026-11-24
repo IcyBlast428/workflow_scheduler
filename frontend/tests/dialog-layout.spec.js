@@ -38,6 +38,35 @@ test('short and narrow task dialogs keep publication and source controls reachab
   }
 });
 
+test('schedule editing stays in the task header when switching groups', async ({page}) => {
+  await openTask(page);
+  const dialog = page.locator('.task-workbench');
+  const summary = dialog.getByLabel('任务运行摘要');
+  const groups = dialog.getByRole('navigation', {name: '任务工作区'});
+  const edit = dialog.getByRole('button', {name: '编辑调度', exact: true});
+  const header = dialog.locator(':scope > .modal-head');
+  for (const viewport of [{width: 1440, height: 900}, {width: 320, height: 568}]) {
+    await page.setViewportSize(viewport);
+    await detailTab(page, '调度时间');
+    await expect(header.getByRole('button', {name: '编辑调度', exact: true})).toBeVisible();
+    const initial = await edit.boundingBox();
+    const summaryTop = (await summary.boundingBox()).y;
+    const groupsTop = (await groups.boundingBox()).y;
+    await detailTab(page, '代码版本');
+    await expect(groups.getByRole('button', {name: '发布', exact: true})).toHaveAttribute('aria-pressed', 'true');
+    await expect(edit).toHaveCount(1);
+    expect(await edit.boundingBox()).toEqual(initial);
+    expect((await summary.boundingBox()).y).toBe(summaryTop);
+    expect((await groups.boundingBox()).y).toBe(groupsTop);
+    expect(initial.x + initial.width).toBeLessThan(viewport.width);
+    await edit.click();
+    const schedule = page.getByRole('dialog', {name: /任务配置/});
+    await expect(schedule).toBeVisible();
+    await schedule.getByRole('button', {name: '取消', exact: true}).click();
+    await expect(edit).toBeFocused();
+  }
+});
+
 test('release gates, release notes and long SDK hashes retain space at mobile width', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
   await openTask(page);

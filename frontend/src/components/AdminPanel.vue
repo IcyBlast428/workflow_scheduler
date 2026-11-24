@@ -1,15 +1,15 @@
 <template>
   <section class="panel admin-panel">
-    <div class="panel-head"><div><h2>平台设置</h2><p>集中管理运行发布、连接依赖、账户权限与存储，切换分栏保留编辑内容。</p></div><button class="btn" :disabled="loading" @click="load">{{ loading ? '刷新中…' : '刷新' }}</button></div>
-    <LoadingStatus compact :active="loading" label="正在更新维护状态与账户…" />
+    <div class="panel-head"><div><h2>平台设置</h2><p>集中管理运行发布、连接依赖、账户权限与存储，切换分栏保留编辑内容。</p></div><button v-if="refreshLabels[section]" class="btn" :disabled="loading" @click="section === 'runtime' ? loadRuntime() : loadDirectory(section)">{{ loading ? '刷新中…' : '刷新' }}</button></div>
+    <LoadingStatus compact :active="loading" :label="refreshLabels[section]" />
     <nav class="settings-nav" aria-label="平台设置分组"><button v-for="item in groups" :key="item.id" class="btn" :class="{primary:group.id===item.id}" :aria-pressed="group.id===item.id" @click="selectSection(item.sections[0].id)">{{ item.label }}</button></nav>
     <nav v-if="group.sections.length>1" class="settings-nav" aria-label="平台设置分栏"><button v-for="item in group.sections" :key="item.id" class="btn" :class="{primary:section===item.id}" :aria-pressed="section===item.id" @click="selectSection(item.id)">{{ item.label }}</button></nav>
     <div class="panel-body">
-    <div v-if="error" class="inline-alert danger" role="alert">{{ error }}</div><div v-if="message" class="inline-alert success" role="status">{{ message }}</div>
+    <div v-if="errors[section]" class="inline-alert danger" role="alert">{{ errors[section] }}</div><div v-if="section === 'accounts' && message" class="inline-alert success" role="status">{{ message }}</div>
     <DatabaseConnections v-if="visited.has('connections')" v-show="section==='connections'" :confirm="confirm" />
     <section v-if="visited.has('repository')" v-show="section==='repository'" class="surface-card"><h3>依赖仓库</h3><PackageRepositorySettings open /></section>
     <div v-if="visited.has('storage')" v-show="section==='storage'"><HistoryStoragePolicy /><LogStorage /></div>
-    <DispatchSettings v-show="section==='runtime'" />
+    <DispatchSettings v-if="visited.has('runtime')" v-show="section==='runtime'" />
     <section v-show="section==='runtime'" class="surface-card runtime-status" aria-labelledby="runtime-heading">
       <div class="section-heading"><h3 id="runtime-heading">运行维护状态</h3><p>查看记录补写、历史汇总与通知发送情况。</p></div>
       <div class="admin-metrics">
@@ -42,7 +42,7 @@
   </section>
 </template>
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { api } from '../api';
 import { actionLabel } from '../executionLabels';
 import RuntimeDiagnostics from './RuntimeDiagnostics.vue';
@@ -72,19 +72,22 @@ function readSection() {
   visited.add(section.value);
 }
 function selectSection(id){section.value=id;visited.add(id);history.replaceState(null,'',location.pathname+'#admin?section='+id);}
-onMounted(()=>{readSection();window.addEventListener('hashchange',readSection);});onBeforeUnmount(()=>window.removeEventListener('hashchange',readSection));
-const accounts = ref([]), records = ref([]), error = ref(''), message = ref(''), saving = ref(false);
+readSection();
+onMounted(()=>window.addEventListener('hashchange',readSection));onBeforeUnmount(()=>window.removeEventListener('hashchange',readSection));
+const accounts = ref([]), records = ref([]), errors = reactive({}), message = ref(''), saving = ref(false);
+const refreshLabels = { runtime: '正在更新运行状态…', accounts: '正在更新账户列表…', audit: '正在更新审计记录…' };
+const reading = reactive({}), loading = computed(() => Boolean(reading[section.value]));
 const runtime = ref({}), runtimeError=ref('');
 let runtimePending=null, alive=true;
 function loadRuntime(){
   if(runtimePending)return runtimePending;
+  reading.runtime=true;
   runtimePending=api.runtime().then(value=>{if(alive){runtime.value=value;runtimeError.value='';}return true;})
-    .catch(err=>{if(alive)runtimeError.value=err.message;return false;}).finally(()=>{runtimePending=null;});
+    .catch(err=>{if(alive)runtimeError.value=err.message;return false;}).finally(()=>{runtimePending=null;reading.runtime=false;});
   return runtimePending;
 }
-useRefreshLoop({load:loadRuntime,enabled:()=>section.value==='runtime',interval:30000,immediate:false});
+useRefreshLoop({load:loadRuntime,enabled:()=>section.value==='runtime',interval:30000});
 onBeforeUnmount(()=>{alive=false;});
-const loading = ref(false);
 const roles = {viewer:'普通用户',operator:'普通用户（原操作员）',admin:'管理员',maintainer:'任务维护员'};
 const form = reactive({username:'',password:'',role:'viewer',enabled:true});
 const { dirty: accountDirty, saved: markAccountSaved } = useUnsavedChanges(() => ({ ...form }));
@@ -101,7 +104,26 @@ async function edit(item) {
   markAccountSaved();
   message.value = '';
 }
-async function load() { if (loading.value) return; loading.value = true; try { [accounts.value, records.value] = await Promise.all([api.users(),api.audit(),loadRuntime()]); error.value = ''; } catch (err) { error.value = err.message; } finally { loading.value = false; } }
+const sequences = { accounts: 0, audit: 0 };
+async function loadDirectory(id) {
+  const sequence = ++sequences[id];
+  reading[id] = true;
+  errors[id] = '';
+  try {
+    const rows = id === 'accounts' ? await api.users() : await api.audit();
+    if (alive && sequence === sequences[id]) {
+      if (id === 'accounts') accounts.value = rows;
+      else records.value = rows;
+    }
+  } catch (err) {
+    if (alive && sequence === sequences[id]) errors[id] = err.message;
+  } finally {
+    if (sequence === sequences[id]) reading[id] = false;
+  }
+}
+watch(section, id => {
+  if (id === 'accounts' || id === 'audit') loadDirectory(id);
+}, { immediate: true });
 async function save() {
   if (saving.value) return;
   saving.value = true;
@@ -109,14 +131,13 @@ async function save() {
     message.value = await api.saveUser({ ...form });
     form.password = '';
     markAccountSaved();
-    await load();
+    await loadDirectory('accounts');
   } catch (err) {
-    error.value = err.message;
+    errors.accounts = err.message;
   } finally {
     saving.value = false;
   }
 }
-onMounted(load);
 </script>
 
 <style scoped>.settings-nav{display:flex;gap:8px;flex-wrap:wrap;padding:16px 20px;border-bottom:1px solid var(--line)}.settings-nav .btn{min-height:40px}</style>

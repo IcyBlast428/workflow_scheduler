@@ -97,7 +97,8 @@ def _task_runtime(spec, shared=None):
     else:
         job = scheduler.get_job(pid)
         next_time = getattr(job, 'next_run_time', None)
-        result = {'state': 'pause' if pid in ignores else 'true' if job else 'false', 'pending': runnings.is_running(pid), 'running_instances': runnings.count(pid), 'next_run_time': next_time.strftime('%Y-%m-%d %H:%M:%S') if next_time else ''}
+        instances = runnings.count(pid)
+        result = {'state': 'pause' if pid in ignores else 'true' if job else 'false', 'pending': bool(instances), 'running_instances': instances, 'next_run_time': next_time.strftime('%Y-%m-%d %H:%M:%S') if next_time else ''}
     if spec.get('error') or spec.get('main_file_error'):
         result['state'] = 'invalid'
     return result
@@ -147,14 +148,19 @@ def _failure_totals():
             _failure_totals_expiry = time.monotonic() + 60
         return dict(_failure_totals_cache)
 
-def _load_job_stats(last_status_only=False):
+def _load_job_stats(last_status_only=False, pids=None):
+    if pids is not None and not pids:
+        return {}
     try:
         with GaussDB() as db:
             columns = 'pid,last_status' if last_status_only else 'pid,group_name,folder_name,last_status,failed_times,last_sms_alarm'
-            rows = db.execute_query_sql(f'SELECT {columns} FROM wfs_job_stats', return_json=True)
+            query = f'SELECT {columns} FROM wfs_job_stats'
+            if pids is not None:
+                query += ' WHERE pid IN (' + ','.join('?' for _ in pids) + ')'
+            rows = db.execute_query_sql(query, return_json=True, params=pids)
     except Exception:
         return {}
-    if not last_status_only:
+    if not last_status_only and rows:
         try:
             totals = _failure_totals()
             for row in rows:
@@ -315,26 +321,28 @@ def _latest_log_marker():
 def _event_snapshot(specs=None):
     if specs is None:
         specs = discover_task_specs(TASK_DIR)
+    scheduled = scheduler.get_jobs()
+    jobs = {job.id: job for job in scheduled}
+    counts = runnings.counts_by_task()
     tasks = []
     for spec in specs:
         pid = spec.get('pid') or spec.get('folder_name')
-        state = spec.get('raw_start', 'false')
         next_run_time = ''
-        if spec.get('error'):
-            state = 'invalid'
-        elif spec.get('main_file_error'):
+        if spec.get('error') or spec.get('main_file_error'):
             state = 'invalid'
         elif pid in ignores:
             state = 'pause'
         else:
-            job = scheduler.get_job(pid)
+            job = jobs.get(pid)
             if job:
                 state = 'true'
-                next_run_time = job.next_run_time.strftime('%Y-%m-%d %H:%M:%S') if job.next_run_time else ''
+                next_time = getattr(job, 'next_run_time', None)
+                next_run_time = next_time.strftime('%Y-%m-%d %H:%M:%S') if next_time else ''
             else:
                 state = 'false'
-        tasks.append({'id': pid, 'state': state, 'pending': runnings.is_running(pid), 'running_instances': runnings.count(pid), 'max_instances': spec.get('max_instances') or 1, 'next_run_time': next_run_time, 'schedule_configured': spec.get('schedule_configured'), 'schedule_enabled': spec.get('schedule_enabled')})
-    return {'server_time': business_now().strftime('%Y-%m-%d %H:%M:%S'), 'tasks': sorted(tasks, key=lambda item: item['id'] or ''), 'logs': _latest_log_marker(), 'scheduler': {'enabled': WFS_ENABLE_SCHEDULER, 'job_count': len(scheduler.get_jobs()) if WFS_ENABLE_SCHEDULER else 0}}
+        instances = counts[pid]
+        tasks.append({'id': pid, 'state': state, 'pending': bool(instances), 'running_instances': instances, 'max_instances': spec.get('max_instances') or 1, 'next_run_time': next_run_time, 'schedule_configured': spec.get('schedule_configured'), 'schedule_enabled': spec.get('schedule_enabled')})
+    return {'server_time': business_now().strftime('%Y-%m-%d %H:%M:%S'), 'tasks': sorted(tasks, key=lambda item: item['id'] or ''), 'logs': _latest_log_marker(), 'scheduler': {'enabled': WFS_ENABLE_SCHEDULER, 'job_count': len(scheduled) if WFS_ENABLE_SCHEDULER else 0}}
 
 class Events(Resource):
 
@@ -391,15 +399,16 @@ class State(Resource):
         taskgroup = request.args.get('taskgroup')
         taskname = request.args.get('taskname')
         taskid = request.args.get('taskid')
-        owner = request.args.get('owner')
+        owner = request.args.get('owner', '').lower()
         tag = request.args.get('tag', '').strip().casefold()
         from app.bootstrap.task_schema import tags_all
-        task_tags = tags_all()
+        task_tags = tags_all() if tag else {}
         selected_ids = set(request.args.getlist('ids[]'))
-        state_list = []
-        job_stats = _load_job_stats()
-        with GaussDB() as db:
-            applications = {row['pid']: row for row in db.execute_query_sql('SELECT pid,version,status,message FROM wfs_config_application', return_json=True)}
+        status_filter = request.args.get('status')
+        start = (current_page - 1) * pagesize
+        matched = 0
+        page = []
+        last_status = _load_job_stats(last_status_only=True) if status_filter == 'failed' else {}
         for spec in discover_task_specs(TASK_DIR):
             if taskgroup and taskgroup != spec.get('group_name'):
                 continue
@@ -411,32 +420,48 @@ class State(Resource):
                 continue
             if selected_ids and display_pid not in selected_ids:
                 continue
-            if owner and owner.lower() not in str((spec.get('schedule_form') or {}).get('owner', '')).lower():
+            if owner and owner not in str((spec.get('schedule_form') or {}).get('owner', '')).lower():
                 continue
             labels = task_tags.get(display_pid, {}).get('tags', [])
             if tag and (not any((tag in label.casefold() for label in labels))):
                 continue
+            if status_filter == 'failed' and not is_failure(last_status.get(display_pid, {}).get('last_status')):
+                continue
+            config_error = spec.get('error') or spec.get('main_file_error')
+            if status_filter == 'invalid' and not config_error:
+                continue
+            task_runtime = _task_runtime(spec, runtime) if status_filter in ('active', 'enabled') else None
+            if status_filter == 'active' and not task_runtime['pending']:
+                continue
+            if status_filter == 'enabled' and task_runtime['state'] != 'true':
+                continue
+            if start <= matched < start + pagesize:
+                page.append((spec, display_name, display_pid, task_runtime, config_error))
+            matched += 1
+        pids = tuple(item[2] for item in page)
+        if not pids:
+            return success_msg({'items': [], 'total': matched})
+        if not tag:
+            task_tags = tags_all(pids)
+        job_stats = _load_job_stats(pids=pids)
+        placeholders = ','.join('?' for _ in pids)
+        with GaussDB() as db:
+            rows = db.execute_query_sql(
+                f'SELECT pid,version,status,message FROM wfs_config_application WHERE pid IN ({placeholders})',
+                params=pids, return_json=True)
+        applications = {row['pid']: row for row in rows}
+        state_list = []
+        for spec, display_name, display_pid, task_runtime, config_error in page:
+            labels = task_tags.get(display_pid, {}).get('tags', [])
             stats = job_stats.get(display_pid) or {}
             task_state = {'id': display_pid, 'tags': labels, 'name': display_name, 'dirname': spec.get('dir_name'), 'group_name': spec.get('group_name') or stats.get('group_name') or '', 'folder_name': spec.get('folder_name') or stats.get('folder_name') or '', 'main_file': spec.get('main_file') or '', 'schedule_configured': bool(spec.get('schedule_configured')), 'schedule_enabled': bool(spec.get('schedule_enabled')), 'pending': False, 'state': spec.get('raw_start', 'false'), 'last_status': stats.get('last_status'), 'failed_times': stats.get('failed_times') or 0, 'last_sms_alarm': str(stats.get('last_sms_alarm') or ''), 'max_instances': spec.get('max_instances') or 1, 'running_instances': 0, 'total_failures': stats.get('total_failures') or 0, 'owner': (spec.get('schedule_form') or {}).get('owner', ''), 'application': applications.get(display_pid, {})}
-            task_state.update(_task_runtime(spec, runtime))
-            if spec.get('error') or spec.get('main_file_error'):
-                task_state['state'] = 'invalid'
-                task_state['config_error'] = spec.get('error') or spec.get('main_file_error')
+            task_state.update(task_runtime if task_runtime is not None else _task_runtime(spec, runtime))
+            if config_error:
+                task_state['config_error'] = config_error
                 task_state['group_name'] = spec.get('group_name') or ''
                 task_state['folder_name'] = spec.get('folder_name') or ''
-            status_filter = request.args.get('status')
-            if status_filter == 'active' and (not task_state['pending']):
-                continue
-            if status_filter == 'failed' and (not is_failure(task_state['last_status'])):
-                continue
-            if status_filter == 'invalid' and task_state['state'] != 'invalid':
-                continue
-            if status_filter == 'enabled' and task_state['state'] != 'true':
-                continue
             state_list.append(task_state)
-        start = (current_page - 1) * pagesize
-        data = {'items': state_list[start:start + pagesize], 'total': len(state_list)}
-        return success_msg(data)
+        return success_msg({'items': state_list, 'total': matched})
 
 class Schedule(Resource):
 
@@ -471,7 +496,7 @@ class Schedule(Resource):
             payload['updated_by'] = g.identity['username']
             if 'version' not in payload:
                 return (error_msg('缺少配置版本，请重新打开配置。'), 409)
-            data = save_schedule(pid, payload)
+            data = save_schedule(pid, payload, allow_legacy_owner=False)
             if data.get('pid') != pid:
                 return error_msg('schedule save pid mismatch: request {}, response {}'.format(pid, data.get('pid')))
             from app.api.operations import _apply

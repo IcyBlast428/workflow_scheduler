@@ -126,6 +126,8 @@ test('execution log date filters stay together with equal widths and reachable a
 });
 
 test('platform settings loading feedback stays compact and preserves navigation position', async ({ page }) => {
+  const requests = [];
+  page.on('request', request => requests.push(new URL(request.url()).pathname));
   await login(page, 'admin?section=audit');
   const panel = page.locator('.admin-panel');
   const loading = panel.locator(':scope > .loading-status');
@@ -145,7 +147,7 @@ test('platform settings loading feedback stays compact and preserves navigation 
     });
     await panel.locator(':scope > .panel-head').getByRole('button', { name: '刷新', exact: true }).click();
     await expect(loading).toHaveAttribute('aria-busy', 'true');
-    await expect(loading.getByRole('status')).toHaveText('正在更新维护状态与账户…');
+    await expect(loading.getByRole('status')).toHaveText('正在更新审计记录…');
     const during = await box(navigation);
     expect(Math.abs(during.y - before.y)).toBeLessThan(1);
     release();
@@ -155,4 +157,7 @@ test('platform settings loading feedback stays compact and preserves navigation 
     expect(Math.abs(after.y - before.y)).toBeLessThan(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
+  expect(requests).not.toContain('/api/admin/users');
+  expect(requests).not.toContain('/api/admin/runtime');
+  expect(requests).not.toContain('/api/admin/operational/policy/dispatch');
 });

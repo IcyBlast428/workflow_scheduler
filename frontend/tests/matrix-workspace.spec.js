@@ -104,7 +104,11 @@ test('horizontal three-dimensional timeline remains available in the unified wor
  const tasks=recentFixture().tasks.slice(0,12).map(task=>({...task,configured:true,enabled:true}));
  const records=tasks.flatMap((task,i)=>[3,6,9,11].map(hour=>({key:task.pid+'-'+hour,pid:task.pid,run_id:'',status:(i+hour)%4===0?'failed':'success',time:`2026-11-04 ${String(hour).padStart(2,'0')}:00:00`,start_time:`2026-11-04 ${String(hour).padStart(2,'0')}:00:00`,end_time:`2026-11-04 ${String(hour).padStart(2,'0')}:00:00`,count:1})));
  await page.route(/\/api\/taskinfo\/matrix(?:\?|$)/,route=>route.fulfill({json:ok({tasks,records,active:[],pending:[],date:'2026-11-04',server_time:'2026-11-04 12:00:00',total_executions:records.length,aggregated:false,warnings:[],cursor:'horizontal-sample'})}));
- await login(page,'matrix?tab=timeline');await expect(page.locator('.matrix-surface')).toBeVisible();await expect(page.locator('.matrix-surface-note')).toContainText('时间由左向右');
+ await login(page,'matrix?tab=timeline');
+ const display=page.getByLabel('矩阵视图',{exact:true});
+ await expect(display).toHaveValue('2d');
+ await display.selectOption('3d');
+ await expect(page.locator('.matrix-surface')).toBeVisible();await expect(page.locator('.matrix-surface-note')).toContainText('时间由左向右');
  await expect(page.getByRole('button',{name:/全屏/})).toHaveCount(0);
  const toolbar=await page.locator('.matrix-toolbar').boundingBox(),summary=await page.locator('.matrix-summary').boundingBox();
  expect(summary.y-toolbar.y-toolbar.height).toBeLessThanOrEqual(20);

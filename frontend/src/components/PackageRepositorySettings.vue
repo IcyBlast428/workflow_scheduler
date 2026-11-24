@@ -32,7 +32,7 @@
                 type="url"
                 required
                 maxlength="1000"
-                placeholder="http://nexus.immp.icbc/repository/pypi-hosted/simple/"
+                placeholder="http://nexus.example.com/repository/pypi-hosted/simple/"
               /><small class="hint">地址未带 /simple/ 时自动补全。</small>
             </div>
             <div class="form-row">

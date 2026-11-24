@@ -7,7 +7,7 @@ from werkzeug.security import generate_password_hash
 from app.bootstrap.database import GaussDB
 from app.bootstrap.global_vars import success_msg, error_msg
 from app.bootstrap.operations import list_runs, read_run, read_log, run_path
-from app.bootstrap.schedule_config import load_schedule, save_schedule, record_application
+from app.bootstrap.schedule_config import describe_schedule, load_schedule, save_schedule, record_application
 from app.bootstrap.task_loader import discover_task_specs
 from app.bootstrap.task_source import SourceError, list_source, read_source
 from app.bootstrap.permissions import ROLES
@@ -58,6 +58,20 @@ def _apply(pid, data):
         data['application'] = {'status': 'failed', 'message': str(exc)}
     return data
 
+@blueprint.get('/api/taskinfo/owners')
+def task_owner_options():
+    if not request.args.get('pid'):
+        return error_msg('缺少任务编号。'), 400
+    forwarded = _forward()
+    if forwarded is not None:
+        return forwarded
+    from app.bootstrap.owner_directory import OwnerDirectoryUnavailable, owner_options
+    try:
+        return success_msg(owner_options())
+    except OwnerDirectoryUnavailable as exc:
+        return error_msg(str(exc)), 503
+
+
 @blueprint.get('/api/taskinfo/detail')
 def task_detail():
     forwarded = _forward()
@@ -67,23 +81,51 @@ def task_detail():
     spec = next((item for item in discover_task_specs() if item['pid'] == pid), None)
     if not spec:
         return (error_msg('task not found'), 404)
+    section = request.args.get('section', 'full')
+    if section in ('versions', 'audit'):
+        query, date_field = {
+            'versions': ('SELECT version,changed_at,changed_by FROM wfs_config_versions WHERE pid=? ORDER BY version DESC LIMIT 20', 'changed_at'),
+            'audit': ('SELECT actor,action,outcome,created_at FROM wfs_audit WHERE target=? ORDER BY created_at DESC LIMIT 20', 'created_at'),
+        }[section]
+        with GaussDB() as db:
+            rows = db.execute_query_sql(query, params=(pid,), return_json=True)
+        return success_msg(_business_rows(rows, date_field))
+    if section not in ('summary', 'full'):
+        return error_msg('未知的任务详情分栏。'), 400
     try:
         readme = read_source(spec, 'README.md')
         description = readme['content'][:64000] if readme['kind'] == 'text' else readme.get('reason', '说明文件无法预览。')
     except (SourceError, OSError):
         description = '此任务尚未提供可安全读取的 README.md 说明。'
-    with GaussDB() as db:
-        versions = db.execute_query_sql('SELECT version,changed_at,changed_by FROM wfs_config_versions WHERE pid=? ORDER BY version DESC LIMIT 20', params=(pid,), return_json=True)
-        changes = db.execute_query_sql('SELECT actor,action,outcome,created_at FROM wfs_audit WHERE target=? ORDER BY created_at DESC LIMIT 20', params=(pid,), return_json=True)
+    full = section == 'full'
     from app.extensions import scheduler
     from app.bootstrap.global_vars import runnings
-    records = list_runs(pid)
+    records = list_runs(pid, limit=50 if full else 8)
     job = scheduler.get_job(pid)
     next_time = getattr(job, 'next_run_time', None)
-    with GaussDB() as db:
-        notifications = db.execute_query_sql('SELECT id,channel,status,attempts,message,created_at FROM wfs_notifications WHERE pid=? ORDER BY created_at DESC LIMIT 20', params=(pid,), return_json=True)
     from app.bootstrap.task_access import for_task
-    return success_msg({'permissions': for_task(g.identity, pid, spec.get('group_name')), 'pid': pid, 'task_name': spec.get('task_name') or spec.get('folder_name') or pid, 'description': description, 'current_version': spec.get('task_release', ''), 'configuration_error': str(spec.get('error') or spec.get('main_file_error') or '')[:400], 'schedule': load_schedule(pid), 'runs': records, 'versions': _business_rows(versions, 'changed_at'), 'audit': _business_rows(changes, 'created_at'), 'notifications': _business_rows(notifications, 'created_at'), 'diagnostics': {'active': runnings.count(), 'capacity': int(os.environ.get('WFS_MAX_ACTIVE_RUNS', '20')), 'next_run_time': str(next_time or ''), 'last_not_started': next((item for item in records if item['status'] in ('skipped', 'missed')), None)}})
+    result = {
+        'permissions': for_task(g.identity, pid, spec.get('group_name')),
+        'pid': pid, 'task_name': spec.get('task_name') or spec.get('folder_name') or pid,
+        'description': description, 'current_version': spec.get('task_release', ''),
+        'configuration_error': str(spec.get('error') or spec.get('main_file_error') or '')[:400],
+        'schedule': load_schedule(pid) if full and not (spec.get('error') or spec.get('main_file_error'))
+            else describe_schedule(spec, spec.get('config_record')),
+        'runs': records,
+        'diagnostics': {
+            'active': runnings.count(), 'capacity': int(os.environ.get('WFS_MAX_ACTIVE_RUNS', '20')),
+            'next_run_time': str(next_time or ''),
+            'last_not_started': next((item for item in records if item['status'] in ('skipped', 'missed')), None),
+        },
+    }
+    with GaussDB() as db:
+        notifications = db.execute_query_sql('SELECT id,channel,status,attempts,message,created_at FROM wfs_notifications WHERE pid=? ORDER BY created_at DESC LIMIT ?', params=(pid, 20 if full else 3), return_json=True)
+        result['notifications'] = _business_rows(notifications, 'created_at')
+        if full:
+            versions = db.execute_query_sql('SELECT version,changed_at,changed_by FROM wfs_config_versions WHERE pid=? ORDER BY version DESC LIMIT 20', params=(pid,), return_json=True)
+            changes = db.execute_query_sql('SELECT actor,action,outcome,created_at FROM wfs_audit WHERE target=? ORDER BY created_at DESC LIMIT 20', params=(pid,), return_json=True)
+            result.update(versions=_business_rows(versions, 'changed_at'), audit=_business_rows(changes, 'created_at'))
+    return success_msg(result)
 
 @blueprint.get('/api/taskinfo/flow')
 def task_flow():
@@ -257,6 +299,10 @@ def restore_configuration():
     if not rows:
         return (error_msg('配置版本不存在。'), 404)
     form = json.loads(rows[0][0])
+    form.setdefault('owner_ids', [])
+    form.setdefault('owner', '')
+    form.setdefault('owner_email_on_success', False)
+    form.setdefault('owner_email_on_failure', False)
     form.update(version=payload.get('version'), updated_by=g.identity['username'])
     try:
         return success_msg(_apply(pid, save_schedule(pid, form)))

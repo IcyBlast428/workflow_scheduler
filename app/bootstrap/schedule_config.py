@@ -7,6 +7,7 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from pytz import timezone as pytz_timezone
 from app.bootstrap.global_vars import TASK_DIR
+from app.bootstrap.owner_directory import normalize_owner_settings
 from app.bootstrap.task_loader import discover_task_specs, resolve_main_file
 WEEKDAY_OPTIONS = {'*', 'mon-fri', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'}
 from app.bootstrap.timebase import BUSINESS_TZ
@@ -329,8 +330,8 @@ def _save_schedule_record(spec, trigger, rules, schedule_type, form):
             form[field] = _as_int(form[field], field, 0)
     if 'misfire_grace_seconds' in form:
         form['misfire_grace_seconds'] = _as_int(form['misfire_grace_seconds'], 'misfire_grace_seconds', 1)
-    if len(str(form.get('owner', ''))) > 200 or len(str(form.get('description', ''))) > 10000:
-        raise ValueError('负责人或说明过长。')
+    if len(str(form.get('description', ''))) > 10000:
+        raise ValueError('说明过长。')
     enabled = 'true' if _as_bool(form.get('enabled'), default=True) else 'false'
     saved_form = dict(form or {})
     saved_form.pop('pid', None)
@@ -379,7 +380,11 @@ def _unconfigured_schedule(spec):
 
 def load_schedule(pid, group_name=None, folder_name=None):
     spec = resolve_task_spec(pid=pid)
-    record = _load_schedule_record(pid)
+    return describe_schedule(spec, _load_schedule_record(pid), include_preview=True)
+
+
+def describe_schedule(spec, record, *, include_preview=False):
+    pid = spec['pid']
     if record and (not _record_belongs_to_spec(record, spec)):
         record = None
     data = _record_schedule(spec, record) if record else _unconfigured_schedule(spec)
@@ -389,6 +394,8 @@ def load_schedule(pid, group_name=None, folder_name=None):
     data['application'] = rows[0] if rows else {'status': 'unconfigured' if not record else 'pending', 'message': ''}
     if record and data['application'].get('version') != data['version']:
         data['application'] = {'status': 'pending', 'message': '配置已保存，等待调度器应用。'}
+    if not include_preview:
+        return data
     try:
         if data['configured']:
             data['preview'] = preview_schedule(trigger=data['trigger'], rules=data['rules'])
@@ -402,13 +409,20 @@ def load_schedule(pid, group_name=None, folder_name=None):
 def apply_persisted_schedule(spec):
     return spec
 
-def save_schedule(pid, form):
+def save_schedule(pid, form, *, allow_legacy_owner=True):
     form = dict(form or {})
     spec = resolve_task_spec(pid=pid)
     trigger, rules, schedule_type = build_schedule_payload(form)
     if schedule_type == 'daily_times':
         form['daily_times'] = rules['TIMES']
     build_scheduler_trigger(trigger, rules)
+    previous = _load_schedule_record(pid) or {}
+    previous_version = int(previous.get('version') or 1) if previous else 0
+    if int(form.get('version', previous_version)) != previous_version:
+        raise RuntimeError('配置已被其他操作修改，请重新打开配置后保存。')
+    form['version'] = previous_version
+    normalize_owner_settings(form, _json_loads(previous.get('schedule_json'), {}),
+                             allow_legacy_owner=allow_legacy_owner)
     _save_schedule_record(spec, trigger, rules, schedule_type, form)
     return load_schedule(spec.get('pid'))
 

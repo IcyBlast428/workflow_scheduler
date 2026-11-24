@@ -14,7 +14,6 @@
         </ul>
       </div>
       <footer class="confirm-footer">
-        <button v-if="modelValue.cancelText === '仅暂停'" class="btn" type="button" @click="dismiss">取消</button>
         <button class="btn" type="button" @click="cancel">{{ modelValue.cancelText || '取消' }}</button>
         <button class="btn" :class="modelValue.danger ? 'danger' : 'primary'" type="button" @click="confirm">
           {{ modelValue.confirmText || '确认执行' }}

@@ -22,6 +22,9 @@ def guard_and_forward():
     g.audit_forwarded = True
     headers = _internal_auth_headers()
     arguments = {'params': request.args, 'timeout': 60}
+    download_response = request.path.endswith(('/download', '/example'))
+    if download_response:
+        arguments['stream'] = True
     if request.method not in ('GET', 'HEAD'):
         arguments['json'] = request.get_json(silent=True)
     try:
@@ -29,9 +32,15 @@ def guard_and_forward():
     except requests.RequestException:
         return (error_msg('调度服务暂时不可用，请稍后重试。'), 503)
     if response.headers.get('Content-Type', '').startswith('application/json'):
-        return (response.json(), response.status_code)
-    if request.path.endswith(('/download', '/example')) and response.ok:
-        return Response(response.content, status=response.status_code, headers={key: value for key, value in response.headers.items() if key.lower() in ('content-type', 'content-disposition')})
+        with response:
+            return (response.json(), response.status_code)
+    if download_response and response.ok:
+        streamed = Response(response.iter_content(chunk_size=64 * 1024), status=response.status_code,
+                            headers={key: value for key, value in response.headers.items()
+                                     if key.lower() in ('content-type', 'content-disposition')})
+        streamed.call_on_close(response.close)
+        return streamed
+    response.close()
     return (error_msg('调度服务返回了无效内容。'), 502)
 
 @blueprint.errorhandler(packages.PackageError)
@@ -41,9 +50,12 @@ def package_error(exc):
 @blueprint.get(BASE)
 def index():
     pid = request.args.get('pid')
-    if pid and pid not in packages.registry():
-        return success_msg({'task': None, 'versions': []})
-    return success_msg(packages.overview(pid))
+    try:
+        return success_msg(packages.overview(pid))
+    except packages.PackageError as exc:
+        if exc.status == 404:
+            return success_msg({'task': None, 'versions': []})
+        raise
 
 @blueprint.get(BASE + '/example')
 def example_package():
@@ -70,7 +82,12 @@ def preview():
 @blueprint.get(BASE + '/download')
 def download():
     pid, version = (request.args.get('pid'), request.args.get('version'))
-    return send_file(packages.download(pid, version), mimetype='application/zip', as_attachment=True, download_name=f'{pid}-{version[:8]}.zip')
+    result = packages.download(pid, version)
+    try:
+        return send_file(result, mimetype='application/zip', as_attachment=True, download_name=f'{pid}-{version[:8]}.zip')
+    except Exception:
+        result.close()
+        raise
 
 def _audit(action, pid, version=''):
     from app.bootstrap.operations import audit

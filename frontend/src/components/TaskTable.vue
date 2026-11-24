@@ -116,7 +116,7 @@
                 class="btn primary" :disabled="busy || pendingActions[row.id]" @click="$emit('schedule',row)"
               >配置调度</button>
               <button
-                v-else-if="canOperate && permitted(row,'run') && canCallTask(row)"
+                v-else-if="canOperate && permitted(row,'run') && canTrigger(row)"
                 class="btn primary"
                 type="button"
                 :disabled="busy || pendingActions[row.id]"
@@ -127,8 +127,7 @@
               </button>
               <button v-else class="btn" @click="$emit('detail',row)">详情</button>
               <ActionMenu>
-                <button class="btn" @click="$emit('detail',row)">任务详情</button>
-                <button v-if="canOperate && permitted(row,'run') && canCallTask(row) && (row.pending || needsAttention(row) || !row.schedule_configured && permitted(row,'schedule'))" class="btn" :disabled="busy || pendingActions[row.id]" @click="$emit('call',row)">手动执行</button>
+                <button v-if="canOperate && permitted(row,'run') && canTrigger(row) && (row.pending || needsAttention(row) || !row.schedule_configured && permitted(row,'schedule'))" class="btn" :disabled="busy || pendingActions[row.id]" @click="$emit('call',row)">手动执行</button>
                 <button v-if="permitted(row,'publish')" class="btn" @click="$emit('release', row.id)">代码版本</button>
                 <button
                   v-if="canOperate && permitted(row,'schedule') && canStart(row)"
@@ -172,7 +171,7 @@
                   最新输出
                 </button>
                 <button
-                  v-if="canOperate && row.pending"
+                  v-if="permitted(row,'schedule') && row.pending"
                   class="btn danger"
                   :disabled="busy || pendingActions[row.id]"
                   @click="$emit('action', row, 'kill')"
@@ -202,7 +201,7 @@
 
 <script setup>
 import ActionMenu from './ActionMenu.vue';
-import { canTrigger, exitLabel, exitClass } from '../executionLabels';
+import { canTrigger, callTaskTitle, exitLabel, exitClass } from '../executionLabels';
 const props = defineProps({
   columns: { type: Array, default: () => ['group','pending','failed'] },
   density: { type: String, default: 'standard' },
@@ -283,25 +282,6 @@ function canStart(row) {
   );
 }
 
-function canCallTask(row) {
-  return canTrigger(row);
-}
-
-function callTaskTitle(row) {
-  if (row.state === 'invalid') {
-    return '入口文件或任务配置错误，不能手动触发';
-  }
-  if (!canTrigger(row)) {
-    return '并发名额已满，请等待正在运行的实例结束';
-  }
-  if (!row.schedule_configured) {
-    return '尚未配置调度，也可以手动执行一次';
-  }
-  if (row.state === 'pause') {
-    return '暂停任务也可以手动执行一次';
-  }
-  return '立即执行一次任务';
-}
 </script>
 <style scoped>
 .gitlab-row-update{background:#d4a54b0a}.gitlab-row-delete{background:#d45c5c0b}.gitlab-row-update .task-name-cell{box-shadow:inset 3px 0 #c5a164}.gitlab-row-delete .task-name-cell{box-shadow:inset 3px 0 #bc6969}.task-change-badge{margin-top:8px;cursor:pointer;text-align:left;white-space:normal;font:inherit;font-size:12px;border:1px solid currentColor}

@@ -155,6 +155,39 @@ class OperationsTests(unittest.TestCase):
         second=save_schedule(pid,dict(loaded['form'],task_name='correct task'))
         self.assertEqual(second['version'],first['version']+1)
 
+    def test_owner_options_and_schedule_save_require_directory_choices(self):
+        from app.bootstrap import owner_directory as directory
+
+        pid = 'testJob__test_job1'
+        client, headers = self.client()
+        first = save_schedule(pid, {'schedule_type': 'every_hour', 'enabled': False,
+                                   'main_file': 'main.py', 'owner': '旧负责人'})
+        client_form = dict(first['form'], pid=pid)
+        override = client.put('/api/taskinfo/schedule', headers=headers,
+                              json=dict(client_form, owner='任意姓名'))
+        self.assertNotEqual(override.json['code'], 20000)
+        self.assertEqual(load_schedule(pid)['form']['owner'], '旧负责人')
+
+        contact_ids = ['1' * 64, '2' * 64]
+        directory_rows = {contact_ids[0]: ('陈小明', 'ming@example.invalid'),
+                          contact_ids[1]: ('林小云', 'yun@example.invalid')}
+        with patch.dict(os.environ, {'WFS_OWNER_DIRECTORY_DB_ID': 'fake_contacts'}), \
+                patch.object(directory, '_entries', return_value=directory_rows) as lookup, \
+                patch('app.bootstrap.core.aps_start'):
+            options = client.get('/api/taskinfo/owners', query_string={'pid': pid})
+            self.assertEqual(options.status_code, 200)
+            self.assertEqual({row['id'] for row in options.json['data']['items']}, set(contact_ids))
+            self.assertNotIn('example.invalid', options.get_data(as_text=True))
+
+            saved = client.put('/api/taskinfo/schedule', headers=headers,
+                               json=dict(client_form, owner_ids=contact_ids, owner_email_on_failure=True))
+            self.assertEqual(saved.json['code'], 20000)
+            self.assertEqual(lookup.call_count, 2)
+        persisted = load_schedule(pid)['form']
+        self.assertEqual(persisted['owner'], '陈小明、林小云')
+        self.assertEqual(persisted['owner_ids'], contact_ids)
+        self.assertTrue(persisted['owner_email_on_failure'])
+
     def test_saved_configuration_reports_failed_application(self):
         pid = 'testJob__test_job1'
         client, headers = self.client()
@@ -184,6 +217,7 @@ class OperationsTests(unittest.TestCase):
                 db.execute_sql('INSERT INTO wfs_users(username,password_hash,role,enabled) VALUES(?,?,?,1)',params=(name,AUTH_ADMIN_PASSWORD_HASH,role))
         viewer, headers = self.client('accept-viewer')
         self.assertEqual(viewer.get('/api/taskinfo/state').status_code,200)
+        self.assertEqual(viewer.get('/api/taskinfo/owners?pid=testJob__test_job1').status_code,403)
         self.assertEqual(viewer.get('/api/admin/users').status_code,403)
         self.assertEqual(viewer.post('/api/taskinfo/editTask',headers=headers).status_code,403)
         operator, operator_headers = self.client('accept-operator')

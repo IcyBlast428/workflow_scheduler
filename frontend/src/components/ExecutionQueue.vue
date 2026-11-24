@@ -21,7 +21,7 @@ const props=defineProps({confirm:Function,active:{type:Boolean,default:true}});d
 const state=ref({}),error=ref(''),message=ref(''),loading=ref(false),busy=ref(''),query=ref(''),status=ref(''),updated=ref('');
 const applied=ref({query:'',status:'',page:1}),loaded=ref(false);let alive=true,generation=0,inFlight=false;
 const statuses={pending:'等待派发',dispatching:'派发中',accepted:'已派发',expired:'等待超时',rejected:'未接收',unknown:'待人工核对',cancelled:'已取消'};
-const kinds={scheduled:'自动计划',manual:'参数化执行',trial:'试运行',retry:'重试',backfill:'补跑'};
+const kinds={scheduled:'自动计划',manual:'参数化执行',trial:'试运行',retry:'重试',backfill:'补跑',replay:'历史重跑'};
 const waiting=value=>value==null?'—':value<60?value+' 秒':Math.floor(value/60)+' 分 '+value%60+' 秒';
 const percent=value=>value==null?'待采样':value+'%';
 const tone=status=>({pending:'warning',dispatching:'brand',expired:'danger',rejected:'danger',unknown:'warning',accepted:'info',cancelled:'info'})[status];

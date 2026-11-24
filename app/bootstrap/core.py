@@ -220,7 +220,19 @@ def call_task_once(pid, actor='admin', context=None):
     ensure_open()
     context=context or {}
     specs = discover_task_specs(TASK_DIR)
-    if context.get('source') == 'trial' and context.get('version'):
+    replay = context.get('replay_of')
+    if replay:
+        from app.bootstrap.execution_requests import historical_invocation
+        from app.bootstrap.task_packages import task
+        record = task(pid)
+        if record.get('deleted_at') or record.get('pending'):
+            raise ValueError('任务已删除或正在发布，请稍后核对。')
+        entry, python = historical_invocation(pid, context)
+        current = next((item for item in specs if item['pid'] == pid), {})
+        specs = [dict(current, pid=pid, task_name=current.get('task_name') or record['task_name'],
+                      group_name=record['group_name'], folder_name=record['folder_name'],
+                      main_file_path=entry, python_executable=python, error=None, main_file_error='')]
+    elif context.get('source') == 'trial' and context.get('version'):
         from app.bootstrap.task_packages import task, release, release_dir
         from app.bootstrap.task_loader import load_task_spec, resolve_main_file
         record, candidate = task(pid), release(pid, context['version'])
@@ -250,9 +262,9 @@ def call_task_once(pid, actor='admin', context=None):
             # Frozen invocation uses the code and limits selected at trigger time.
             fields=('main_file_path','pid','task_name','dir_name','timeout_seconds','group_name','folder_name','python_executable','max_instances')
             spec={**spec,**dict(zip(fields,context['scheduled_args'])),'schedule_form':context['scheduled_limits']}
-        if context.get('source') in ('backfill','retry') and not policy['idempotent']:
+        if (replay or context.get('source') in ('backfill','retry')) and not policy['idempotent']:
             raise ValueError('任务未声明可安全重复执行。')
-        if context.get('version'):
+        if context.get('version') and not replay:
             from app.bootstrap.task_packages import release, release_dir
             data=release(pid,context['version'])
             if data['status'] not in ('ready','applied'):
@@ -265,13 +277,20 @@ def call_task_once(pid, actor='admin', context=None):
             from app.bootstrap.admission import CapacityUnavailable
             raise CapacityUnavailable(runnings.capacity_reason(pid,spec.get('max_instances') or 1,spec.get('group_name','')))
         manual_job_id = 'manual_{}_{}'.format(pid, uuidhex())
+        history = {}
+        if replay:
+            history.update(replay_of=replay, expected_entry_sha256=context['entry_sha256'],
+                           original_source=context['original_source'])
+            if 'test_connections' in context:
+                history['test_connections'] = context['test_connections']
         try:
             run_id = create_run(pid, spec.get('task_name') or spec.get('folder_name'), source=context.get('source','manual'), actor=actor,
                                 parameters=context.get('parameters',policy['parameters']),business_date=context.get('business_date',''),
                                 retry_attempt=context.get('retry_attempt',0),retry_of=context.get('retry_of',''),
                                 requested_version=context.get('version',''),request_id=context.get('request_id',''),
                                 scheduled_time=context.get('scheduled_time',''),queue_expires_at=context.get('expires_at') or str(business_now()+datetime.timedelta(seconds=operational_policy('dispatch')['max_wait_seconds'])),
-                                dir_name=spec.get('dir_name'), group_name=spec.get('group_name'), folder_name=spec.get('folder_name'))
+                                dir_name=spec.get('dir_name'), group_name=spec.get('group_name'), folder_name=spec.get('folder_name'),
+                                **history)
         except Exception:
             runnings.remove(reservation)
             raise
@@ -287,7 +306,7 @@ def call_task_once(pid, actor='admin', context=None):
                     pid,
                     spec.get('task_name'),
                     spec.get('dir_name'),
-                    spec.get('timeout_seconds') or 0,
+                    600 if replay and context.get('source') == 'trial' else spec.get('timeout_seconds') or 0,
                     spec.get('group_name') or '',
                     spec.get('folder_name') or '',
                     spec.get('python_executable') or '',

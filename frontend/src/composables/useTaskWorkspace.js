@@ -37,11 +37,16 @@ export function useTaskWorkspace(
     total: 0,
     groups: [],
     params: defaults(),
+    draft: {},
   });
   const favorites = ref([]),
     onlyFavorites = ref(false),
     selectedTasks = ref([]),
     batchBusy = ref(false);
+  const filterKeys = ['taskid', 'taskname', 'taskgroup', 'status', 'owner', 'tag'];
+  function syncDraft() {
+    for (const key of filterKeys) tasks.draft[key] = tasks.params[key];
+  }
   // 收藏、筛选与勾选状态按用户隔离；切换账号时也会使旧请求序号失效。
   const key = () => `wfs:tasks:${identity() || 'anonymous'}`;
   watch(
@@ -60,6 +65,7 @@ export function useTaskWorkspace(
         if (['string', 'number'].includes(typeof saved.filters?.[field]))
           tasks.params[field] = saved.filters[field];
       tasks.params.currentPage = 1;
+      syncDraft();
       favorites.value = Array.isArray(saved.favorites)
         ? saved.favorites.filter((id) => typeof id === 'string')
         : [];
@@ -93,6 +99,7 @@ export function useTaskWorkspace(
       savedList = null;
     }
     overview = next;
+    syncDraft();
     taskRequestSerial++;
     tasks.loading = false;
     tasks.loaded = false;
@@ -160,15 +167,27 @@ export function useTaskWorkspace(
     }
   }
 
+  function searchTasks(favoritesOnly = onlyFavorites.value) {
+    if (favoritesOnly !== onlyFavorites.value ||
+        filterKeys.some(key => tasks.draft[key] !== tasks.params[key])) {
+      selectedTasks.value = [];
+    }
+    onlyFavorites.value = favoritesOnly;
+    Object.assign(tasks.params, tasks.draft);
+    return loadTasks(true);
+  }
+
   function resetTaskFilters() {
-    tasks.params.taskid = '';
-    tasks.params.taskname = '';
-    tasks.params.taskgroup = '';
-    tasks.params.status = '';
-    tasks.params.owner = '';
-    tasks.params.tag = '';
-    onlyFavorites.value = false;
-    loadTasks(true);
+    for (const key of filterKeys) tasks.draft[key] = '';
+    return searchTasks(false);
+  }
+
+  function setFavoritesOnly(value) {
+    if (value !== onlyFavorites.value) {
+      selectedTasks.value = [];
+      onlyFavorites.value = value;
+    }
+    return loadTasks(true);
   }
 
   function setTaskPage(page) {
@@ -229,6 +248,8 @@ export function useTaskWorkspace(
     loadTasks,
     loadGroups,
     resetTaskFilters,
+    searchTasks,
+    setFavoritesOnly,
     setTaskOverview,
     setTaskPage,
     setTaskPageSize,

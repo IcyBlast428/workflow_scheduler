@@ -27,7 +27,7 @@
       <form @submit.prevent="save">
         <fieldset :disabled="saving">
           <div class="gitlab-form-grid">
-            <label>GitLab 地址<input v-model.trim="form.url" class="input" type="url" required placeholder="https://gitlab.example.internal" maxlength="1000"></label>
+            <label>GitLab 地址<input v-model.trim="form.url" class="input" type="url" required placeholder="https://gitlab.example.com" maxlength="1000"></label>
             <label>项目 ID 或路径<input v-model.trim="form.project" class="input" required placeholder="group/project" maxlength="300"></label>
             <label>目标分支<input v-model.trim="form.target" class="input" required maxlength="200"></label>
             <label>检查间隔（秒）<input v-model.number="form.interval" class="input" type="number" min="60" max="3600" required></label>

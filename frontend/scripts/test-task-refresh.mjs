@@ -80,6 +80,22 @@ try {
   requests[4].resolve({ items: [{ id: 'admin-only' }] });
   await outgoing;
   assert.deepEqual(workspace.tasks.items, []);
+  workspace.toggleSelected('page-one');
+  workspace.tasks.draft.taskname = 'draft';
+  const backgroundSearch = workspace.loadTasks(false, {silent: true});
+  assert.equal(workspace.tasks.params.taskname, '');
+  requests[5].resolve({items: [], total: 0});
+  await backgroundSearch;
+  workspace.setTaskPage(2);
+  requests[6].resolve({items: [], total: 0});
+  await nextTick();
+  assert.deepEqual(workspace.selectedTasks.value, ['page-one']);
+  const applied = workspace.searchTasks();
+  assert.equal(workspace.tasks.params.taskname, 'draft');
+  assert.equal(workspace.tasks.params.currentPage, 1);
+  assert.deepEqual(workspace.selectedTasks.value, []);
+  requests[7].resolve({items: [], total: 0});
+  await applied;
   console.log(
     'Task refresh overlap, stale failures and account changes clear loading without replacing current data.',
   );

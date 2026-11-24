@@ -76,7 +76,12 @@ def execution_requests():
     record = task(pid)
     kind = form.get('kind')
     context = dict(form.get('context') or {})
-    if kind == 'trial':
+    if kind == 'replay':
+        history = requests.replay_context(context.get('run_id'))
+        if history.pop('pid') != pid:
+            raise ValueError('执行记录与任务不匹配。')
+        context = history
+    elif kind == 'trial':
         version = context.get('version')
         data = release(pid, version)
         if data['status'] not in ('ready', 'applied'):
@@ -88,9 +93,18 @@ def execution_requests():
         context['version'] = record['active_version']
     else:
         raise ValueError('请选择试运行、手动执行或按业务日期补跑。')
+    if kind != 'replay':
+        # History-only fields may only come from a stored execution record.
+        for field in ('replay_of', 'entry', 'entry_sha256', 'test_connections', 'original_source'):
+            context.pop(field, None)
     identifier = requests.enqueue(pid, kind, context, g.identity['username'], form.get('request_id'))
     audit('request_' + kind, pid, identifier)
     return success_msg({'id': identifier, 'message': '请求已保存，调度器将按容量派发。'})
+
+
+@blueprint.get('/api/admin/operational/replay-preview')
+def replay_preview():
+    return success_msg(requests.replay_context(request.args.get('run_id')))
 
 @blueprint.get('/api/admin/operational/connections')
 def connection_usage():

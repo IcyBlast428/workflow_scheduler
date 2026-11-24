@@ -76,7 +76,7 @@ def request_allowed(user):
         capability = 'view_code' if method in ('GET', 'HEAD') else 'publish'
     elif path == '/api/taskinfo/call_task':
         capability = 'run'
-    elif path in ('/api/taskinfo/schedule', '/api/taskinfo/editTask', '/api/taskinfo/restore'):
+    elif path in ('/api/taskinfo/schedule', '/api/taskinfo/editTask', '/api/taskinfo/restore', '/api/taskinfo/owners'):
         capability = 'schedule'
     elif path == '/api/taskinfo/batch':
         # 批量操作逐项检查，不能用首项/任一项已获授权来放行整个请求。

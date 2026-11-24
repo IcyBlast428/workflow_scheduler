@@ -15,12 +15,14 @@
           <button class="btn" :class="contentView === 'logs' ? 'primary' : ''" :aria-pressed="contentView === 'logs'" @click="contentView='logs'">执行日志</button>
           <button class="btn" :class="contentView === 'outputs' ? 'primary' : ''" :aria-pressed="contentView === 'outputs'" @click="outputsVisited=true;contentView='outputs'">输出文件</button>
           <button v-if="canOperate && record.status && !['queued','running'].includes(record.status)" class="btn" :disabled="retrying" @click="$emit('retry',record)">再执行一次</button>
+          <button v-if="canReplay && record.end_time && record.start_time" class="btn" :disabled="replayPending" @click="$emit('replay', runId)">{{ replayPending ? '处理中…' : '按历史参数重跑' }}</button>
         </div>
         <details v-if="record.status" class="disclosure"><summary>执行时间、来源与版本信息</summary><div class="disclosure-body"><div class="execution-meta">
           <span v-if="record.pid">任务 ID：{{ record.pid }}</span>
           <span v-if="record.group_name">组名：{{ record.group_name }}</span>
           <span v-if="record.folder_name">任务目录：{{ record.folder_name }}</span>
-          <span>来源：{{ ({manual:'手动',trial:'试运行',retry:'自动重试',backfill:'业务日期补跑'})[record.source] || '自动调度' }} · {{ record.actor }}</span>
+          <span>来源：{{ executionSource(record) }} · {{ record.actor }}</span>
+          <span v-if="record.replay_of">原执行：{{ record.replay_of }}</span>
           <span>开始：{{ record.start_time || '尚未开始' }}</span><span>结束：{{ record.end_time || '尚未结束' }}</span>
           <span>最近心跳：{{ record.heartbeat || '-' }}</span>
           <span>计划：{{ record.scheduled_time || record.created_at || '-' }} · 启动延迟：{{ record.start_delay_seconds?.toFixed(2) ?? '-' }} 秒</span>
@@ -51,9 +53,9 @@ import { timestamp } from '../timebase';
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
 import { api } from '../api';
 import LoadingStatus from './LoadingStatus.vue';
-import { statusLabel, statusClass, emptyExecutionLog } from '../executionLabels';
-const props = defineProps({ embedded: Boolean, runId: { type: String, default: '' }, initialExecution: { type: Object, default: null }, canOperate:Boolean, retrying:Boolean });
-defineEmits(['close','retry']);
+import { statusLabel, statusClass, emptyExecutionLog, executionSource } from '../executionLabels';
+const props = defineProps({ embedded: Boolean, runId: { type: String, default: '' }, initialExecution: { type: Object, default: null }, canOperate:Boolean, retrying:Boolean, canReplay:Boolean, replayPending:Boolean });
+defineEmits(['close','retry','replay']);
 const record = ref({}), content = ref(''), error = ref(''), search = ref(''), follow = ref(true), logElement = ref(null);
 const reason = computed(() => String(record.value.reason || '').trim());
 const elapsed=computed(()=>{const seconds=(timestamp(record.value.end_time)-timestamp(record.value.start_time))/1000;return Number.isFinite(seconds)&&seconds>=0?`${seconds.toFixed(1)} 秒`:'—';});

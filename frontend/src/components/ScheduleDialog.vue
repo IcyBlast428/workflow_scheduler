@@ -52,7 +52,16 @@
       >
         <div class="schedule-layout">
           <div class="configuration-guide"><strong>配置分工</strong><p>发布：管理代码、默认入口和依赖环境。此页：维护执行时间、名称与资源上限。重试、补跑等在任务详情 → 配置 → 运行策略中管理。</p></div>
-          <ScheduleTaskSettings :form="form" :main-file-options="schedule.main_file_options || []" />
+          <ScheduleTaskSettings
+            :key="task?.id"
+            :form="form"
+            :main-file-options="schedule.main_file_options || []"
+            :owner-directory="ownerDirectory"
+            :owner-labels="ownerLabels"
+            :legacy-owner="baseline.owner_ids?.length ? '' : baseline.owner"
+            :saving="saving"
+            @load-owners="loadOwners"
+          />
           <ScheduleTimingEditor :form="form">
             <SchedulePreview :preview="preview" :preview-loading="previewLoading" :preview-error="previewError" :source="schedule.source" />
           </ScheduleTimingEditor>
@@ -77,6 +86,7 @@
 
 <script setup>
 import ModalShell from './ModalShell.vue';
+import { api } from '../api.js';
 import { businessDateTime } from '../timebase';
 import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import {resetScheduleForm,defaultScheduleForm as defaultForm,typeOptions,familyForType} from '../scheduleForm.js';
@@ -101,8 +111,32 @@ const emit = defineEmits(['close', 'save', 'preview', 'reload']);
 
 const form = reactive(defaultForm());
 const baseline=ref({});
-const fieldLabels={enabled:'自动调度',task_name:'任务名称',main_file:'执行入口',max_instances:'同时执行上限',timeout_seconds:'超时（秒）',owner:'负责人',description:'任务说明',memory_mb:'内存（MiB）',cpu_seconds:'CPU 时间（秒）',file_mb:'单文件（MiB）',misfire_grace_seconds:'延迟容忍（秒）',schedule_type:'策略类型',interval_minutes:'间隔（分钟）',interval_hours:'间隔（小时）',fixed_time:'执行时间',daily_times:'每日时间点',weekday:'星期',month_day:'每月日期',window_start:'窗口开始',window_end:'窗口结束',window_interval_minutes:'窗口间隔（分钟）',window_day_of_week:'窗口星期',run_datetime:'单次执行时间',cron_minute:'Cron 分钟',cron_hour:'Cron 小时',cron_day:'Cron 日期',cron_month:'Cron 月份',cron_day_of_week:'Cron 星期'};
-function displayChange(key,value){if(key==='enabled')return value?'启用':'暂停';if(key==='schedule_type')return Object.values(typeOptions).flat().find(item=>item.value===value)?.label || value;if(Array.isArray(value))return value.join('、') || '未设置';return value===undefined || value===''?'未填写':String(value);}
+const ownerDirectory = reactive({ data: null, loading: false, error: false });
+let ownerRequest = 0;
+const ownerLabels = computed(() => {
+  const savedNames = String(baseline.value.owner || '').split('、');
+  const labels = new Map((baseline.value.owner_ids || []).map((id, index) => (
+    [id, savedNames[index] || '已保存的负责人']
+  )));
+  for (const person of ownerDirectory.data?.items || []) {
+    labels.set(person.id, person.label);
+  }
+  return labels;
+});
+const fieldLabels={enabled:'自动调度',task_name:'任务名称',main_file:'执行入口',max_instances:'同时执行上限',timeout_seconds:'超时（秒）',owner_ids:'负责人',owner_email_on_success:'成功时发送输出',owner_email_on_failure:'失败或超时时发送错误信息',description:'任务说明',memory_mb:'内存（MiB）',cpu_seconds:'CPU 时间（秒）',file_mb:'单文件（MiB）',misfire_grace_seconds:'延迟容忍（秒）',schedule_type:'策略类型',interval_minutes:'间隔（分钟）',interval_hours:'间隔（小时）',fixed_time:'执行时间',daily_times:'每日时间点',weekday:'星期',month_day:'每月日期',window_start:'窗口开始',window_end:'窗口结束',window_interval_minutes:'窗口间隔（分钟）',window_day_of_week:'窗口星期',run_datetime:'单次执行时间',cron_minute:'Cron 分钟',cron_hour:'Cron 小时',cron_day:'Cron 日期',cron_month:'Cron 月份',cron_day_of_week:'Cron 星期'};
+function displayChange(key, value) {
+  if (key === 'enabled') return value ? '启用' : '暂停';
+  if (key === 'owner_email_on_success' || key === 'owner_email_on_failure') {
+    return value ? '发送' : '关闭';
+  }
+  if (key === 'owner_ids') {
+    return value?.map((id) => ownerLabels.value.get(id)).join('、')
+      || (baseline.value.owner_ids?.length ? '未选择' : baseline.value.owner || '未选择');
+  }
+  if (key === 'schedule_type') return Object.values(typeOptions).flat().find(item => item.value === value)?.label || value;
+  if (Array.isArray(value)) return value.join('、') || '未设置';
+  return value === undefined || value === '' ? '未填写' : String(value);
+}
 const changes=computed(()=>Object.entries(fieldLabels).filter(([key])=>JSON.stringify(form[key])!==JSON.stringify(baseline.value[key])).map(([key,label])=>({key,label,before:displayChange(key,baseline.value[key]),after:displayChange(key,form[key])})));
 const firstConfiguration = computed(() => Boolean(props.schedule)
   && props.schedule.source !== 'database'
@@ -118,6 +152,26 @@ function requestClose() {
 }
 let previewTimer = null;
 
+watch([() => props.open, () => props.task?.id], () => {
+  ownerRequest += 1;
+  Object.assign(ownerDirectory, { data: null, loading: false, error: false });
+});
+
+async function loadOwners() {
+  const pid = props.task?.id;
+  if (!props.open || !pid || ownerDirectory.loading || ownerDirectory.data) return;
+  const sequence = ++ownerRequest;
+  ownerDirectory.loading = true;
+  ownerDirectory.error = false;
+  try {
+    const data = await api.taskOwners(pid);
+    if (sequence === ownerRequest) ownerDirectory.data = data;
+  } catch {
+    if (sequence === ownerRequest) ownerDirectory.error = true;
+  } finally {
+    if (sequence === ownerRequest) ownerDirectory.loading = false;
+  }
+}
 
 watch(
   () => props.schedule,
@@ -139,8 +193,11 @@ watch(
 );
 
 watch(
-  () => JSON.parse(JSON.stringify(form)),
   () => {
+    const { owner, owner_ids, owner_email_on_success, owner_email_on_failure, ...draft } = form;
+    return JSON.stringify(draft);
+  },
+  (draft) => {
     if (!props.open || props.loading) {
       return;
     }
@@ -149,12 +206,13 @@ watch(
       if (!canPreview()) {
         return;
       }
-      emit('preview', JSON.parse(JSON.stringify(form)));
+      emit('preview', JSON.parse(draft));
     }, 350);
   },
 );
 
 onUnmounted(() => {
+  ownerRequest += 1;
   window.clearTimeout(previewTimer);
 });
 

@@ -26,16 +26,16 @@
     </details>
     <form class="task-search" @submit.prevent="$emit('search')">
       <div class="task-search-basic">
-        <label>任务名称<input id="taskname" v-model.trim="tasks.params.taskname" class="input" placeholder="搜索名称关键字"></label>
-        <label v-if="!narrow">标签<input v-model.trim="tasks.params.tag" class="input" placeholder="搜索标签"></label>
-        <label>任务状态<select v-model="tasks.params.status" class="select" aria-label="任务状态"><option value="">全部状态</option><option value="active">有活动实例</option><option value="failed">最近结果异常</option><option value="invalid">配置异常</option><option value="enabled">调度已启用</option></select></label>
+        <label>任务名称<input id="taskname" v-model.trim="tasks.draft.taskname" class="input" placeholder="搜索名称关键字"></label>
+        <label v-if="!narrow">标签<input v-model.trim="tasks.draft.tag" class="input" placeholder="搜索标签"></label>
+        <label>任务状态<select v-model="tasks.draft.status" class="select" aria-label="任务状态"><option value="">全部状态</option><option value="active">有活动实例</option><option value="failed">最近结果异常</option><option value="invalid">配置异常</option><option value="enabled">调度已启用</option></select></label>
         <div class="filter-actions"><button class="btn primary" type="submit"><svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>搜索</button><button class="btn" type="button" @click="$emit('reset')">清空</button><button class="btn" type="button" :aria-expanded="advancedOpen" aria-controls="task-advanced-filters" @click="advancedOpen=!advancedOpen">更多筛选{{ advancedCount ? ' · '+advancedCount : '' }}</button><label class="checkbox-row"><input :checked="onlyFavorites" type="checkbox" @change="$emit('favorites-only',$event.target.checked)">仅看收藏</label></div>
       </div>
       <div v-show="advancedOpen" id="task-advanced-filters" class="task-search-advanced">
-        <label v-if="narrow">标签<input v-model.trim="tasks.params.tag" class="input" placeholder="搜索标签"></label>
-        <label>任务 ID<input id="taskid" v-model.trim="tasks.params.taskid" class="input" placeholder="PID"></label>
-        <label>任务分组<select v-model="tasks.params.taskgroup" class="select" aria-label="任务分组"><option value="">全部分组</option><option v-for="group in tasks.groups" :key="group" :value="group">{{ group }}</option></select></label>
-        <label>负责人<input v-model.trim="tasks.params.owner" class="input" placeholder="负责人关键字"></label>
+        <label v-if="narrow">标签<input v-model.trim="tasks.draft.tag" class="input" placeholder="搜索标签"></label>
+        <label>任务 ID<input id="taskid" v-model.trim="tasks.draft.taskid" class="input" placeholder="PID"></label>
+        <label>任务分组<select v-model="tasks.draft.taskgroup" class="select" aria-label="任务分组"><option value="">全部分组</option><option v-for="group in tasks.groups" :key="group" :value="group">{{ group }}</option></select></label>
+        <label>负责人<input v-model.trim="tasks.draft.owner" class="input" placeholder="负责人关键字"></label>
       </div>
     </form>
     <div class="list-control-lane">
@@ -62,7 +62,7 @@
       </details>
     <div class="batch-lane" :class="{active:selectedTasks.length}"><div v-if="canOperate && selectedTasks.length" class="batch-toolbar">
       <span class="selection-count"
-        >已选 <strong>{{ selectedTasks.length }}</strong> 项</span
+        >已选 <strong>{{ selectedTasks.length }}</strong> 项<span v-if="otherPages"> · 其他页 {{ otherPages }} 项</span></span
       >
       <div class="filter-actions">
         <button
@@ -105,7 +105,7 @@
     <TaskTable
       v-else-if="tasks.items.length"
       :rows="tasks.items" :columns="columns" :density="density"
-      :busy="busy || batchBusy"
+      :busy="batchBusy"
       :pending-actions="pendingActions"
       :can-operate="canOperate"
       :can-manage="canManage"
@@ -156,7 +156,6 @@ const props = defineProps({
   favorites: Array,
   onlyFavorites: Boolean,
   batchBusy: Boolean,
-  busy: Boolean,
   pendingActions: Object,
   canManage: Boolean,
   canPublish: Boolean,
@@ -213,6 +212,10 @@ const columns = computed({
   get: () => tablePreferences.value.columns,
   set: value => updateTablePreferences({ columns: value }),
 });
+const otherPages = computed(() => {
+  const visible = new Set(props.tasks.items.map(item => item.id));
+  return props.selectedTasks.filter(pid => !visible.has(pid)).length;
+});
 const gitlabChanges = ref([]);
 const narrowViewport = window.matchMedia('(max-width: 600px)');
 const narrow = ref(narrowViewport.matches);
@@ -224,7 +227,7 @@ const maintenanceStatus = ref('loading');
 const servicesNeedAttention = computed(() => maintenanceStatus.value === 'attention');
 const advancedOpen = ref(false);
 const advancedCount = computed(() => {
-  const { taskid, taskgroup, owner, tag } = props.tasks.params;
+  const { taskid, taskgroup, owner, tag } = props.tasks.draft;
   return [taskid, taskgroup, owner, narrow.value && tag].filter(Boolean).length;
 });
 const taskSummary = computed(() => ({
