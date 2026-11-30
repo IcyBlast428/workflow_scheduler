@@ -1,5 +1,35 @@
 <template>
-  <div class="table-wrap task-table-wrap">
+  <div v-if="view === 'grid'" class="task-grid-wrap">
+    <ul class="task-grid" aria-label="任务网格">
+      <li
+        v-for="{ row, scheduleState, gitlabChange } in gridRows"
+        :key="row.id"
+        class="task-grid-item"
+        :data-result="exitClass(row.last_status)"
+        :data-schedule-tone="scheduleState.tone"
+        :title="`调度状态：${scheduleState.label}\n最近结果：${gridResult(row.last_status)}`"
+      >
+        <div class="task-grid-time">
+          <time v-if="row.next_run_time" class="clip" :title="row.next_run_time">{{ row.next_run_time }}</time>
+        </div>
+        <div class="task-grid-content" :class="{ 'has-metadata': row.tags?.length || gitlabChange }">
+          <button class="task-name-link" type="button" :title="row.name" @click="$emit('detail', row)">
+            <span class="task-grid-name">{{ row.name }}</span>
+          </button>
+          <div v-if="row.tags?.length || gitlabChange" class="task-grid-meta">
+            <span v-if="row.tags?.length" class="task-grid-tags clip" :title="row.tags.join('、')">{{ row.tags.join(' · ') }}</span>
+            <button v-if="gitlabChange" class="task-change-badge tag" type="button"
+              :title="changeLabel(gitlabChange.kind)" :aria-label="changeLabel(gitlabChange.kind)"
+              :class="gitlabChange.kind === 'delete' ? 'danger' : 'warning'" @click="$emit('release', row.id)">
+              {{ gitlabChange.kind === 'delete' ? '已删除' : '有更新' }}
+            </button>
+          </div>
+        </div>
+        <TaskRowActions v-bind="rowActionProps(row)" v-on="rowActionListeners" />
+      </li>
+    </ul>
+  </div>
+  <div v-else class="table-wrap task-table-wrap">
     <table class="task-table" :class="[density, ...['group','pending','failed'].filter(key=>!columns.includes(key)).map(key=>'hide-'+key)]">
       <colgroup>
         <col class="col-name" />
@@ -36,15 +66,16 @@
                 @change="$emit('select', row.id)"
               />
               <div class="task-name-copy">
-                <button
-                  class="task-name-link clip"
-                  :title="row.name"
-                  @click="$emit('detail', row)"
-                >
-                  {{ row.name }}
-                </button>
+                <div class="task-title-line">
+                  <button class="task-name-link clip" type="button" :title="row.name" @click="$emit('detail', row)">
+                    {{ row.name }}
+                  </button>
+                  <span v-if="density === 'compact' && row.tags?.length" class="task-compact-tags clip" :title="row.tags.join('、')">
+                    {{ row.tags.join(' · ') }}
+                  </span>
+                </div>
                 <div v-if="density !== 'compact'" class="task-row-id mono muted clip" :title="row.id">{{ row.id }}</div>
-                <div v-if="row.tags?.length" class="filter-actions"><span v-for="tag in row.tags" :key="tag" class="tag info">{{ tag }}</span></div>
+                <div v-if="density !== 'compact' && row.tags?.length" class="filter-actions"><span v-for="tag in row.tags" :key="tag" class="tag info">{{ tag }}</span></div>
                 <div class="mobile-task-status">
                   <span class="tag" :class="stateClass(row)">{{ stateText(row) }}</span>
                   <span class="tag" :class="lastStatusClass(row.last_status)">{{ lastStatusText(row.last_status) }}</span>
@@ -53,7 +84,7 @@
                   <small v-if="columns.includes('failed')">连续 / 累计失败 {{ row.failed_times || 0 }} / {{ row.total_failures || 0 }}</small>
                   <small>下次 {{ row.next_run_time || '未安排' }}</small>
                 </div>
-                <button v-if="canManage && change(row.id)" class="task-change-badge tag" :class="change(row.id).kind === 'delete' ? 'danger' : 'warning'" @click="$emit('release', row.id)">{{ change(row.id).kind === 'delete' ? 'GitLab 已删除 · 确认删除' : 'GitLab 有更新 · 审查发布' }}</button>
+                <button v-if="canManage && change(row.id)" class="task-change-badge tag" :class="change(row.id).kind === 'delete' ? 'danger' : 'warning'" @click="$emit('release', row.id)">{{ changeLabel(change(row.id).kind) }}</button>
                 <div
                   v-if="row.config_error"
                   class="muted clip"
@@ -99,99 +130,7 @@
             }}</span>
           </td>
           <td class="action-cell">
-            <div class="row-actions task-actions">
-              <button
-                v-if="row.pending"
-                class="btn primary"
-                @click="$emit('execution', row)"
-              >
-                查看执行
-              </button>
-              <button
-                v-else-if="needsAttention(row)"
-                class="btn warning" @click="$emit('detail', row)"
-              >查看异常</button>
-              <button
-                v-else-if="!row.schedule_configured && permitted(row,'schedule')"
-                class="btn primary" :disabled="busy || pendingActions[row.id]" @click="$emit('schedule',row)"
-              >配置调度</button>
-              <button
-                v-else-if="canOperate && permitted(row,'run') && canTrigger(row)"
-                class="btn primary"
-                type="button"
-                :disabled="busy || pendingActions[row.id]"
-                :title="callTaskTitle(row)"
-                @click="$emit('call', row)"
-              >
-                手动执行
-              </button>
-              <button v-else class="btn" @click="$emit('detail',row)">详情</button>
-              <ActionMenu>
-                <button v-if="canOperate && permitted(row,'run') && canTrigger(row) && (row.pending || needsAttention(row) || !row.schedule_configured && permitted(row,'schedule'))" class="btn" :disabled="busy || pendingActions[row.id]" @click="$emit('call',row)">手动执行</button>
-                <button v-if="permitted(row,'publish')" class="btn" @click="$emit('release', row.id)">代码版本</button>
-                <button
-                  v-if="canOperate && permitted(row,'schedule') && canStart(row)"
-                  class="btn"
-                  :disabled="busy || pendingActions[row.id]"
-                  @click="$emit('action', row, 'start')"
-                >
-                  启用调度
-                </button>
-                <button
-                  v-if="canOperate && permitted(row,'schedule') && row.state === 'true'"
-                  class="btn"
-                  :disabled="busy || pendingActions[row.id]"
-                  @click="$emit('pause', row)"
-                >
-                  暂停调度
-                </button>
-                <button
-                  v-if="permitted(row,'schedule')"
-                  class="btn"
-                  :disabled="busy || pendingActions[row.id]"
-                  @click="$emit('schedule', row)"
-                >
-                  配置
-                </button>
-                <button
-                  v-if="canOperate && permitted(row,'schedule') && row.state !== 'invalid'"
-                  class="btn"
-                  :disabled="busy || pendingActions[row.id]"
-                  @click="$emit('action', row, 'refresh')"
-                >
-                  {{
-                    pendingActions[row.id] === 'refresh' ? '刷新中…' : '刷新'
-                  }}
-                </button>
-                <button
-                  class="btn"
-                  :disabled="pendingActions[row.id]"
-                  @click="$emit('log', row)"
-                >
-                  最新输出
-                </button>
-                <button
-                  v-if="permitted(row,'schedule') && row.pending"
-                  class="btn danger"
-                  :disabled="busy || pendingActions[row.id]"
-                  @click="$emit('action', row, 'kill')"
-                >
-                  强停
-                </button>
-                <button
-                  class="btn favorite-button"
-                  :class="{ 'is-favorite': favorites.includes(row.id) }"
-                  :aria-pressed="favorites.includes(row.id)"
-                  :aria-label="`${favorites.includes(row.id) ? '取消收藏' : '收藏'}任务 ${row.id}`"
-                  @click="$emit('favorite', row.id)"
-                >
-                  <span aria-hidden="true">{{
-                    favorites.includes(row.id) ? '★' : '☆'
-                  }}</span>
-                  {{ favorites.includes(row.id) ? '已收藏' : '收藏' }}
-                </button>
-              </ActionMenu>
-            </div>
+            <TaskRowActions v-bind="rowActionProps(row)" v-on="rowActionListeners" />
           </td>
         </tr>
       </tbody>
@@ -200,11 +139,13 @@
 </template>
 
 <script setup>
-import ActionMenu from './ActionMenu.vue';
-import { canTrigger, callTaskTitle, exitLabel, exitClass } from '../executionLabels';
+import { computed } from 'vue';
+import TaskRowActions from './TaskRowActions.vue';
+import { exitLabel, exitClass } from '../executionLabels';
 const props = defineProps({
   columns: { type: Array, default: () => ['group','pending','failed'] },
   density: { type: String, default: 'standard' },
+  view: { type: String, default: 'list' },
   rows: { type: Array, required: true },
   favorites: { type: Array, default: () => [] },
   selected: { type: Array, default: () => [] },
@@ -214,9 +155,20 @@ const props = defineProps({
   canManage: { type: Boolean, default: true },
   gitlabChanges: { type: Array, default: () => [] },
 });
-const change = pid => props.gitlabChanges.find(item => item.pid === pid && item.kind !== 'new');
+const changesByTask = computed(() => new Map(
+  props.gitlabChanges.filter(item => item.kind !== 'new').map(item => [item.pid, item]),
+));
+const change = pid => changesByTask.value.get(pid);
+const changeLabel = kind => kind === 'delete' ? 'GitLab 已删除 · 确认删除' : 'GitLab 有更新 · 审查发布';
+const gridRows = computed(() => props.view === 'grid'
+  ? props.rows.map(row => ({
+    row,
+    scheduleState: gridScheduleState(row),
+    gitlabChange: props.canManage && change(row.id),
+  }))
+  : []);
 
-defineEmits([
+const emit = defineEmits([
   'action',
   'pause',
   'call',
@@ -228,9 +180,23 @@ defineEmits([
   'execution',
   'release',
 ]);
+const rowActionListeners = Object.fromEntries(
+  ['action', 'pause', 'call', 'schedule', 'log', 'detail', 'favorite', 'execution', 'release']
+    .map(event => [event, (...args) => emit(event, ...args)]),
+);
+
+function rowActionProps(row) {
+  return {
+    row,
+    canOperate: props.canOperate,
+    canManage: props.canManage,
+    busy: props.busy,
+    pendingAction: props.pendingActions[row.id],
+    favorite: props.favorites.includes(row.id),
+  };
+}
 
 function permitted(row,capability) { return props.canManage || row.permissions?.includes(capability); }
-function needsAttention(row){return row.state==='invalid' || row.application?.status==='failed' || exitClass(row.last_status)==='danger';}
 function stateText(row) {
   if (row.state === 'invalid') {
     return '配置错误';
@@ -276,22 +242,129 @@ function lastStatusClass(status) {
   return exitClass(status);
 }
 
-function canStart(row) {
-  return (
-    row.schedule_configured && row.state !== 'true' && row.state !== 'invalid'
-  );
+function gridResult(status) {
+  return status == null || status === '' ? '暂无记录' : exitLabel(status);
+}
+
+function gridScheduleState(row) {
+  const error = row.config_error || (row.application?.status === 'failed'
+    ? `配置生效失败：${row.application.message || '未知错误'}`
+    : '');
+  return { tone: error ? 'danger' : stateClass(row), label: error || stateText(row) };
 }
 
 </script>
 <style scoped>
+:global(html:has(.task-table-wrap)) { scrollbar-gutter: stable; }
 .gitlab-row-update{background:#d4a54b0a}.gitlab-row-delete{background:#d45c5c0b}.gitlab-row-update .task-name-cell{box-shadow:inset 3px 0 #c5a164}.gitlab-row-delete .task-name-cell{box-shadow:inset 3px 0 #bc6969}.task-change-badge{margin-top:8px;cursor:pointer;text-align:left;white-space:normal;font:inherit;font-size:12px;border:1px solid currentColor}
-</style>
-
-<style scoped>
 .task-table.hide-group .col-group,.task-table.hide-group tr>:nth-child(2),.task-table.hide-pending .col-pending,.task-table.hide-pending tr>:nth-child(4),.task-table.hide-failed .col-failed,.task-table.hide-failed tr>:nth-child(6){display:none}
-.task-table.hide-group.hide-pending.hide-failed{min-width:720px}.task-table.compact td{padding-block:9px}.task-table.compact .task-name-copy{gap:4px}.task-table.compact .btn{min-height:34px;padding-block:6px}
+.task-table.hide-group.hide-pending.hide-failed { min-width: 720px; }
+.task-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.task-title-line > .task-name-link { flex: 0 1 auto; max-width: 100%; }
+.task-compact-tags {
+  flex: 0 1 auto;
+  max-width: 45%;
+  padding-inline: 6px;
+  border-radius: 4px;
+  background: var(--tag-info-bg);
+  color: var(--muted-strong);
+  font-size: 11px;
+  line-height: 18px;
+}
+.task-table.compact tbody td { padding-block: 5px; vertical-align: middle; }
+.task-table.compact tbody .task-identity { align-items: center; }
+.task-table.compact tbody .task-identity > input { margin: 0; }
+.task-table.compact tbody .task-name-copy { flex: 1; gap: 3px; }
+.task-table.compact tbody .tag { min-height: 20px; padding-block: 1px; }
+.task-table.compact tbody .task-change-badge { margin-block-start: 0; justify-self: start; }
+.task-table.compact tbody :deep(.task-actions > .btn) {
+  min-height: 26px;
+  padding: 3px 9px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.task-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(0, 120px));
+  align-items: start;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 10px 12px;
+}
+.task-grid-item {
+  --task-card-bg: #232326;
+  --task-card-border: var(--line-strong);
+  --task-schedule-accent: transparent;
+  display: grid;
+  grid-template-rows: 14px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  width: 100%;
+  aspect-ratio: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 5px;
+  padding-inline-start: 9px;
+  border: 1px solid var(--task-card-border);
+  border-radius: var(--radius);
+  background: var(--task-card-bg);
+  box-shadow: inset 4px 0 var(--task-schedule-accent);
+}
+.task-grid-item[data-schedule-tone="warning"] { --task-schedule-accent: var(--warning); }
+.task-grid-item[data-schedule-tone="danger"] { --task-schedule-accent: var(--danger); }
+.task-grid-item[data-schedule-tone="info"] { --task-schedule-accent: var(--line-strong); }
+.task-grid-item[data-result="success"] {
+  --task-card-bg: #192721;
+  --task-card-border: #42664f;
+}
+.task-grid-item[data-result="danger"] {
+  --task-card-bg: #301f22;
+  --task-card-border: #815057;
+}
+.task-grid-time { color: var(--muted); font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.task-grid-time > time { display: block; }
+.task-grid-content { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.task-grid-content > .task-name-link { flex: none; font-size: 12px; line-height: 16px; }
+.task-grid-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.has-metadata .task-grid-name { -webkit-line-clamp: 2; }
+.task-grid-meta { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.task-grid-tags { min-width: 0; color: var(--muted); font-size: 11px; line-height: 14px; }
+.task-grid-item .task-change-badge {
+  flex: none;
+  min-height: 16px;
+  margin-block-start: 0;
+  padding: 0 4px;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 14px;
+}
+.task-grid-item :deep(.task-actions) { justify-content: flex-end; gap: 3px; }
+.task-grid-item :deep(.task-actions > .btn) {
+  min-width: 0;
+  min-height: 26px;
+  padding: 3px 4px;
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
 @media (max-width: 560px) {
+  .task-table.hide-group.hide-pending.hide-failed { min-width: 0; }
   .task-table.compact tbody tr { padding-block: 10px; }
-  .task-table.compact td { padding-block: 0; }
+  .task-table.compact tbody td { padding-block: 0; }
+  .task-table.compact tbody .task-identity { align-items: flex-start; }
+  .task-table.compact tbody .task-identity > input { margin-block-start: 5px; }
+  .task-table.compact tbody .action-cell { margin-block-start: 7px; }
+  .task-table.compact tbody .mobile-task-status { gap: 4px 7px; }
+  .task-table.compact tbody :deep(.task-actions > .btn),
+  .task-grid :deep(.task-actions > .btn) { min-height: 36px; }
 }
 </style>

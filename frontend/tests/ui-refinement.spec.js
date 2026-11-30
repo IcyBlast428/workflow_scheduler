@@ -3,6 +3,113 @@ async function login(page,hash='tasks',username='admin'){
  await page.goto('/#'+hash);await page.getByLabel('用户名',{exact:true}).fill(username);await page.getByLabel('密码',{exact:true}).fill('browser-test-password');await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('.app-shell')).toBeVisible();
 }
 const slow=page=>page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'});
+
+test('task grid keeps card content in bounds and batch controls in list view', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const longName = '一段会自动换行且显示不全时保留完整提示的任务名称 WorkflowSchedulerGridLayout';
+  const items = Array.from({ length: 11 }, (_, index) => ({
+    id: `view-demo-${index}`,
+    name: index === 0 ? longName : `网格示例 ${index}`,
+    tags: index === 0 ? ['批处理', '日常'] : [],
+    schedule_configured: true,
+    schedule_enabled: index === 1 || index === 3,
+    state: ['false', 'true', 'invalid', 'pause'][index % 4],
+    last_status: [0, 1, null, -10001][index % 4],
+    next_run_time: index === 1 ? '2026-11-30 18:30:00' : '',
+  }));
+  await page.route('**/api/taskinfo/state?*', route => {
+    const query = new URL(route.request().url()).searchParams;
+    const start = (Number(query.get('currentPage') || 1) - 1) * 10;
+    return route.fulfill({ json: { code: 20000, data: { items: items.slice(start, start + 10), total: items.length } } });
+  });
+  await login(page);
+  const view = page.getByRole('group', { name: '任务视图' });
+  const density = page.getByRole('switch', { name: '任务列表密度 · 紧凑模式' });
+  await density.click();
+  const selected = page.getByRole('checkbox', { name: '选择任务 view-demo-0', exact: true });
+  await selected.check();
+  const batchToolbar = page.locator('.batch-toolbar');
+  await expect(batchToolbar).toBeVisible();
+  await view.getByRole('button', { name: '网格', exact: true }).click();
+  const grid = page.locator('.task-grid');
+  const cards = grid.locator('.task-grid-item');
+  await expect(cards).toHaveCount(10);
+  await expect(page.locator('.list-settings')).toHaveCount(0);
+  await expect(grid.getByRole('checkbox')).toHaveCount(0);
+  await expect(batchToolbar).toHaveCount(0);
+  for (const [index, resultTone, scheduleTone, scheduleLabel, resultLabel] of [
+    [0, 'success', 'warning', '未启用', '成功'],
+    [1, 'danger', 'success', '调度已启用', '失败（1）'],
+    [2, 'info', 'danger', '配置错误', '暂无记录'],
+    [3, 'info', 'warning', '已暂停', '已跳过'],
+  ]) {
+    const card = cards.nth(index);
+    await expect(card).toHaveAttribute('data-result', resultTone);
+    await expect(card).toHaveAttribute('data-schedule-tone', scheduleTone);
+    await expect(card).toHaveAttribute('title', `调度状态：${scheduleLabel}\n最近结果：${resultLabel}`);
+  }
+  await expect(grid.locator('.task-grid-result')).toHaveCount(0);
+  await expect(grid.locator('.task-grid-state')).toHaveCount(0);
+  await expect(cards.first()).not.toHaveCSS('--task-schedule-accent', 'transparent');
+  await expect(cards.nth(1)).toHaveCSS('--task-schedule-accent', 'transparent');
+  await expect(cards.first().locator('.task-grid-time')).toBeEmpty();
+  await expect(cards.nth(1).locator('.task-grid-time > time')).toHaveText('2026-11-30 18:30:00');
+  await expect(cards.first().locator('.task-name-link')).toHaveAttribute('title', longName);
+  await expect(cards.first().getByRole('button', { name: '手动执行', exact: true })).toBeVisible();
+  await expect(cards.nth(1).getByRole('button', { name: '查看异常', exact: true })).toBeVisible();
+  await cards.first().getByRole('button', { name: '更多', exact: true }).click();
+  const menu = page.getByLabel('任务更多操作');
+  await expect(menu.getByRole('button', { name: '最新输出', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  const checkSquare = async () => {
+    const { x, y, width, height } = await cards.first().boundingBox();
+    expect(Math.abs(width - height)).toBeLessThanOrEqual(1);
+    expect(width).toBeCloseTo(120, 0);
+    for (const button of await cards.first().locator('.task-actions > button').all()) {
+      const bounds = await button.boundingBox();
+      expect(bounds.x).toBeGreaterThan(x);
+      expect(bounds.x + bounds.width).toBeLessThan(x + width);
+      expect(bounds.y + bounds.height).toBeLessThan(y + height);
+    }
+  };
+  const checkContent = async () => {
+    const card = cards.first();
+    const bounds = await card.boundingBox();
+    const time = await card.locator('.task-grid-time').boundingBox();
+    const name = await card.locator('.task-grid-name').boundingBox();
+    const actions = await card.locator('.task-actions').boundingBox();
+    expect(time.height).toBe(14);
+    expect(time.x - bounds.x).toBeGreaterThanOrEqual(9);
+    expect(name.x).toBe(time.x);
+    expect(name.y).toBeGreaterThanOrEqual(time.y + time.height);
+    expect(name.height).toBe(32);
+    expect(name.width).toBeLessThanOrEqual(time.width);
+    expect(name.y + name.height).toBeLessThan(actions.y);
+  };
+  await checkSquare();
+  await checkContent();
+  await page.getByRole('button', { name: '下一页', exact: true }).click();
+  await expect(cards).toHaveCount(1);
+  await checkSquare();
+  await expect(batchToolbar).toHaveCount(0);
+  await view.getByRole('button', { name: '列表', exact: true }).click();
+  await expect(page.locator('.task-table')).toContainText('网格示例 10');
+  await expect(batchToolbar.locator('.selection-count')).toContainText('其他页 1 项');
+  await page.getByRole('button', { name: '上一页', exact: true }).click();
+  await expect(selected).toBeChecked();
+  await expect(page.locator('.task-table')).toHaveClass(/compact/);
+
+  await view.getByRole('button', { name: '网格', exact: true }).click();
+  await page.reload();
+  await expect(view.getByRole('button', { name: '网格', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(cards).toHaveCount(10);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await checkSquare();
+  await checkContent();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+});
+
 test('phone task list shows a full task before scrolling and reveals operational warnings', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   let maintenance = false;
@@ -82,7 +189,7 @@ test('account drafts are protected when leaving the page or replacing the accoun
   await expect(name).toHaveValue('');
 });
 
-test('compact task list keeps text size, hides IDs and remembers columns on desktop and phone', async ({ page }) => {
+test('compact task list keeps toolbar and headings in place and remembers columns', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await login(page);
   const table = page.locator('.task-table');
@@ -90,9 +197,22 @@ test('compact task list keeps text size, hides IDs and remembers columns on desk
   const density = page.getByRole('switch', { name: '任务列表密度 · 紧凑模式' });
   const columns = page.getByText('显示列', { exact: true });
   const activity = page.locator('.column-options').getByLabel('活动实例 / 上限', { exact: true });
+  const toolbar = page.locator('.list-control-lane');
+  const pagination = page.locator('.panel > .pagination');
+  const listLayout = async () => Promise.all([
+    toolbar,
+    toolbar.getByRole('group', { name: '任务视图' }),
+    density,
+    columns,
+    page.locator('.task-loading'),
+    ...await table.locator('thead th:visible').all(),
+  ].map(element => element.boundingBox()));
   await expect(table.locator('.task-row-id').first()).toBeVisible();
   await expect(table.locator('thead th:visible')).toHaveCount(5);
   const nameSize = await firstName.evaluate(element => getComputedStyle(element).fontSize);
+  const standardHeight = (await table.locator('tbody tr').first().boundingBox()).height;
+  const standardLayout = await listLayout();
+  const paginationHeight = (await pagination.boundingBox()).height;
 
   await expect(density).toHaveText(/^\s*标准\s*紧凑\s*$/);
   await expect(density).toHaveAttribute('aria-checked', 'false');
@@ -100,6 +220,11 @@ test('compact task list keeps text size, hides IDs and remembers columns on desk
   await expect(density).toHaveAttribute('aria-checked', 'true');
   await expect(firstName).toHaveCSS('font-size', nameSize);
   await expect(table.locator('.task-row-id')).toHaveCount(0);
+  const compactHeight = (await table.locator('tbody tr').first().boundingBox()).height;
+  expect(compactHeight).toBeLessThan(standardHeight);
+  expect(compactHeight).toBeLessThanOrEqual(40);
+  expect(await listLayout()).toEqual(standardLayout);
+  expect((await pagination.boundingBox()).height).toBe(paginationHeight);
   await columns.click();
   await activity.check();
   await columns.click();
@@ -126,9 +251,11 @@ test('compact task list keeps text size, hides IDs and remembers columns on desk
   await expect(firstName).toHaveCSS('font-size', nameSize);
   await expect(table.locator('.task-row-id')).toHaveCount(0);
   await page.locator('.list-settings > summary').click();
+  const mobileLayout = await listLayout();
   await density.getByText('标准', { exact: true }).click();
   await expect(density).toHaveAttribute('aria-checked', 'false');
   await expect(table.locator('.task-row-id').first()).toBeVisible();
+  expect(await listLayout()).toEqual(mobileLayout);
   await columns.click();
   await activity.uncheck();
   await expect(firstCard).not.toContainText('活动');
