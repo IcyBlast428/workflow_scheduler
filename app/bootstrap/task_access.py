@@ -70,6 +70,9 @@ def request_allowed(user):
     if method in ('GET', 'HEAD') and path in VIEWER_GETS or (method == 'POST' and path in VIEWER_POSTS):
         return True
     pid = request.args.get('pid') or body.get('pid') or request.args.get('id')
+    if path == '/api/taskinfo/description' and method == 'POST':
+        from app.bootstrap.task_description import can_edit
+        return isinstance(body.get('pid'), str) and can_edit(for_task(user, body['pid']))
     if path == '/api/taskinfo/ddl' and method in ('GET', 'HEAD'):
         return bool(set(for_task(user, pid)) & {'view_code', 'publish'})
     if path in ('/api/taskinfo/ddl', '/api/taskinfo/tags'):
@@ -82,7 +85,7 @@ def request_allowed(user):
         # 批量操作逐项检查，不能用首项/任一项已获授权来放行整个请求。
         ids = body.get('ids')
         return isinstance(ids, list) and bool(ids) and all(('schedule' in for_task(user, i) for i in ids if isinstance(i, str))) and all((isinstance(i, str) for i in ids))
-    elif path in ('/api/taskinfo/source', '/api/taskinfo/flow'):
+    elif path == '/api/taskinfo/source':
         capability = 'view_code'
     elif path.startswith('/api/taskinfo/packages'):
         capability = 'publish'

@@ -7,6 +7,7 @@ from werkzeug.security import generate_password_hash
 from app.bootstrap.database import GaussDB
 from app.bootstrap.global_vars import success_msg, error_msg
 from app.bootstrap.operations import list_runs, read_run, read_log, run_path
+from app.bootstrap import task_description
 from app.bootstrap.schedule_config import describe_schedule, load_schedule, save_schedule, record_application
 from app.bootstrap.task_loader import discover_task_specs
 from app.bootstrap.task_source import SourceError, list_source, read_source
@@ -72,6 +73,30 @@ def task_owner_options():
         return error_msg(str(exc)), 503
 
 
+@blueprint.route('/api/taskinfo/description', methods=['GET', 'POST'])
+def edit_task_description():
+    forwarded = _forward()
+    if forwarded is not None:
+        return forwarded
+    from app.bootstrap.task_access import for_task
+    from app.bootstrap.task_packages import PackageError
+    form = request.get_json(silent=True) or {}
+    pid = form.get('pid') if request.method == 'POST' else request.args.get('pid')
+    spec = next((item for item in discover_task_specs() if item['pid'] == pid), None)
+    if not spec:
+        return error_msg('任务不存在。'), 404
+    capabilities = for_task(g.identity, pid, spec.get('group_name'))
+    if request.method != 'POST':
+        return success_msg(task_description.describe(spec, capabilities))
+    if not task_description.can_edit(capabilities):
+        return error_msg('当前账户没有编辑此任务说明的权限。'), 403
+    try:
+        return success_msg(task_description.save_manual(pid, form.get('code_version'),
+                                                        form.get('revision'), form.get('text')))
+    except PackageError as exc:
+        return error_msg(str(exc)), exc.status
+
+
 @blueprint.get('/api/taskinfo/detail')
 def task_detail():
     forwarded = _forward()
@@ -92,11 +117,6 @@ def task_detail():
         return success_msg(_business_rows(rows, date_field))
     if section not in ('summary', 'full'):
         return error_msg('未知的任务详情分栏。'), 400
-    try:
-        readme = read_source(spec, 'README.md')
-        description = readme['content'][:64000] if readme['kind'] == 'text' else readme.get('reason', '说明文件无法预览。')
-    except (SourceError, OSError):
-        description = '此任务尚未提供可安全读取的 README.md 说明。'
     full = section == 'full'
     from app.extensions import scheduler
     from app.bootstrap.global_vars import runnings
@@ -104,10 +124,13 @@ def task_detail():
     job = scheduler.get_job(pid)
     next_time = getattr(job, 'next_run_time', None)
     from app.bootstrap.task_access import for_task
+    capabilities = for_task(g.identity, pid, spec.get('group_name'))
+    description = task_description.describe(spec, capabilities)
     result = {
-        'permissions': for_task(g.identity, pid, spec.get('group_name')),
+        'permissions': capabilities,
         'pid': pid, 'task_name': spec.get('task_name') or spec.get('folder_name') or pid,
-        'description': description, 'current_version': spec.get('task_release', ''),
+        'description': description['text'], 'task_description': description,
+        'current_version': spec.get('task_release', ''),
         'configuration_error': str(spec.get('error') or spec.get('main_file_error') or '')[:400],
         'schedule': load_schedule(pid) if full and not (spec.get('error') or spec.get('main_file_error'))
             else describe_schedule(spec, spec.get('config_record')),
@@ -126,20 +149,6 @@ def task_detail():
             changes = db.execute_query_sql('SELECT actor,action,outcome,created_at FROM wfs_audit WHERE target=? ORDER BY created_at DESC LIMIT 20', params=(pid,), return_json=True)
             result.update(versions=_business_rows(versions, 'changed_at'), audit=_business_rows(changes, 'created_at'))
     return success_msg(result)
-
-@blueprint.get('/api/taskinfo/flow')
-def task_flow():
-    forwarded = _forward()
-    if forwarded is not None:
-        return forwarded
-    spec = next((item for item in discover_task_specs() if item['pid'] == request.args.get('pid')), None)
-    if not spec:
-        return (error_msg('task not found'), 404)
-    from app.bootstrap.task_flow import analyze
-    try:
-        return success_msg(analyze(spec))
-    except SourceError as exc:
-        return (error_msg(str(exc)), exc.status)
 
 @blueprint.post('/api/taskinfo/batch')
 def batch_tasks():
@@ -256,7 +265,11 @@ def task_source():
         return (error_msg('任务不存在。'), 404)
     try:
         filename = request.args.get('file')
-        return success_msg(read_source(spec, filename) if filename is not None else list_source(spec, request.args.get('dir', ''), request.args.get('offset', 0)))
+        if filename is None:
+            result = list_source(spec, request.args.get('dir', ''), request.args.get('offset', 0))
+        else:
+            result = read_source(spec, filename)
+        return success_msg({**result, 'release': spec.get('task_release', ''), 'entry': spec.get('main_file', '')})
     except SourceError as exc:
         return (error_msg(str(exc)), exc.status)
     except OSError:

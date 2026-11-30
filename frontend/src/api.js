@@ -92,6 +92,15 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  aiConfig() { return request('/api/admin/ai-config'); },
+  aiProfileContext(profileId, revision) {
+    return request('/api/admin/ai-config/context', {params:{profile_id:profileId, revision}});
+  },
+  saveAiConfig(body) { return request('/api/admin/ai-config', {method:'POST',body}); },
+  testAiProfile(body) { return request('/api/admin/ai-config/test', {method:'POST',body}); },
+  startAiAnalysis(body) { return request('/api/ai/jobs', { method: 'POST', body, timeout: 30000 }); },
+  savedAiAnalysis(body) { return request('/api/ai/result', { method: 'POST', body, timeout: 30000 }); },
+  aiAnalysisStatus(id) { return request('/api/ai/job', { params: { id } }); },
   taskTags(pid) {return request('/api/taskinfo/tags',{params:{pid}});},
   saveTaskTags(pid,body) {return request('/api/taskinfo/tags',{method:'POST',params:{pid},body});},
   taskDdl(pid) {return request('/api/taskinfo/ddl',{params:{pid}});},
@@ -226,7 +235,8 @@ export const api = {
     sessionStorage.removeItem(storageKey); return data;
   },
   taskDetail(pid, section = 'summary') { return request('/api/taskinfo/detail', { params: { pid, section } }); },
-  taskFlow(pid) { return request('/api/taskinfo/flow', { params: { pid }, timeout: 30000 }); },
+  taskDescription(pid) { return request('/api/taskinfo/description', { params: { pid } }); },
+  saveTaskDescription(body) { return request('/api/taskinfo/description', { method: 'POST', body }); },
   executionMatrix(params = {}) { return request('/api/taskinfo/matrix', { params, timeout: 30000 }); },
   recentExecutionMatrix(limit) { return request('/api/taskinfo/matrix-recent', {params:{limit},timeout:30000}); },
   taskSources(pid, dir = '', offset = 0) { return request('/api/taskinfo/source', { params: { pid, dir, offset } }); },

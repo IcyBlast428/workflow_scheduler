@@ -3,6 +3,7 @@
 首次投产从 START-HERE.md 开始；全新安装不要求运行历史升级或修复脚本。已有实例维护、开发测试和历史设计分别查阅对应文档。
 
 - [全新投产操作手册](../START-HERE.md)
+- [AI 模型接入与分析入口](ai-models.md)
 - [数据库、Nacos 与完整表清单](../deploy/root-test/DATABASE.md)
 - [独立 Nginx / Docker 代理](nginx-deployment.md)
 - [架构图与新手使用说明（离线网页）](onboarding/index.html)
@@ -24,7 +25,6 @@
 - [排队与负载控制](task-dispatch.md)
 - [导航与日志清理](navigation-and-log-storage.md)
 - [执行矩阵](execution-matrix.md)
-- [任务流程分析](task-flow.md)
 - [全新架构检查](fresh-gauss-audit.md)
 - [代码清理与性能优化](repository-cleanup.md)
 

@@ -146,7 +146,7 @@ class ConnectionSettingsTests(unittest.TestCase):
             login = client.post('/api/user/login', json={'username':username,'password':'test-password','portal':'viewer'})
             headers = {'X-CSRF-Token': login.json['data']['csrf_token']}
             self.assertEqual(client.get('/api/taskinfo/state').status_code, 200)
-            for path in ['/api/admin/database-connections', '/api/admin/users', '/api/taskinfo/source', '/api/taskinfo/flow', '/api/taskinfo/packages', '/api/taskinfo/dashboard']:
+            for path in ['/api/admin/database-connections', '/api/admin/users', '/api/taskinfo/source', '/api/taskinfo/packages', '/api/taskinfo/dashboard']:
                 self.assertEqual(client.get(path).status_code, 403, path)
             for path in ['/api/taskinfo/call_task', '/api/taskinfo/batch', '/api/taskinfo/editTask', '/api/admin/database-connections/save']:
                 self.assertEqual(client.post(path, json={}, headers=headers).status_code, 403, path)

@@ -27,6 +27,7 @@ try {
     const { descriptor } = parse(await readFile(new URL(`../src/components/${name}.vue`, import.meta.url), 'utf8'));
     const script = compileScript(descriptor, { id: name });
     const source = script.content
+      .replace("import AiAnalysis from './AiAnalysis.vue';", 'const AiAnalysis = {render:()=>null};')
       .replace("'../api'", JSON.stringify(mockPath.href))
       .replace("'./ModalShell.vue'", JSON.stringify(modalPath.href))
       .replace("'../composables/useRefreshLoop.js'", "'../src/composables/useRefreshLoop.js'")

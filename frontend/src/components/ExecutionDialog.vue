@@ -11,6 +11,8 @@
           <div><small>任务代码版本</small><strong class="mono" :title="record.code_version?.task_release">{{ record.code_version?.task_release?.slice(0,12) || '未记录' }}</strong></div>
         </section>
         <div v-if="reason || failureHint" class="inline-alert warning execution-reason"><strong>{{ reason ? '执行说明' : '日志中的错误线索' }}</strong><p>{{ reason.length > 320 ? reason.slice(0,320) + '…' : reason || failureHint }}</p></div>
+        <AiAnalysis v-if="['failed','timed_out','interrupted'].includes(record.status)" :key="runId"
+          kind="failure" title="AI 分析失败原因" :context="{run_id:runId}" />
         <div class="filter-actions execution-content-tabs" aria-label="执行内容切换">
           <button class="btn" :class="contentView === 'logs' ? 'primary' : ''" :aria-pressed="contentView === 'logs'" @click="contentView='logs'">执行日志</button>
           <button class="btn" :class="contentView === 'outputs' ? 'primary' : ''" :aria-pressed="contentView === 'outputs'" @click="outputsVisited=true;contentView='outputs'">输出文件</button>
@@ -39,7 +41,7 @@
         <div class="filter-actions execution-log-toolbar"><input v-model="search" class="input" placeholder="搜索当前日志片段" aria-label="搜索当前日志片段">
           <label class="execution-log-follow"><input v-model="follow" type="checkbox">自动滚动</label>
           <a v-if="!logUnavailable" class="btn" :href="`/api/taskinfo/run-download?run_id=${runId}`" download>下载保留日志</a></div>
-        <pre ref="logElement" class="log-pre execution-output">{{ filtered || emptyExecutionLog(record.status, search) }}</pre>
+        <pre ref="logElement" class="log-pre execution-output" tabindex="0">{{ filtered || emptyExecutionLog(record.status, search) }}</pre>
         </div>
         <TaskArtifacts v-if="outputsVisited" v-show="contentView === 'outputs'" :key="runId" :run-id="runId" :status="record.status" />
       </div>
@@ -47,6 +49,7 @@
 </template>
 <script setup>
 import ModalShell from './ModalShell.vue';
+import AiAnalysis from './AiAnalysis.vue';
 import TaskArtifacts from './TaskArtifacts.vue';
 import { ref, computed, watch, onUnmounted, nextTick } from 'vue';
 import { timestamp } from '../timebase';

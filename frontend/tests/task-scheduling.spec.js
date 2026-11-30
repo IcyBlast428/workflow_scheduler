@@ -69,7 +69,7 @@ test('task row styling and daily paired times survive saving and reopening', asy
   expect(Math.abs(cards[0].y - cards[1].y)).toBeLessThan(2);
   expect(cards[1].x).toBeGreaterThan(cards[0].right);
   const inputs = await dialog
-    .locator('#schedule-owner, #task-description')
+    .locator('#task-memory, #task-cpu')
     .evaluateAll((elements) =>
       elements.map((el) => el.getBoundingClientRect().y),
     );

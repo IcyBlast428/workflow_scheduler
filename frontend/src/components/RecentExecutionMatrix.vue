@@ -10,6 +10,8 @@
   </div>
   <div class="panel-body recent-body">
    <div class="recent-legend"><span><i class="success" />成功</span><span><i class="failed" />失败 / 超时</span><span><i class="other" />取消 / 中断 / 跳过等</span><span><i class="empty" />无记录</span><small>后台每 5 秒检查 · 查看或操作图表时暂缓替换</small></div>
+   <AiAnalysis v-if="groups.length" :key="JSON.stringify([userKey,category,displayedLimit])"
+     kind="matrix" title="AI 汇总最近执行异常" :context="{limit:displayedLimit, category}" />
    <p v-if="error" class="inline-alert danger" role="alert">{{ error }} <button class="btn" @click="load(false)">重试</button></p>
    <p v-if="loading" class="hint" role="status">正在读取每个任务最近 {{ limit }} 次执行结果…</p>
    <div class="recent-update-lane"><button v-if="pending" class="btn" @click="applyPending">有新的执行结果 · 更新图表</button><span v-else class="hint">{{ data ? '点击方块查看状态、结束时间和执行记录。' : '' }}</span></div>
@@ -32,6 +34,7 @@
 <script setup>
 import {ref,computed,onMounted,onBeforeUnmount,watch,nextTick} from 'vue';
 import {api} from '../api';
+import AiAnalysis from './AiAnalysis.vue';
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
 import {statusLabel} from '../executionLabels';
 import {readPreference,writePreference} from '../workspacePreferences.js';

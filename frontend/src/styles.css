@@ -1503,7 +1503,6 @@ tbody tr:hover {
 .source-file-item span, .source-file-item small { flex:none; font-size:11px; color:var(--muted); }
 .source-file-item:disabled { opacity:.5; cursor:default; }
 .source-preview { min-width:0; }
-.source-line.source-focused { background:var(--brand-soft);box-shadow:inset 3px 0 0 var(--brand); }
 .graphic-brand {
   position: relative;
   flex: none;
@@ -1660,7 +1659,6 @@ tbody tr:hover {
 .schedule-overview .schedule-grid { align-items: start; }
 .schedule-overview .form-row { align-content: start; }
 .schedule-overview .form-row label { min-height: 20px; line-height: 20px; }
-.schedule-metadata textarea { min-height: 40px; resize: vertical; }
 .schedule-metadata > .hint { margin: 0; font-size: 12px; line-height: 1.5; }
 .schedule-editor .schedule-family-list { border: 0; }
 .daily-times-editor { display: grid; gap: 12px; }

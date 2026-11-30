@@ -7,6 +7,7 @@
     <div class="panel-body">
     <div v-if="errors[section]" class="inline-alert danger" role="alert">{{ errors[section] }}</div><div v-if="section === 'accounts' && message" class="inline-alert success" role="status">{{ message }}</div>
     <DatabaseConnections v-if="visited.has('connections')" v-show="section==='connections'" :confirm="confirm" />
+    <AiModelSettings v-if="visited.has('ai-models')" v-show="section==='ai-models'" :confirm="confirm" />
     <section v-if="visited.has('repository')" v-show="section==='repository'" class="surface-card"><h3>依赖仓库</h3><PackageRepositorySettings open /></section>
     <div v-if="visited.has('storage')" v-show="section==='storage'"><HistoryStoragePolicy /><LogStorage /></div>
     <DispatchSettings v-if="visited.has('runtime')" v-show="section==='runtime'" />
@@ -53,12 +54,13 @@ import OperationalWorkbench from './OperationalWorkbench.vue';
 import TaskAccessEditor from './TaskAccessEditor.vue';
 import VersionStorage from './VersionStorage.vue';
 import DatabaseConnections from './DatabaseConnections.vue';
+import AiModelSettings from './AiModelSettings.vue';
 import PackageRepositorySettings from './PackageRepositorySettings.vue';
 import LogStorage from './LogStorage.vue';
 import HistoryStoragePolicy from './HistoryStoragePolicy.vue';
 import { useUnsavedChanges } from '../composables/useUnsavedChanges';
 const props = defineProps({ confirm: { type: Function, required: true } });
-const groups=[{id:'operations',label:'运行与发布',sections:[{id:'runtime',label:'运行策略'},{id:'release',label:'发布设置'}]},{id:'connections',label:'连接与依赖',sections:[{id:'connections',label:'数据库连接'},{id:'repository',label:'依赖仓库'}]},{id:'accounts',label:'账户与权限',sections:[{id:'accounts',label:'账户权限'}]},{id:'storage',label:'审计与存储',sections:[{id:'audit',label:'审计记录'},{id:'storage',label:'存储清理与备份'}]}];
+const groups=[{id:'operations',label:'运行与发布',sections:[{id:'runtime',label:'运行策略'},{id:'release',label:'发布设置'}]},{id:'connections',label:'连接与依赖',sections:[{id:'connections',label:'数据库连接'},{id:'repository',label:'依赖仓库'},{id:'ai-models',label:'AI 模型'}]},{id:'accounts',label:'账户与权限',sections:[{id:'accounts',label:'账户权限'}]},{id:'storage',label:'审计与存储',sections:[{id:'audit',label:'审计记录'},{id:'storage',label:'存储清理与备份'}]}];
 const sections=groups.flatMap(item=>item.sections);
 const visited=reactive(new Set());
 const section=ref('runtime');

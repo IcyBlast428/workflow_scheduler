@@ -1,0 +1,437 @@
+"""Optional model profiles and the bounded inference transport.
+
+The administrator's connection probe runs on the Web service. Inference
+runs in a separate worker and never occupies a scheduled task executor.
+"""
+import http.client
+import json
+import re
+import socket
+import threading
+import time
+from urllib.parse import urlsplit
+
+from app.bootstrap.auxiliary_store import gauss_store
+from app.bootstrap.connection_settings import _cipher
+
+
+class ProviderError(RuntimeError):
+    """Safe to display; never include remote error bodies, prompts or keys."""
+
+
+class SettingsConflict(ValueError):
+    pass
+
+
+def defaults():
+    return {"revision": 0, "enabled": False, "precompute": False, "active_id": "local-qwen",
+            "profiles": [{"id": "local-qwen", "name": "本机 Qwen 35B-A3B",
+                          "base_url": "http://127.0.0.1:8080/v1", "model": "qwen3.6-35b-a3b",
+                          "api_key": "", "timeout": 120, "disable_thinking": True}]}
+
+
+def _read(db):
+    row = db.execute("SELECT revision,payload FROM settings WHERE name=?", ("ai-models",)).fetchone()
+    if not row:
+        return defaults()
+    from cryptography.fernet import InvalidToken
+    try:
+        return {"precompute": False, **json.loads(_cipher("ai-models").decrypt(row[1])), "revision": row[0]}
+    except (InvalidToken, ValueError, TypeError):
+        raise ProviderError("无法读取模型配置，请管理员核对平台加密密钥。") from None
+
+
+def saved():
+    with gauss_store("publishing") as db:
+        return _read(db)
+
+
+def public(settings):
+    profiles = [{**{k: v for k, v in p.items() if k != "api_key"}, "api_key_set": bool(p["api_key"])}
+                for p in settings["profiles"]]
+    return {**settings, "profiles": profiles}
+
+
+def _field(value, label, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+        raise ValueError(f"请填写有效的{label}。")
+    return value.strip()
+
+
+def _base_url(value):
+    value = _field(value, "模型地址", 1024).rstrip("/")
+    try:
+        url = urlsplit(value)
+        if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
+                or url.password is not None or not value.isascii() or any(c in value for c in "\\?#")
+                or any(c.isspace() for c in value) or url.port == 0):
+            raise ValueError
+    except ValueError:
+        raise ValueError("模型地址应为 HTTP/HTTPS API 根地址，不包含账号、密钥或查询参数。") from None
+    return value if url.path else value + "/v1"
+
+
+def validate_profile(profile, previous):
+    if not isinstance(profile, dict):
+        raise ValueError("模型配置必须为对象。")
+    identifier = profile.get("id")
+    if not isinstance(identifier, str) or not re.fullmatch("[A-Za-z0-9_-]{1,64}", identifier):
+        raise ValueError("模型配置标识无效。")
+    base_url = _base_url(profile.get("base_url"))
+    timeout = profile.get("timeout", 120)
+    if type(timeout) != int or not 5 <= timeout <= 300:
+        raise ValueError("推理超时应为 5 至 300 秒。")
+    disable_thinking = profile.get("disable_thinking", False)
+    clear_key = profile.get("clear_key", False)
+    if type(disable_thinking) != bool or type(clear_key) != bool:
+        raise ValueError("模型配置开关无效。")
+    key = profile.get("api_key", "")
+    if not isinstance(key, str) or len(key) > 4096 or not re.fullmatch(r"[!-~]*", key):
+        raise ValueError("API 密钥仅允许可见 ASCII 字符。")
+    if clear_key and key:
+        raise ValueError("清除密钥时请勿同时填写新密钥。")
+    if not key and not clear_key and previous.get("api_key"):
+        if base_url != previous["base_url"]:
+            raise ValueError("更换地址时请重新填写密钥，或勾选清除原密钥。")
+        key = previous["api_key"]
+    return {"id": identifier, "name": _field(profile.get("name"), "显示名称", 80),
+            "base_url": base_url, "model": _field(profile.get("model"), "模型 ID", 180),
+            "api_key": key, "timeout": timeout, "disable_thinking": disable_thinking}
+
+
+def check_revision(form, settings):
+    if not isinstance(form, dict) or type(form.get("revision")) != int:
+        raise ValueError("缺少有效的配置版本。")
+    if form["revision"] != settings["revision"]:
+        raise SettingsConflict("配置已被其他管理员更新，请重新加载后再试。")
+
+
+def save(form):
+    with gauss_store("publishing") as db:
+        db.execute("BEGIN")
+        current = _read(db)
+        check_revision(form, current)
+        existing = {p["id"]: p for p in current["profiles"]}
+        items = form.get("profiles")
+        if not isinstance(items, list) or len(items) > 16:
+            raise ValueError("最多可保存 16 个模型。")
+        profiles = []
+        for item in items:
+            previous = existing.get(str(item.get("id")), {}) if isinstance(item, dict) else {}
+            profiles.append(validate_profile(item, previous))
+        ids = {p["id"] for p in profiles}
+        if len(ids) != len(profiles):
+            raise ValueError("模型配置标识重复。")
+        enabled, active = form.get("enabled"), form.get("active_id")
+        if type(enabled) != bool or not isinstance(active, str) or (active not in ids and (enabled or active)):
+            raise ValueError("请选择有效的当前模型。")
+        precompute = form.get("precompute", current.get("precompute", False))
+        if type(precompute) is not bool:
+            raise ValueError("后台分析开关无效。")
+        settings = {"enabled": enabled, "precompute": precompute, "active_id": active, "profiles": profiles}
+        payload = _cipher("ai-models").encrypt(json.dumps(settings, ensure_ascii=False).encode())
+        revision = current["revision"] + 1
+        db.replace("settings", ("name", "revision", "payload"), ("ai-models", revision, payload))
+    return public({**settings, "revision": revision})
+
+
+def active_profile():
+    value = saved()
+    if value["enabled"]:
+        for profile in value["profiles"]:
+            if profile["id"] == value["active_id"]:
+                return {**profile, "revision": value["revision"], "precompute": value.get("precompute", False)}
+    return None
+
+
+def _chunks(response, limit):
+    total = 0
+    while chunk := response.read1(16384):
+        total += len(chunk)
+        if total > limit:
+            raise ProviderError("模型响应超过大小限制。")
+        yield chunk
+
+
+class _StreamingUnsupported(Exception):
+    """The endpoint explicitly rejected the stream parameter before inference."""
+
+
+def _request(profile, resource, payload=None, *, on_text=None, deadline=None):
+    # Direct connections do not consult environment proxies, reuse API keys on
+    # redirects, or inherit .netrc credentials.
+    url = urlsplit(profile["base_url"])
+    transport = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    timeout = min(profile["timeout"], 5) if payload is None else profile["timeout"]
+    headers = {"Accept": "text/event-stream, application/json" if on_text is not None else "application/json"}
+    body = None
+    if payload is not None:
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        headers["Content-Type"] = "application/json"
+    if profile["api_key"]:
+        headers["Authorization"] = "Bearer " + profile["api_key"]
+    deadline = deadline if deadline is not None else time.monotonic() + timeout
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ProviderError("模型服务响应超时，请稍后重试。")
+    connection = transport(url.hostname, url.port, timeout=min(5, remaining))
+    timer = None
+    try:
+        connection.connect()
+        sock = connection.sock
+        def expire():
+            # A per-read timeout alone does not bound a constantly trickling stream.
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        remaining = max(.001, deadline - time.monotonic())
+        sock.settimeout(remaining)
+        timer = threading.Timer(remaining, expire)
+        timer.daemon = True
+        timer.start()
+        connection.request("POST" if body else "GET", url.path.rstrip("/") + resource, body=body, headers=headers)
+        with connection.getresponse() as response:
+            if response.status != 200:
+                if on_text is not None and response.status in (400, 422):
+                    info = b"".join(_chunks(response, 16 * 1024)).lower()
+                    if b'stream' in info and re.search(rb'not supported|unsupported|not permitted|not implemented|extra_forbidden|must be false', info):
+                        raise _StreamingUnsupported()
+                raise ProviderError(f"模型服务返回 HTTP {response.status}，请核对服务状态、模型 ID 和凭据。")
+            media = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+            if on_text is not None and media == "text/event-stream":
+                result = _stream_answer(_chunks(response, 1024 * 1024), on_text)
+            else:
+                result = json.loads(b"".join(_chunks(response, 256 * 1024)))
+                if on_text is not None:
+                    result = _json_answer(result, on_text)
+            if time.monotonic() > deadline:
+                raise TimeoutError
+            return result
+    except TimeoutError:
+        raise ProviderError("模型服务响应超时，请稍后重试。") from None
+    except (OSError, http.client.HTTPException):
+        if time.monotonic() >= deadline:
+            raise ProviderError("模型服务响应超时，请稍后重试。") from None
+        raise ProviderError("无法连接模型服务，请确认模型已启动且地址可达。") from None
+    except (ValueError, RecursionError):
+        raise ProviderError("模型服务未返回有效的 JSON 响应。") from None
+    finally:
+        if timer is not None:
+            timer.cancel()
+        connection.close()
+
+
+def _token_limit(value):
+    # Only expose whole counts that the browser can represent exactly.
+    return value if type(value) is int and 0 < value < 2**53 else None
+
+
+def _context_window(profile, model, deadline):
+    # Model-list metadata is scoped to the selected model, even on shared gateways.
+    is_llama = model.get("owned_by") == "llamacpp"
+    meta = model.get("meta")
+    if is_llama and isinstance(meta, dict) and (limit := _token_limit(meta.get("n_ctx"))):
+        return limit  # llama.cpp reports the per-slot capacity here, separate from n_ctx_train.
+    for key in ("max_model_len", "context_length"):
+        if limit := _token_limit(model.get(key)):
+            return limit
+    if not is_llama:
+        return None
+
+    # Older llama.cpp builds expose the active slot window only at /props.
+    # Preserve the reverse proxy's deployment prefix and never follow redirects.
+    server = {**profile, "base_url": profile["base_url"].removesuffix("/v1")}
+    try:
+        props = _request(server, "/props", deadline=deadline)
+    except ProviderError:
+        return None
+    if not isinstance(props, dict) or props.get("model_alias") != model.get("id"):
+        return None
+    settings = props.get("default_generation_settings")
+    return _token_limit(settings.get("n_ctx")) if isinstance(settings, dict) else None
+
+
+def _probe_profile(profile):
+    deadline = time.monotonic() + min(profile["timeout"], 5)
+    data = _request(profile, "/models", deadline=deadline)
+    models = data.get("data") if isinstance(data, dict) else None
+    if isinstance(models, list):
+        for model in models:
+            if isinstance(model, dict) and model.get("id") == profile["model"]:
+                return {"model": profile["model"], "context_window": _context_window(profile, model, deadline)}
+    raise ProviderError("服务已连接，但模型列表里没有这个 ID，请核对启动时的模型别名。")
+
+
+def saved_context(identifier, version=None):
+    current = saved()
+    if version is not None:
+        check_revision(version, current)
+    for profile in current["profiles"]:
+        if profile["id"] == identifier:
+            return _probe_profile(profile)
+    raise ValueError("请选择已保存的模型配置。")
+
+
+def probe(form):
+    current = saved()
+    check_revision(form, current)
+    candidate = form.get("profile")
+    identifier = candidate.get("id") if isinstance(candidate, dict) else None
+    previous = next((p for p in current["profiles"] if p["id"] == identifier), {})
+    return _probe_profile(validate_profile(candidate, previous))
+
+
+def _body(profile, messages, stream):
+    body = {"model": profile["model"], "messages": messages, "stream": stream,
+            "max_tokens": 600, "temperature": 0.2}
+    if profile["disable_thinking"]:
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    return body
+
+
+class _VisibleAnswer:
+    """Only forward final-answer text, including when tag boundaries split across deltas."""
+
+    def __init__(self, on_text):
+        self.on_text = on_text
+        self.parts = []
+        self.length = 0
+        self.pending = ""
+        self.end_tag = None
+
+    def add(self, text):
+        self.pending += text
+        while self.pending:
+            tags = (self.end_tag,) if self.end_tag else ("<think>", "<analysis>")
+            lower = self.pending.lower()
+            hits = [(index, tag) for tag in tags if (index := lower.find(tag)) >= 0]
+            if hits:
+                index, tag = min(hits)
+                if not self.end_tag:
+                    self._emit(self.pending[:index])
+                self.pending = self.pending[index + len(tag):]
+                self.end_tag = None if self.end_tag else "</" + tag[1:]
+                continue
+            # Hold only suffixes that might become a delimiter at the next callback.
+            hold = max((n for tag in tags for n in range(1, len(tag)) if lower.endswith(tag[:n])), default=0)
+            cut = len(self.pending) - hold
+            if not self.end_tag:
+                self._emit(self.pending[:cut])
+            self.pending = self.pending[cut:]
+            break
+
+    def _emit(self, value):
+        if value:
+            self.length += len(value)
+            if self.length > 32000:
+                raise ProviderError("模型回答超过大小限制。")
+            self.parts.append(value)
+            if self.on_text is not None:
+                self.on_text(value)
+
+    def finish(self):
+        if not self.end_tag:
+            self._emit(self.pending)
+        answer = "".join(self.parts).strip()
+        if not answer:
+            raise ProviderError("模型未返回可显示的回答。")
+        return answer
+
+
+def _finish_reason(reason):
+    if reason == "length":
+        raise ProviderError("模型回答达到输出上限，请缩小分析范围后重试。")
+    if reason not in (None, "", "stop"):
+        raise ProviderError("模型未正常完成回答。")
+
+
+def _json_answer(data, on_text):
+    try:
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
+        if not isinstance(content, str):
+            raise ValueError
+        _finish_reason(choice.get("finish_reason"))
+        answer = _VisibleAnswer(on_text)
+        answer.add(content)
+        return answer.finish()
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise ProviderError("模型未返回可显示的回答。") from None
+
+
+def _events(chunks):
+    # SSE payload is UTF-8 and may span transport chunks, CRLF lines, or data fields.
+    pending = bytearray()
+    fields = []
+    event_bytes = 0
+    for chunk in chunks:
+        pending.extend(chunk)
+        lines = pending.split(b"\n")
+        pending = lines.pop()
+        if len(pending) > 64 * 1024:
+            raise ProviderError("模型流式事件超过大小限制。")
+        for raw in lines:
+            line = bytes(raw).removesuffix(b"\r")
+            if not line:
+                if fields:
+                    yield b"\n".join(fields).decode("utf-8")
+                fields, event_bytes = [], 0
+            elif line.startswith(b"data:"):
+                event_bytes += len(line)
+                if event_bytes > 64 * 1024:
+                    raise ProviderError("模型流式事件超过大小限制。")
+                fields.append(line[5:].removeprefix(b" "))
+    if fields or pending.strip():
+        raise ProviderError("模型输出途中断开，请重试。")
+
+
+def _stream_answer(chunks, on_text):
+    answer = _VisibleAnswer(on_text)
+    stopped = False
+    for count, event in enumerate(_events(chunks), start=1):
+        if count > 4096:
+            raise ProviderError("模型流式事件超过数量限制。")
+        if event.strip() == "[DONE]":
+            return answer.finish()
+        packet = json.loads(event)
+        if not isinstance(packet, dict) or packet.get("error") or not isinstance(packet.get("choices"), list):
+            raise ProviderError("模型返回了无效的流式结果。")
+        for choice in packet["choices"]:
+            if not isinstance(choice, dict):
+                raise ProviderError("模型返回了无效的流式结果。")
+            if choice.get("index", 0) != 0:
+                continue
+            reason = choice.get("finish_reason")
+            _finish_reason(reason)
+            delta = choice.get("delta", {})
+            if not isinstance(delta, dict):
+                raise ProviderError("模型返回了无效的流式结果。")
+            text = delta.get("content")
+            if text is not None:
+                if not isinstance(text, str) or (text and stopped):
+                    raise ProviderError("模型返回了无效的流式结果。")
+                answer.add(text)
+            stopped = stopped or reason == "stop"
+    if stopped:
+        return answer.finish()
+    raise ProviderError("模型输出途中断开，请重试。")
+
+
+def complete(profile, messages):
+    data = _request(profile, "/chat/completions", _body(profile, messages, False))
+    return _json_answer(data, None)
+
+
+def complete_stream(profile, messages, on_text):
+    """Publish visible deltas and return the completed answer. Never retry partial inference."""
+    deadline = time.monotonic() + profile["timeout"]
+    try:
+        return _request(profile, "/chat/completions", _body(profile, messages, True),
+                        on_text=on_text, deadline=deadline)
+    except _StreamingUnsupported:
+        body = _body(profile, messages, False)
+        # JSON is the API default, including older servers that reject the field altogether.
+        del body["stream"]
+        data = _request(profile, "/chat/completions", body, deadline=deadline)
+        return _json_answer(data, on_text)

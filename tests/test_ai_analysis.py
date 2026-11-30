@@ -1,0 +1,180 @@
+import threading
+import time
+import unittest
+import os
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from app.bootstrap.ai_jobs import Analyses, BusyError
+from app.bootstrap import ai_provider
+
+
+PROFILE = dict(id='test', model='small-cpu', revision=1)
+DOC = [dict(id='E1', label='项目文档', text='调度器接受任务发布请求。')]
+
+
+class AnalysisQueueTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {'WFS_DATA_DIR': directory, 'WFS_SECRET_KEY': 'test-archive'}))
+
+    def test_deduplicates_and_serializes_then_rejects_changed_destination(self):
+        jobs = Analyses()
+        entered, release = threading.Event(), threading.Event()
+
+        def generate(profile, msgs, on_text):
+            on_text('说明')
+            entered.set()
+            if not release.wait(4):
+                raise AssertionError('timed out waiting for test')
+            return '任务说明'
+
+        with patch.object(ai_provider, 'active_profile', return_value=PROFILE) as active, \
+                patch.object(ai_provider, 'complete_stream', side_effect=generate) as complete:
+            first = jobs.submit('description', {'pid': 'a'}, DOC, PROFILE, 'reader')
+            self.assertTrue(entered.wait(4))
+            thread = jobs.worker
+            reused = jobs.submit('description', {'pid': 'a'}, DOC, PROFILE, 'maintainer')
+            self.assertEqual(reused['id'], first['id'])
+            self.assertEqual(reused['answer'], '说明')
+            self.assertIsNone(jobs.get(first['id'], 'stranger'))
+            second = jobs.submit('description', {'pid': 'b'}, DOC, PROFILE, 'reader')
+            self.assertEqual(second['position'], 1)
+            with self.assertRaises(BusyError):
+                jobs.submit('description', {'pid': 'c'}, DOC, PROFILE, 'reader')
+            active.return_value = {**PROFILE, 'revision': 2}
+            release.set()
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(jobs.get(first['id'], 'maintainer')[2]['answer'], '任务说明')
+            self.assertEqual(jobs.get(second['id'], 'reader')[2]['status'], 'failed')
+            self.assertEqual(complete.call_count, 1)
+            restored = Analyses().submit('description', {'pid': 'a'}, DOC, PROFILE, 'other', lookup_only=True)
+            self.assertEqual(restored['id'], first['id'])
+            self.assertGreater(restored['saved_at'], 0)
+            self.assertNotIn('evidence', restored)
+
+    def test_unfinished_stream_is_never_archived(self):
+        def disconnect(profile, msgs, on_text):
+            on_text('不完整')
+            raise ai_provider.ProviderError('连接中断')
+        jobs = Analyses()
+        with patch.object(ai_provider, 'active_profile', return_value=PROFILE), \
+             patch.object(ai_provider, 'complete_stream', side_effect=disconnect):
+            job = jobs.submit('description', {'pid':'a'}, DOC, PROFILE, 'reader')
+            for _ in range(100):
+                if jobs.idle():
+                    break
+                time.sleep(.01)
+            _, _, failed = jobs.get(job['id'], 'reader')
+            self.assertEqual((failed['status'], failed['answer']), ('failed', '不完整'))
+            self.assertEqual(Analyses().submit('description', {'pid':'a'}, DOC, PROFILE, 'reader',
+                                               lookup_only=True)['status'], 'missing')
+
+    def test_directory_review_yields_between_batches_and_only_archives_review(self):
+        from app.bootstrap import ai_archive, ai_code_review
+        from app.bootstrap.ai_jobs import analysis_fingerprint
+        jobs = Analyses()
+        stamp = [{'source_version': ['release-1', 'main.py']}]
+        blocks = [{**stamp[0], 'coverage': {}}, {'lines': ['private-test-source']}]
+        report = {'release': 'release-1', 'entry': 'main.py', 'findings': [], 'coverage': {}}
+        entered, proceed = threading.Event(), threading.Event()
+        order = []
+
+        def directory_review(profile, evidence, progress):
+            self.assertEqual(evidence, blocks)
+            progress(0, 2)
+            order.append('batch 1')
+            entered.set()
+            self.assertTrue(proceed.wait(4))
+            progress(1, 2)
+            order.append('batch 2')
+            progress(2, 2)
+            return '已检查代码', report
+
+        with patch.object(ai_provider, 'active_profile', return_value=PROFILE), \
+                patch('app.bootstrap.ai_evidence.optimization_sources', return_value=blocks) as collect, \
+                patch.object(ai_code_review, 'review', side_effect=directory_review), \
+                patch.object(ai_provider, 'complete_stream', side_effect=lambda *args: order.append('diagnosis') or '诊断'):
+            form = {'pid': 'demo'}
+            item = jobs.submit('optimization', form, stamp, PROFILE, background=True)
+            self.assertTrue(entered.wait(4))
+            thread = jobs.worker
+            running = jobs.internal_result(item['id'])
+            self.assertEqual(running['progress'], {'completed': 0, 'total': 2})
+            self.assertNotIn('private-test-source', repr(running))
+            jobs.submit('failure', {'run_id': 'f'*32}, DOC, PROFILE, 'reader')
+            proceed.set()
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(order, ['batch 1', 'diagnosis', 'batch 2'])
+            restored = Analyses().submit('optimization', form, stamp, PROFILE, 'reader', lookup_only=True)
+            self.assertEqual(restored['review'], report)
+            collect.assert_called_once_with(form, stamp[0]['source_version'])
+            row = ai_archive.load(analysis_fingerprint('optimization', form, stamp, PROFILE))
+            self.assertNotIn('private-test-source', repr(row))
+            self.assertNotIn('evidence', row)
+
+    def test_changed_release_fails_before_opening_directory(self):
+        from app.bootstrap import ai_code_review
+        jobs = Analyses()
+        stamp = [{'source_version': ['old', 'main.py']}]
+        with patch.object(ai_provider, 'active_profile', return_value=PROFILE), \
+                patch('app.bootstrap.ai_evidence._task_spec', return_value={'task_release':'new', 'main_file':'other.py'}), \
+                patch('app.bootstrap.ai_optimization.sources') as sources, patch.object(ai_code_review, 'review') as review:
+            result = jobs.submit('optimization', {'pid':'demo'}, stamp, PROFILE, 'reader')
+            for _ in range(100):
+                if jobs.idle():
+                    break
+                time.sleep(.01)
+            failed = jobs.get(result['id'], 'reader')[2]
+            self.assertEqual(failed['status'], 'failed')
+            self.assertIn('版本', failed['message'])
+            sources.assert_not_called()
+            review.assert_not_called()
+
+
+class AnalysisRouteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from app import create_app
+        cls.app = create_app()
+        cls.app.testing = True
+
+    def setUp(self):
+        self.client = self.app.test_client()
+        auth = self.client.post('/api/user/login', json={'username': 'admin', 'password': 'test-password'})
+        self.headers = {'X-CSRF-Token': auth.json['data']['csrf_token']}
+
+    def test_opening_task_waits_for_published_report_without_triggering_analysis(self):
+        with patch.object(ai_provider, 'active_profile', return_value={**PROFILE, 'precompute':True}), \
+                patch('app.api.ai.ai_evidence.build_evidence', side_effect=AssertionError('parsed source on cache probe')), \
+                patch.object(ai_provider, 'complete_stream', side_effect=AssertionError('started model on cache probe')):
+            response = self.client.post('/api/ai/result', json={'kind':'optimization', 'pid':'testJob__test_job1'},
+                                        headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json['data'], {'status':'missing', 'retry_after':30})
+
+    def test_optional_offline_and_recovery(self):
+        body = dict(kind='docs', question='如何通过 NewDB 访问业务数据库？')
+        self.assertEqual(self.client.post('/api/ai/jobs', json=body).status_code, 403)
+        self.assertEqual(self.client.post('/api/ai/jobs', headers=self.headers, json=body).status_code, 503)
+        jobs = Analyses()
+        with patch('app.api.ai.analyses', jobs), patch.object(ai_provider, 'active_profile', return_value=PROFILE), \
+                patch.object(ai_provider, 'complete_stream', side_effect=[ai_provider.ProviderError('模型未响应'), '参见项目文档']):
+            for expected in ('failed', 'done'):
+                response = self.client.post('/api/ai/jobs', headers=self.headers, json=body)
+                self.assertEqual(response.status_code, 202, response.json)
+                params = {'id': response.json['data']['id']}
+                for _ in range(50):
+                    result = self.client.get('/api/ai/job', query_string=params).json['data']
+                    if result['status'] in ('failed', 'done'):
+                        break
+                    time.sleep(.02)
+                self.assertEqual(result['status'], expected)
+                if expected == 'done':
+                    self.assertNotIn('evidence', result)
+            cached = self.client.post('/api/ai/jobs', headers=self.headers, json=body)
+            self.assertEqual(cached.status_code, 200)
+            self.assertEqual(cached.json['data']['id'], params['id'])
+        self.assertEqual(self.client.get('/api/user/health').status_code, 200)

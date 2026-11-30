@@ -2,6 +2,7 @@
   <section class="panel task-examples">
     <div class="panel-head"><div><h2>任务示例</h2><p>从示例开始编写任务，提交到 GitLab 后，在任务列表审查并发布。</p></div></div>
     <div class="panel-body examples-body">
+      <AiAnalysis kind="docs" title="询问 AI" />
       <TaskWritingGuide open />
       <DatabaseUsageExamples kind="business" :connection-id="exampleConnection" :dialect="exampleDialect">
         <template #settings>
@@ -18,6 +19,7 @@
 </template>
 <script setup>
 import {ref} from 'vue';
+import AiAnalysis from './AiAnalysis.vue';
 import TaskWritingGuide from './TaskWritingGuide.vue';
 import DatabaseUsageExamples from './DatabaseUsageExamples.vue';
 // 文档只生成示例，不读取管理页的实际连接目录或凭据。

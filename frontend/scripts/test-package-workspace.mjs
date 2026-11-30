@@ -8,6 +8,7 @@ const mockPath = new URL(`.package-api-test-${process.pid}.mjs`, import.meta.url
 const { descriptor } = parse(await readFile(new URL('../src/components/TaskReleaseDialog.vue', import.meta.url), 'utf8'));
 await writeFile(mockPath, `export const requests=[],actions=[],controls={failure:null}; export const api={packagePreview:(pid,version)=>new Promise((resolve,reject)=>requests.push({pid,version,resolve,reject})),gitlabTaskAction:async value=>actions.push(value),scanGitlab:async()=>actions.push('scan'),packageAction:async value=>{actions.push(value);if(controls.failure)throw new Error(controls.failure);return {version:'rebuilt'};},gitlabTasks:async()=>({items:[]}),packages:async()=>({task:{revision:3,active_version:'v1'},versions:[]})};`);
 const compiled = compileScript(descriptor, {id:'release-regression'}).content
+  .replace("import AiAnalysis from './AiAnalysis.vue';", 'const AiAnalysis = {};')
   .replace("'../api'", JSON.stringify(mockPath.href))
   .replace("'../composables/useRefreshLoop.js'", "'../src/composables/useRefreshLoop.js'")
   .replace("'../composables/useUnsavedChanges'", "'../src/composables/useUnsavedChanges.js'")

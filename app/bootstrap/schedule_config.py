@@ -421,8 +421,11 @@ def save_schedule(pid, form, *, allow_legacy_owner=True):
     if int(form.get('version', previous_version)) != previous_version:
         raise RuntimeError('配置已被其他操作修改，请重新打开配置后保存。')
     form['version'] = previous_version
-    normalize_owner_settings(form, _json_loads(previous.get('schedule_json'), {}),
-                             allow_legacy_owner=allow_legacy_owner)
+    previous_form = _json_loads(previous.get('schedule_json'), {})
+    if 'description' not in form and 'description' in previous_form:
+        # 老任务的说明曾存放在调度配置内；修改执行时间时仍需保留供详情页读取。
+        form['description'] = previous_form['description']
+    normalize_owner_settings(form, previous_form, allow_legacy_owner=allow_legacy_owner)
     _save_schedule_record(spec, trigger, rules, schedule_type, form)
     return load_schedule(spec.get('pid'))
 

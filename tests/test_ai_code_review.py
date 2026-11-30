@@ -1,0 +1,111 @@
+import json
+import unittest
+from unittest.mock import patch
+
+from app.bootstrap import ai_code_review as reviews
+from app.bootstrap import ai_provider
+
+
+def block(path='main.py', batch=0, first=10, hidden=()):
+    lines = ['for row in rows:', '    cursor.execute(sql, row)', '    checked += 1']
+    return dict(batch=batch, file=path, start_line=first, end_line=first + 2, lines=lines,
+                hidden_lines=list(hidden), sha256='a' * 64)
+
+
+def finding(**changes):
+    return dict(dict(block=1, start_line=11, end_line=11, anchor='cursor.execute', priority='high',
+                     title='合并逐行写入', detail='每行都需要一次数据库往返。', suggestion='使用分批写入并比较相同批次的耗时。'),
+                **changes)
+
+
+META = dict(source_version=['release-1', 'main.py'],
+            coverage=dict(files_total=3, files_reviewed=2, files_partial=0, files_skipped=1,
+                          files_excluded=0, partial=True, files=[]))
+
+
+class CodeReviewTests(unittest.TestCase):
+    def test_reviews_numbered_batches_serially_and_only_returns_confirmed_locations(self):
+        calls = []
+        progress = []
+
+        def complete(_profile, messages, on_text):
+            payload = json.loads(messages[1]['content'])
+            self.assertEqual(len(payload['blocks']), 1)
+            src = payload['blocks'][0]
+            self.assertIn('11:     cursor.execute(sql, row)', src['code'])
+            self.assertNotIn('14:', src['code'])
+            calls.append(src['file'])
+            on_text('model transport fragment')
+            note = finding(priority='high' if src['file'] == 'lib/new.py' else 'low')
+            return '```json\n' + json.dumps({'findings': [note, note]}) + '\n```'
+
+        with patch.object(ai_provider, 'complete_stream', side_effect=complete):
+            answer, report = reviews.review({}, [META, block(), block('lib/new.py', batch=1)],
+                                            lambda *args: progress.append(args))
+        self.assertEqual(calls, ['main.py', 'lib/new.py'])
+        self.assertEqual([args[:2] for args in progress], [(0, 2), (1, 2), (2, 2)])
+        preview = progress[1][2]
+        self.assertEqual([f['path'] for f in preview['findings']], ['main.py'])
+        self.assertNotIn('coverage', preview)
+        self.assertEqual([n['path'] for n in report['findings']], ['lib/new.py', 'main.py'])
+        self.assertEqual(report['release'], 'release-1')
+        self.assertEqual(report['entry'], 'main.py')
+        self.assertEqual(report['findings'][0]['sha256'], 'a' * 64)
+        self.assertTrue(report['coverage']['partial'])
+        self.assertNotIn('cursor.execute', str(report))
+        self.assertNotIn('model transport fragment', answer)
+        self.assertNotIn('anchor', str(report))
+
+    def test_invalid_anchors_ranges_and_shapes_never_become_markers(self):
+        invalid = [finding(block=4), finding(start_line=9), finding(start_line=True),
+                   finding(end_line=14), finding(end_line=12), finding(anchor='wrong_call'),
+                   finding(anchor='c'), finding(anchor='cu'), finding(anchor='()'),
+                   finding(priority={}), finding(title=''), finding(detail=['text'])]
+        with patch.object(ai_provider, 'complete_stream', return_value=json.dumps({'findings': invalid[:6]})):
+            with self.assertRaisesRegex(ai_provider.ProviderError, '匹配'):
+                reviews.review({}, [META, block(hidden=[12])], lambda *_: None)
+        with patch.object(ai_provider, 'complete_stream',
+                          return_value=json.dumps({'findings': [finding(), *invalid[6:]]})):
+            summary, report = reviews.review({}, [META, block()], lambda *_: None)
+        self.assertEqual(len(report['findings']), 1)
+        self.assertIn('6 条未能核对', summary)
+
+    def test_loop_range_can_anchor_to_the_exact_operation_inside_it(self):
+        with patch.object(ai_provider, 'complete_stream', return_value=json.dumps({
+                'findings': [finding(start_line=10, end_line=11, anchor='cursor.execute')]})):
+            _, report = reviews.review({}, [META, block()], lambda *_: None)
+        self.assertEqual((report['findings'][0]['start_line'], report['findings'][0]['end_line']), (10, 11))
+
+    def test_malformed_output_and_disconnect_cannot_return_completed_review(self):
+        for malformed in ('{"findings":[', '[]', '{}', 'response: {"findings":[]}'):
+            with self.subTest(malformed=malformed), patch.object(ai_provider, 'complete_stream', return_value=malformed):
+                with self.assertRaises(ai_provider.ProviderError):
+                    reviews.review({}, [META, block()], lambda *_: None)
+        progress = []
+        with patch.object(ai_provider, 'complete_stream',
+                          side_effect=['{"findings":[]}', ai_provider.ProviderError('连接中断')]):
+            with self.assertRaisesRegex(ai_provider.ProviderError, '连接中断'):
+                reviews.review({}, [META, block(), block('next.py', 1)], lambda n, t: progress.append((n, t)))
+        self.assertEqual(progress, [(0, 2), (1, 2)])
+
+    def test_valid_clean_decision_and_no_source_are_distinct(self):
+        with patch.object(ai_provider, 'complete_stream', return_value='{"findings":[]}') as client:
+            clean, report = reviews.review({}, [META, block()], lambda *_: None)
+            empty, _ = reviews.review({}, [META], lambda *_: None)
+        self.assertIn('未发现', clean)
+        self.assertIn('没有可供审阅', empty)
+        self.assertEqual(report['findings'], [])
+        self.assertEqual(client.call_count, 1)
+
+    def test_bounded_findings_prioritize_verified_notes_and_legacy_entry(self):
+        notes = [finding(title='一', priority='low'), finding(title='二', priority='medium'),
+                 finding(title='三', priority='high')]
+        evidence = [dict(META, source_version=None, entry='legacy.py')]
+        evidence.extend(block(f'file_{i}.py', batch=i) for i in range(8))
+        with patch.object(ai_provider, 'complete_stream', return_value=json.dumps({'findings': notes})):
+            summary, report = reviews.review({}, evidence, lambda *_: None)
+        self.assertEqual(report['entry'], 'legacy.py')
+        self.assertEqual(report['release'], '')
+        self.assertEqual(len(report['findings']), 12)
+        self.assertEqual([f['priority'] for f in report['findings']], ['high'] * 8 + ['medium'] * 4)
+        self.assertIn('12 条建议因数量上限', summary)

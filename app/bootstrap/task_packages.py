@@ -100,12 +100,17 @@ def _write_task(record, expected=None):
         db.begin_transaction()
         try:
             db.execute_sql('LOCK TABLE wfs_package_tasks IN EXCLUSIVE MODE')
-            rows = db.execute_query_sql('SELECT revision FROM wfs_package_tasks WHERE pid=?', params=(record['pid'],))
+            rows = db.execute_query_sql('SELECT revision,payload FROM wfs_package_tasks WHERE pid=?', params=(record['pid'],))
             revision = int(rows[0][0]) if rows else 0
             if expected is not None and revision != expected:
                 raise PackageError('任务版本已发生变化，请刷新后重新预览。', 409)
             data = {**record, 'revision': revision + 1}
             if rows:
+                # 说明在独立修订号下编辑；发布、恢复和回收任务都会带入旧的注册表快照。
+                # 持锁后保留最新说明，避免这些操作回退已经保存的人工作品或首次 AI 填写。
+                saved_description = json.loads(rows[0][1]).get('task_description')
+                if saved_description:
+                    data['task_description'] = saved_description
                 db.execute_sql('UPDATE wfs_package_tasks SET revision=?,payload=? WHERE pid=?', params=(data['revision'], json.dumps(data, ensure_ascii=False), data['pid']))
             else:
                 db.execute_sql('INSERT INTO wfs_package_tasks(pid,revision,payload) VALUES(?,?,?)', params=(data['pid'], data['revision'], json.dumps(data, ensure_ascii=False)))
@@ -650,6 +655,8 @@ def publish(pid, version, revision, actor, rollback=False, reason=''):
                 record.pop('pending', None)
                 record['last_published_at'] = str(business_now())
                 record['last_published_by'] = actor
+                if not previous.get('active_version'):
+                    record['generate_initial_description'] = True
                 data.update(status='applied', message='调度器已确认此版本。', published_at=record['last_published_at'], published_by=actor, publish_reason=reason.strip())
                 try:
                     data['schedule_snapshot'] = load_schedule(pid)
@@ -746,6 +753,8 @@ def discovery(records_by_pid):
         if spec['main_file_error'] and not spec['error']:
             spec['error'] = spec['main_file_error']
         spec.update(managed=True, task_release=data['version'], package_sha256=data['checksum'],
+                    task_description=record.get('task_description'),
+                    initial_description_pending=bool(record.get('generate_initial_description') and not record.get('pending')),
                     python_executable=str(root / data['python']), python_source='任务版本独立环境')
         result.append(spec)
     return result

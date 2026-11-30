@@ -97,6 +97,56 @@ class PackageTests(unittest.TestCase):
         self.assertTrue(valid['database_access']['passed'])
         self.assertEqual(valid['database_access']['entry'], 'NewDB')
 
+    def test_offline_description_after_publish_remains_editable_across_releases(self):
+        from app.bootstrap import ai_archive, ai_jobs, ai_precompute, ai_provider
+
+        v1 = self.ready(self.new({'main.py': 'print("first")', 'README.md': '随包文档'}))
+        pid = self.activate(v1)['pid']
+
+        def description():
+            detail = self.client.get('/api/taskinfo/detail', query_string={'pid': pid, 'section': 'summary'})
+            self.assertEqual(detail.status_code, 200)
+            return detail.json['data']['task_description']
+
+        self.assertEqual(description()['source'], 'readme')
+        settings = ai_provider.public(ai_provider.saved())
+        settings.update(enabled=True, precompute=True)
+        ai_provider.save(settings)
+        analyses = self.enterContext(patch.object(ai_jobs, 'analyses', ai_jobs.Analyses()))
+        text = '任务读取输入并输出处理结果。'
+
+        def infer(_profile, _messages, on_text):
+            on_text(text)
+            return text
+
+        # 仅替换模型传输；使用实际发布、目录发现、源码分析、推理队列、加密归档、数据库和 HTTP 路由。
+        self.enterContext(patch.object(ai_provider, 'complete_stream', side_effect=infer))
+        worker = ai_precompute.Precompute()
+        worker.tick()
+        _, candidate, fingerprint = worker.pending
+        self.assertEqual(candidate, (pid, (v1['version'], 'main.py'), 'description'))
+        thread = analyses.worker
+        if thread:
+            thread.join(5)
+        self.assertEqual(ai_archive.load(fingerprint)['answer'], text)
+        worker.tick()
+        thread = analyses.worker
+        if thread:
+            thread.join(5)
+        generated = description()
+        self.assertEqual((generated['source'], generated['text'], generated['initial_pending']), ('ai', text, False))
+        edited = self.client.post('/api/taskinfo/description', headers=self.headers,
+                                  json=dict(pid=pid, code_version=v1['version'], revision=generated['revision'],
+                                            text='运维人员补充说明'))
+        self.assertEqual(edited.status_code, 200)
+        v2 = self.ready(packages.stage(archive({'main.py': 'print("second")', 'README.md': '新版文档'}),
+                                       {'pid': pid}, 'admin'))
+        self.activate(v2)
+        latest = description()
+        self.assertEqual((latest['source'], latest['text'], latest['code_version']),
+                         ('manual', '运维人员补充说明', v2['version']))
+        self.assertFalse(latest['initial_pending'])
+
     def test_multifile_publish_diff_rollback_delete_restore_and_execution_pin(self):
         v1 = self.ready(self.new({'main.py': 'from helper import value\nprint(value)\n', 'helper.py': 'value="v1"\n', 'sql/query.sql': 'select 1;'}))
         current = self.activate(v1)

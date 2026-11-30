@@ -62,7 +62,7 @@
   </div>
 
   <section class="runtime-card schedule-metadata">
-    <strong>负责人、说明与执行资源</strong>
+    <strong>负责人与执行资源</strong>
     <div class="schedule-grid">
       <ScheduleOwnerPicker
         :model-value="form.owner_ids"
@@ -73,17 +73,7 @@
         @load="$emit('load-owners')"
         @update:model-value="updateOwners"
       />
-      <div class="form-row">
-        <label for="task-description">任务说明</label
-        ><textarea
-          id="task-description"
-          v-model="form.description"
-          class="input"
-          maxlength="10000"
-          rows="1"
-        ></textarea>
-      </div>
-      <fieldset class="owner-email form-row wide" :disabled="saving || !form.owner_ids.length">
+      <fieldset class="owner-email form-row" :disabled="saving || !form.owner_ids.length">
         <legend>负责人邮件</legend>
         <label class="checkbox-row">
           <input v-model="form.owner_email_on_success" type="checkbox" />

@@ -56,7 +56,7 @@ test('dialogs keep focus, protect unsaved edits and restore task deep links', as
   await expect(detail.getByRole('tab',{name:'调度时间',exact:true})).toHaveAttribute('aria-selected','true');
   await detailTab(page,'说明与配置');
   await detail.getByRole('tab',{name:'说明与配置',exact:true}).press('ArrowRight');
-  await expect(detail.getByRole('tab',{name:'执行流程',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(detail.getByRole('tab',{name:'优化建议',exact:true})).toHaveAttribute('aria-selected','true');
   await detail.press('Escape');
   await expect(detail).not.toBeVisible();
   await expect(page).not.toHaveURL(/pid=/);

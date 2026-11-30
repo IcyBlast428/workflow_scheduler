@@ -54,6 +54,8 @@
         <section v-if="preview.gates" ref="gatesPanel" tabindex="-1" class="surface-card release-gates"><h4>发布门禁 · {{ preview.gates.environment }}</h4><button class="btn" :disabled="busy" @click="work('正在刷新发布检查…',()=>inspect(preview.release.version))">刷新发布检查</button><p>发布窗口：{{ preview.gates.window_open ? '允许发布' : '当前窗口外' }}</p><p>试运行：{{ preview.gates.trial.passed ? '已有成功记录' : '尚无成功记录' }}{{ preview.gates.require_trial ? '（发布必需）' : '（可选）' }}</p><button v-if="allowOperations && ['ready','applied'].includes(preview.release.status)" class="btn" :disabled="busy" @click="trial">使用测试连接试运行此版本</button><p class="hint">试运行不会自动发布。请在任务的运行策略中配置测试连接，查看执行结果后再决定是否上线。</p></section>
         <label class="release-reason">本次发布说明<input v-model="publishReason" class="input" maxlength="500" placeholder="说明本次变更与验证结果"></label>
         <p class="hint">版本创建：{{ preview.release.actor }} · {{ preview.release.created_at }}<template v-if="preview.release.published_at">；最近发布：{{ preview.release.published_by || '历史记录' }} · {{ preview.release.published_at }} · {{ preview.release.publish_reason || '未填写说明' }}</template></p>
+        <AiAnalysis :key="pid + ':' + preview.release.version + ':' + (record?.active_version || '')" kind="release"
+          title="AI 解读本次变更" :context="{pid,version:preview.release.version}" />
         <label class="checkbox-row"><input v-model="changedOnly" type="checkbox">仅显示变更文件</label>
         <div class="release-diff"><div class="release-files" aria-label="发布文件清单"><button v-for="file in files" :key="file.path" class="btn" :class="path === file.path ? 'primary' : ''" @click="inspectFile(file.path)">{{ {added:'新增',modified:'修改',deleted:'删除'}[file.kind] || '未修改' }} {{ file.path }}</button></div><div class="release-code"><p class="mono">{{ path || '选择文件查看差异' }}</p><LoadingStatus :active="diffLoading" label="正在读取差异…" /><pre class="log-pre" tabindex="0">{{ diff || '从左侧选择文件。' }}</pre></div></div>
       </section>
@@ -68,6 +70,7 @@ import {useRefreshLoop} from '../composables/useRefreshLoop.js';
 import { api } from '../api';
 import {confirmUnsaved,useUnsavedChanges} from '../composables/useUnsavedChanges';
 import ModalShell from './ModalShell.vue';
+import AiAnalysis from './AiAnalysis.vue';
 import LoadingStatus from './LoadingStatus.vue';
 const TaskOperations=defineAsyncComponent(()=>import('./TaskOperations.vue'));
 const props = defineProps({ allowOperations:Boolean, embedded: Boolean, pid: { type: String, default: '' }, confirm: { type: Function, required: true } });

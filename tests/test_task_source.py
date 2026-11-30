@@ -47,9 +47,11 @@ class TaskSourceTests(unittest.TestCase):
 
     def test_auth_readonly_and_nested_config_files(self):
         endpoint = '/api/taskinfo/source'
+        self.spec['task_release'] = 'release-1'
         self.assertEqual(self.app.test_client().get(endpoint, query_string={'pid': self.spec['pid']}).status_code, 401)
         client, headers = self.client()
         result = client.get(endpoint, query_string={'pid': self.spec['pid']})
+        self.assertEqual(result.json['data']['release'], 'release-1')
         names = {item['path'] for item in result.json['data']['entries']}
         self.assertEqual(names, {'main.py', 'helpers', 'config.ini', 'README.md', '.env'})
         nested = client.get(endpoint, query_string={'pid': self.spec['pid'], 'dir': 'helpers'})
@@ -58,6 +60,7 @@ class TaskSourceTests(unittest.TestCase):
             response = client.get(endpoint, query_string={'pid': self.spec['pid'], 'file': filename})
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json['data']['kind'], 'text')
+            self.assertEqual((response.json['data']['release'], response.json['data']['entry']), ('release-1', 'main.py'))
             self.assertTrue(response.json['data']['readonly'])
         before = (self.task/'main.py').read_bytes()
         for method in ('post', 'put', 'patch', 'delete'):

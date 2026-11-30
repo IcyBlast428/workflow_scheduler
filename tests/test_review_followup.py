@@ -101,7 +101,6 @@ class ReviewFollowupTests(unittest.TestCase):
         with app.test_request_context('/?pid=broken&section=summary'), \
                 patch.object(operations, '_forward'), \
                 patch.object(operations, 'discover_task_specs', return_value=[spec]), \
-                patch.object(operations, 'read_source', return_value={'kind': 'text', 'content': 'README'}), \
                 patch.object(operations, 'list_runs', return_value=[]) as runs, \
                 patch.object(operations, 'describe_schedule', return_value={}), \
                 patch.object(operations, 'load_schedule') as runnable, \
@@ -111,6 +110,7 @@ class ReviewFollowupTests(unittest.TestCase):
             g.identity = {'role': 'admin'}
             result = operations.task_detail()['data']
             self.assertEqual(result['configuration_error'], 'entry missing')
+            self.assertEqual(result['task_description']['source'], 'empty')
             self.assertNotIn('versions', result)
             self.assertNotIn('audit', result)
             runs.assert_called_once_with('broken', limit=8)

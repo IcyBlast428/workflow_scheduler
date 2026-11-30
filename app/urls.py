@@ -31,3 +31,7 @@ def init_api(app):
     app.register_blueprint(operational_blueprint)
     from app.api.task_access import blueprint as task_access_blueprint
     app.register_blueprint(task_access_blueprint)
+    from app.api.ai import blueprint as ai_blueprint
+    from app.api.ai_config import blueprint as ai_config_blueprint
+    app.register_blueprint(ai_blueprint)
+    app.register_blueprint(ai_config_blueprint)

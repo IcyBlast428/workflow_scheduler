@@ -43,9 +43,6 @@ with (out/'result.csv').open('w',encoding='utf-8-sig',newline='') as stream:
 (out/'report.log').write_text('<script>window.outputXss=true</script>')
 print('ARTIFACT_RUN_OK',flush=True)
 ''', encoding='utf-8')
-if os.environ.get('WFS_BROWSER_FLOW_FIXTURE') == '1':
-    import shutil
-    shutil.copytree(ROOT/'examples/task-flow',global_vars.TASK_DIR/'acceptance'/'flow')
 from app import create_app
 from app.bootstrap.core import aps_start
 from app.bootstrap.schedule_config import save_schedule
@@ -73,8 +70,6 @@ for group,folder,path in iter_task_directories(global_vars.TASK_DIR):
 save_schedule('acceptance__slow',{'schedule_type':'every_hour','main_file':'main.py','enabled':False})
 from app.bootstrap.task_access import save as save_access
 save_access('browser-maintainer',{'revision':0,'tasks':['acceptance__slow'],'groups':[],'capabilities':['run','schedule','view_code']},'browser-fixture')
-if os.environ.get('WFS_BROWSER_FLOW_FIXTURE') == '1':
-    save_schedule('acceptance__flow',{'schedule_type':'every_hour','main_file':'main.py','enabled':False})
 aps_start()
 if os.environ.get('WFS_BROWSER_GITLAB_FIXTURE') == '1':
     sys.path.insert(0, str(ROOT / 'tests'))
