@@ -316,6 +316,8 @@ CREATE INDEX wfs_state_requests_expiry ON wfs_state_admission_work_requests(stat
 -- Global timeline/cleanup access paths; pid-leading indexes do not cover these sorts.
 CREATE INDEX idx_wfs_run_start_id ON wfs_run_history(start_time DESC,id DESC);
 CREATE INDEX idx_wfs_executions_created_id ON wfs_executions(created_at,run_id);
+CREATE INDEX idx_wfs_receipts_retention ON wfs_state_admission_receipts(status,created_at);
+CREATE INDEX idx_wfs_requests_retention ON wfs_state_admission_work_requests(status,created_at);
 
 CREATE TABLE wfs_schema_version (version INTEGER PRIMARY KEY, installed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
 

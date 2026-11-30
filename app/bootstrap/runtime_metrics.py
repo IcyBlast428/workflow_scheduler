@@ -41,6 +41,7 @@ class Collector:
         self.lock = threading.Lock()
         self.write_lock = threading.Lock()
         self.samples = {}
+        self.capacity = {}
         self.dirty = False
         self.write_error = False
         self.dropped = 0
@@ -62,7 +63,15 @@ class Collector:
         except (TypeError, ValueError, OverflowError):
             return
 
+    def capacity_event(self, event, at=None, **fields):
+        from app.bootstrap.dispatch_capacity import add
+        now = self.clock()
+        with self.lock:
+            add(self.capacity, now, event, now if at is None else at, **fields)
+            self.dirty = True
+
     def payload(self):
+        from app.bootstrap.dispatch_capacity import export
         cutoff = self.clock() - WINDOW_SECONDS
         with self.lock:
             samples = {}
@@ -73,7 +82,7 @@ class Collector:
                     samples[name] = list(values)
             return {'version': 1, 'pid': self.pid, 'at': self.clock(),
                     'role': 'scheduler' if os.environ.get('WFS_ENABLE_SCHEDULER') == 'true' else 'web',
-                    'samples': samples, 'dropped': self.dropped}
+                    'samples': samples, 'dropped': self.dropped, 'capacity': export(self.capacity)}
 
     def flush(self):
         if os.getpid() != self.pid or not self.write_lock.acquire(blocking=False):
@@ -112,7 +121,7 @@ class Collector:
         finally:
             self.write_lock.release()
 
-    def collect(self):
+    def collect(self, capacity_only=False):
         now = self.clock()
         payloads = [self.payload()]
         invalid = 0
@@ -140,6 +149,11 @@ class Collector:
             pass
         except OSError:
             invalid += 1
+        if capacity_only:
+            from app.bootstrap.dispatch_capacity import aggregate
+            result = aggregate(payloads, now)
+            result['incomplete'] |= bool(invalid or truncated or self.write_error)
+            return result
         values = defaultdict(list)
         sources = []
         for payload in payloads:
@@ -220,6 +234,27 @@ def measure(name):
 
 def diagnostics():
     return _current().collect()
+
+
+def capacity_event(event, *, business_at=None, planned=None, count=1, limits=None):
+    """Optional measurements may never change whether a firing is admitted or run."""
+    try:
+        from app.bootstrap.timebase import BUSINESS_TZ, business_time
+        wall_time = business_time(business_at) if business_at is not None else None
+        at = BUSINESS_TZ.localize(wall_time).timestamp() if wall_time else None
+        delay = None
+        if planned and wall_time and event == 'started':
+            try:
+                delay = max(0, (wall_time - business_time(planned)).total_seconds() * 1000)
+            except (TypeError, ValueError, OverflowError):
+                pass
+        _current().capacity_event(event, at=at, count=count, delay=delay, limits=limits)
+    except Exception:
+        pass
+
+
+def capacity_snapshot():
+    return _current().collect(capacity_only=True)
 
 
 def snapshot():

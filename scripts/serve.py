@@ -1,5 +1,6 @@
 """One systemd service supervising separate Web and single-Scheduler processes."""
 import argparse
+from collections import deque
 from contextlib import contextmanager
 import json
 import os
@@ -82,7 +83,9 @@ def ready(port):
 
 
 class Supervisor:
-    """监督两个 Gunicorn 主进程；任一异常退出时停止整组，交由服务管理器重启。"""
+    """Keep the scheduler alive through isolated Web master failures."""
+    web_retry_delays = (1, 2, 4)
+    web_retry_window = 300
     def __init__(self, project, environment, startup_timeout=90, stop_timeout=70):
         self.project = project
         self.environment = environment
@@ -140,13 +143,48 @@ class Supervisor:
             self.signal_group(process, signal.SIGKILL)
             process.wait()
 
+    def retire_web(self):
+        # Old Web workers may still own the listener after their master exits.
+        # The scheduler and its task children belong to different process groups.
+        if self.children and self.children[-1][0] == 'web':
+            _, process = self.children.pop()
+            self.signal_group(process, signal.SIGKILL)
+            process.wait()
+
+    def supervise_web(self, service):
+        attempts = deque()
+        while not self.stopping.wait(.2):
+            scheduler = self.children[0][1]
+            if scheduler.poll() is not None:
+                raise RuntimeError(f'scheduler process exited unexpectedly (status {scheduler.returncode}).')
+            if len(self.children) == 2 and self.children[-1][1].poll() is None:
+                continue
+            self.retire_web()
+            now = time.monotonic()
+            while attempts and now - attempts[0] >= self.web_retry_window:
+                attempts.popleft()
+            if len(attempts) == len(self.web_retry_delays):
+                raise RuntimeError('Web restart budget exhausted.')
+            delay = self.web_retry_delays[len(attempts)]
+            attempts.append(now)
+            print(f'Web unavailable; retrying Web in {delay}s. Scheduler stays active.', file=sys.stderr, flush=True)
+            if self.stopping.wait(delay):
+                break
+            self.check_children()
+            try:
+                self.start(*service)
+            except (OSError, RuntimeError) as error:
+                if scheduler.poll() is not None:
+                    raise
+                print('Web recovery failed: ' + str(error), file=sys.stderr, flush=True)
+                self.retire_web()
+
     def run(self, services):
         try:
             for role, command, port in services:
                 if not self.start(role, command, port):
                     return 0
-            while not self.stopping.wait(.2):
-                self.check_children()
+            self.supervise_web(services[-1])
             return 0
         except (OSError, RuntimeError) as error:
             print('Service failed: ' + str(error), file=sys.stderr, flush=True)

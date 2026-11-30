@@ -34,7 +34,16 @@ function cleanup() {
   document.removeEventListener('keydown', keydown, true);
   document.removeEventListener('wfs:dialogs', isolate);
   if (openedElement) { leaveDialog(openedElement); openedElement = null; }
-  nextTick(() => { if (previousFocus?.isConnected && !previousFocus.closest('[inert]')) previousFocus.focus(); });
+  const origin = previousFocus;
+  nextTick(() => {
+    if (origin?.isConnected && origin.getClientRects().length && !origin.closest('[inert]')) {
+      origin.focus();
+    } else if (origin?.dataset.logFocusKey) {
+      // A viewport change can replace the visible row with its mobile card.
+      const selector = '[data-log-focus-key="' + CSS.escape(origin.dataset.logFocusKey) + '"]';
+      [...document.querySelectorAll(selector)].find(el => el.getClientRects().length && !el.closest('[inert]'))?.focus();
+    }
+  });
 }
 watch(() => props.open, async open => {
   if (typeof document === 'undefined' || props.embedded) return;

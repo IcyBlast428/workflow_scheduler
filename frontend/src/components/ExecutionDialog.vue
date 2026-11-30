@@ -36,12 +36,12 @@
         <p v-if="record.log_truncated" class="hint">保留日志已达到容量上限，后续输出已丢弃。</p>
         <div v-show="contentView === 'logs'" class="execution-log-panel">
         <p v-if="logUnavailable" class="hint">{{ record.log_cleaned_at ? '日志文件已清理，执行记录和历史摘要仍然保留。' : '日志尚未生成或已超过保留期限。' }}</p>
-        <p v-else class="hint">{{ historical ? '正在分段查看历史日志' : '默认展示日志末尾，页面最多保留最近 256 KiB' }} · 文件大小 {{ (logSize/1024).toFixed(1) }} KiB。搜索仅针对当前已加载内容，完整内容可下载查看。</p>
+        <p v-else class="hint">{{ historical ? '正在分段查看历史日志' : '默认展示日志末尾，页面最多保留最近 256 KiB' }} · 文件大小 {{ (logSize/1024).toFixed(1) }} KiB。整份搜索区分大小写。</p>
         <div class="filter-actions" aria-label="日志分段导航"><button class="btn" :disabled="initialLoading || inFlight || !pageStart" @click="showPage(0)">日志开头</button><button class="btn" :disabled="initialLoading || inFlight || !pageStart" @click="showPage(Math.max(0,pageStart-65536))">较早一段</button><button class="btn" :disabled="initialLoading || inFlight || !historical || offset>=logSize" @click="showPage(offset)">较后一段</button><button class="btn" :disabled="initialLoading || inFlight || logUnavailable" @click="showPage('tail')">最新日志</button></div>
-        <div class="filter-actions execution-log-toolbar"><input v-model="search" class="input" placeholder="搜索当前日志片段" aria-label="搜索当前日志片段">
+        <ExecutionLogSearch :key="runId" :run-id="runId" :unavailable="logUnavailable" :active="contentView === 'logs'" @filter="setFilter" @locate="hit => showPage(hit.context_offset, hit)">
           <label class="execution-log-follow"><input v-model="follow" type="checkbox">自动滚动</label>
-          <a v-if="!logUnavailable" class="btn" :href="`/api/taskinfo/run-download?run_id=${runId}`" download>下载保留日志</a></div>
-        <pre ref="logElement" class="log-pre execution-output" tabindex="0">{{ filtered || emptyExecutionLog(record.status, search) }}</pre>
+          <a v-if="!logUnavailable" class="btn" :href="`/api/taskinfo/run-download?run_id=${runId}`" download>下载保留日志</a></ExecutionLogSearch>
+        <pre ref="logElement" class="log-pre execution-output" tabindex="0"><template v-if="marked">{{ marked.before }}<mark>{{ marked.text }}</mark>{{ content.slice(marked.before.length + marked.text.length) }}</template><template v-else>{{ filtered || emptyExecutionLog(record.status, search) }}</template></pre>
         </div>
         <TaskArtifacts v-if="outputsVisited" v-show="contentView === 'outputs'" :key="runId" :run-id="runId" :status="record.status" />
       </div>
@@ -51,6 +51,7 @@
 import ModalShell from './ModalShell.vue';
 import AiAnalysis from './AiAnalysis.vue';
 import TaskArtifacts from './TaskArtifacts.vue';
+import ExecutionLogSearch from './ExecutionLogSearch.vue';
 import { ref, computed, watch, onUnmounted, nextTick } from 'vue';
 import { timestamp } from '../timebase';
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
@@ -67,6 +68,16 @@ const initialLoading = ref(false), contentView=ref('logs'),outputsVisited=ref(fa
 const pageStart=ref(0), logSize=ref(0), logUnavailable=ref(false), historical=ref(false), offset=ref('tail'), inFlight=ref(false);
 let generation = 0;
 const complete=ref(false);
+const selectedHit = ref(null);
+const marked = computed(() => {
+  const hit = selectedHit.value;
+  if (hit && pageStart.value === hit.context_offset && content.value.startsWith(hit.before + hit.text)) return hit;
+  return null;
+});
+function setFilter(value) {
+  search.value = value;
+  selectedHit.value = null;
+}
 const filtered = computed(() => search.value ? content.value.split('\n').filter(line => line.toLowerCase().includes(search.value.toLowerCase())).join('\n') : content.value);
 async function applyResult(result, seq) {
   if (seq !== generation) return;
@@ -80,7 +91,10 @@ async function applyResult(result, seq) {
   error.value = '';
   complete.value=!['queued','running'].includes(record.value.status) && !result.has_more;
   await nextTick();
-  if (seq === generation && follow.value && logElement.value) logElement.value.scrollTop = logElement.value.scrollHeight;
+  if (seq === generation && logElement.value) {
+    if (historical.value) logElement.value.scrollTop = 0;
+    else if (follow.value) logElement.value.scrollTop = logElement.value.scrollHeight;
+  }
 }
 async function refresh(manual=false) {
   if (!props.runId || inFlight.value || historical.value && manual!==true || document.visibilityState === 'hidden') return;
@@ -92,9 +106,19 @@ async function refresh(manual=false) {
   } catch (err) { if (seq === generation) error.value = err.message; return false; }
   finally { if (seq === generation) {inFlight.value = false;initialLoading.value = false;} }
 }
-function showPage(position){generation++;inFlight.value=false;complete.value=false;historical.value=position!=='tail';offset.value=position;content.value='';initialLoading.value=true;refresh(true);}
+function showPage(position, hit = null) {
+  generation++;
+  selectedHit.value = hit;
+  inFlight.value = false;
+  complete.value = false;
+  historical.value = position !== 'tail';
+  offset.value = position;
+  content.value = '';
+  initialLoading.value = true;
+  refresh(true);
+}
 watch(() => props.runId, async () => {
-  contentView.value='logs';outputsVisited.value=false;search.value='';
+  contentView.value='logs';outputsVisited.value=false;setFilter('');
   generation++; inFlight.value=false;complete.value=false; offset.value = 'tail'; historical.value=false; pageStart.value=0;logSize.value=0;logUnavailable.value=false; content.value = ''; record.value = {}; error.value = '';
   initialLoading.value = Boolean(props.runId);
   if (!props.runId) return;

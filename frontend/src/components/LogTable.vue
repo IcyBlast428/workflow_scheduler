@@ -51,7 +51,7 @@
             <td class="nowrap">{{ row.datetime || '-' }}</td>
           </template>
           <td>
-            <button class="btn" type="button" @click="$emit('open', row)">详情</button>
+            <button class="btn" type="button" :data-log-focus-key="row.logid" @click="$emit('open', row)">详情</button>
           </td>
         </tr>
       </tbody>
@@ -59,7 +59,7 @@
   </div>
   <ul v-if="kind === 'task' && rows.length" class="log-records-mobile" role="list" aria-label="执行记录">
     <li v-for="row in rows" :key="`${row.logid || row.id}-${row.datetime}`">
-      <button class="log-record-button" type="button" @click="$emit('open', row)">
+      <button class="log-record-button" type="button" :data-log-focus-key="row.logid" @click="$emit('open', row)">
         <span class="log-record-summary">
           <strong>{{ row.name || row.id }}</strong>
           <span v-if="visibleColumns.has('id')" class="log-record-meta">{{ logColumnLabels.id }} {{ row.id }}</span>

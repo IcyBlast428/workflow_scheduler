@@ -127,8 +127,8 @@
     <div class="log-results-tools">
       <ColumnPicker v-model="columns" :options="logColumnOptions" />
       <div class="log-update-lane" aria-live="polite">
-        <button v-if="taskLogs.newRecords" class="btn" :disabled="taskLogs.loading" @click="$emit('updates')">有新执行记录 · 点击查看</button>
-        <span v-else class="hint">后台自动检查新结果，翻页时保留当前列表。</span>
+        <button class="btn log-update-state" :class="{'is-hidden': !taskLogs.newRecords}" :disabled="taskLogs.loading || !taskLogs.newRecords" @click="$emit('updates')">有新执行记录 · 点击查看</button>
+        <span class="hint log-update-state" :class="{'is-hidden': taskLogs.newRecords}">后台自动检查新结果，翻页时保留当前列表。</span>
         <span v-if="taskLogs.refreshError" class="hint">{{ taskLogs.refreshError }}</span>
       </div>
     </div>
@@ -267,8 +267,10 @@ defineEmits(['range', 'search', 'reset', 'open', 'page', 'page-size', 'updates',
   padding-inline: var(--panel-padding);
 }
 .log-filter-chips { padding-block: 12px 0; }
-.log-results-tools { gap: 8px 16px; padding-block: 12px; }
-.log-update-lane { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.log-results-tools { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 8px 16px; padding-block: 12px; }
+.log-update-lane { display: grid; align-items: center; justify-items: start; gap: 8px; }
+.log-update-state { grid-area: 1 / 1; max-width: 100%; white-space: normal; }
+.log-update-state.is-hidden { visibility: hidden; }
 .log-update-lane .hint { font-size: 12px; }
 .log-filter-chips .btn { min-height: 32px; white-space: normal; overflow-wrap: anywhere; }
 </style>

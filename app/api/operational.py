@@ -193,7 +193,27 @@ def isolation_probe():
 
 @blueprint.get('/api/admin/operational/dispatch')
 def dispatch_status():
-    return success_msg(requests.queue_status(request.args.get('status', ''), request.args.get('query', ''), int(request.args.get('page', '1')), include_names=True))
+    value = requests.queue_status(request.args.get('status', ''), request.args.get('query', ''),
+                                  int(request.args.get('page', '1')), include_names=True)
+    if request.args.get('capacity') == '1':
+        from app.bootstrap.runtime_metrics import capacity_snapshot
+        from app.bootstrap.snapshot_cache import cached
+        value['capacity'] = cached('dispatch-capacity', 5, capacity_snapshot, mutable=False)
+    return success_msg(value)
+
+@blueprint.post('/api/admin/operational/dispatch/reconcile')
+def reconcile_dispatch():
+    from app.bootstrap.dispatch_reconciliation import reconcile
+    if g.identity['role'] != 'admin':
+        return error_msg('仅管理员可核对执行请求。'), 403
+    form = request.get_json(silent=True) or {}
+    if not isinstance(form, dict):
+        raise ValueError('核对内容格式无效。')
+    value = reconcile(form.get('id'), g.identity['username'], form.get('action', 'check'),
+                      form.get('note', ''), form.get('run_id', ''))
+    # The audit entry is committed with the queue transition.
+    g.audit_forwarded = True
+    return success_msg(value)
 
 @blueprint.route('/api/taskinfo/tags', methods=['GET', 'POST'])
 def task_tags():

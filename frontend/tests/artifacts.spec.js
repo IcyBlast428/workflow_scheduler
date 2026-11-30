@@ -80,6 +80,7 @@ test('nested project publication produces isolated CSV, JSON and escaped log dow
     .getByRole('button', { name: '详情', exact: true })
     .first();
   await recordDetails.click();
+  const focusKey = await recordDetails.getAttribute('data-log-focus-key');
   await expect(dialog.getByLabel('执行摘要')).toContainText('成功');
   await dialog.getByRole('button', { name: '输出文件', exact: true }).click();
   await outputs
@@ -95,6 +96,6 @@ test('nested project publication produces isolated CSV, JSON and escaped log dow
     )
     .toBe(true);
   await dialog.getByTitle('关闭').click();
-  await expect(recordDetails).toBeFocused();
+  await expect(page.getByRole('list', {name:'执行记录'}).locator(`[data-log-focus-key="${focusKey}"]`)).toBeFocused();
   await expect(page.getByLabel('任务名称', { exact: true })).toHaveValue('目录与输出验收');
 });

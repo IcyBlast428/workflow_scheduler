@@ -41,6 +41,31 @@ class RuntimeMetricsTests(unittest.TestCase):
         self.assertEqual(result['metrics']['database:connect']['p95_ms'], 123)
         self.assertNotEqual(result['sources'][0]['pid'], self.collector.pid)
 
+    def test_capacity_merges_event_minutes_and_reports_idle_or_missing_observation(self):
+        source = Collector(self.directory, clock=lambda: self.now)
+        policy = dict(max_active=3, start_interval_ms=800)
+        self.assertFalse(self.collector.collect(capacity_only=True)['live'])
+        source.capacity_event('observe', limits=policy)
+        source.capacity_event('planned', at=self.now - 60)
+        source.capacity_event('started', delay=1400)
+        self.collector.capacity_event('expired', count=2)
+        source.flush()
+        report = self.collector.collect(capacity_only=True)
+        self.assertTrue(report['live'])
+        self.assertEqual(report['limits'], dict(policy, starts_per_minute=75))
+        self.assertEqual(report['totals'], dict(planned=1, started=1, expired=2))
+        self.assertEqual(report['rows'][0]['delay_p95_ms'], 1400)
+        self.assertEqual(report['rows'][1]['planned'], 1)
+        self.assertIsNone(report['rows'][1]['delay_p95_ms'])
+        self.assertFalse(report['rows'][1]['observed'])
+        self.assertEqual(report['observed_minutes'], 1)
+        self.now += 25
+        self.assertFalse(self.collector.collect(capacity_only=True)['live'])
+        self.now += WINDOW_SECONDS
+        result = self.collector.collect(capacity_only=True)
+        self.assertEqual(result['totals'], dict(planned=0, started=0, expired=0))
+        self.assertIsNone(result['delay_p95_ms'])
+
     def test_sampling_is_bounded_and_expires(self):
         for value in range(1000):
             self.collector.record('task:start_delay', value)

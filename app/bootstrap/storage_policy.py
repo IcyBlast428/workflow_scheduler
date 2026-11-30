@@ -12,7 +12,8 @@ from app.bootstrap.snapshot_cache import cached
 logger = logging.getLogger(__name__)
 DEFAULT = dict(revision=0, archive_enabled=False, online_days=90,
                archive_batch_size=200, archive_batches_per_cycle=10,
-               archive_budget_seconds=5, success_excerpt_kib=2, failure_excerpt_kib=16)
+               archive_budget_seconds=5, success_excerpt_kib=2, failure_excerpt_kib=16,
+               receipt_days=0)
 _KEY = 'history-storage:policy'
 _STATUS = 'history-storage:status'
 _cycle_lock = threading.Lock()
@@ -63,6 +64,10 @@ def save(form, actor):
         previous = json.loads(row[0]) if row else DEFAULT
         if previous['revision'] != form['revision']:
             raise RuntimeError('存储策略已被修改，请刷新后重试。')
+        days = form.get('receipt_days', previous.get('receipt_days', 0))
+        if type(days) is not int or (days != 0 and not 7 <= days <= 3650):
+            raise ValueError('成功回执明细保留期应为 7 至 3650 天，0 表示永久保留。')
+        value['receipt_days'] = days
         value.update(revision=previous['revision'] + 1, actor=actor, updated_at=str(business_now()))
         db.replace('settings', ('key', 'payload'), (_KEY, json.dumps(value, ensure_ascii=False)))
     invalidate_policy()
@@ -70,8 +75,11 @@ def save(form, actor):
 
 
 def snapshot():
+    from app.bootstrap import storage_capacity, receipt_retention
     return {'policy': load(), 'status': _read(_STATUS, dict(last_run='', moved=0, batches=0,
             duration_ms=0, has_more=False, budget_exhausted=False, error='')),
+            'capacity': storage_capacity.summarize(storage_capacity.read()),
+            'receipt_retirement': _read(receipt_retention.STATUS, dict(count=0, last_run='')),
             'archive_location': 'same_database', 'interval_seconds': 60, 'budget_scope': 'between_batches',
             'description': '归档将历史移入同一数据库的归档表，仍可查询；不会删除记录或释放数据库总空间。'}
 

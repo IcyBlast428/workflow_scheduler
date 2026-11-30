@@ -3,8 +3,8 @@
     "file": "static/DatabaseUsageExamples-CSrpUYOu.css",
     "src": "_DatabaseUsageExamples-CSrpUYOu.css"
   },
-  "_DatabaseUsageExamples-D5sILB3w.js": {
-    "file": "static/DatabaseUsageExamples-D5sILB3w.js",
+  "_DatabaseUsageExamples-Dp0bZL5M.js": {
+    "file": "static/DatabaseUsageExamples-Dp0bZL5M.js",
     "name": "DatabaseUsageExamples",
     "imports": [
       "index.html"
@@ -14,7 +14,7 @@
     ]
   },
   "index.html": {
-    "file": "static/index-Cz1aOg87.js",
+    "file": "static/index-ToamvN8T.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -29,24 +29,24 @@
       "src/components/ExecutionMatrixWorkspace.vue"
     ],
     "css": [
-      "static/index-azTtakf-.css"
+      "static/index-BpYgL1E7.css"
     ]
   },
   "src/components/AdminPanel.vue": {
-    "file": "static/AdminPanel-DcY4VkwK.js",
+    "file": "static/AdminPanel-tyFCsI8V.js",
     "name": "AdminPanel",
     "src": "src/components/AdminPanel.vue",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_DatabaseUsageExamples-D5sILB3w.js"
+      "_DatabaseUsageExamples-Dp0bZL5M.js"
     ],
     "css": [
-      "static/AdminPanel-Bh3OEHit.css"
+      "static/AdminPanel-CHkXRES5.css"
     ]
   },
   "src/components/ExecutionMatrixWorkspace.vue": {
-    "file": "static/ExecutionMatrixWorkspace-B8ohYa1K.js",
+    "file": "static/ExecutionMatrixWorkspace-CLdI1mVA.js",
     "name": "ExecutionMatrixWorkspace",
     "src": "src/components/ExecutionMatrixWorkspace.vue",
     "isDynamicEntry": true,
@@ -54,11 +54,11 @@
       "index.html"
     ],
     "css": [
-      "static/ExecutionMatrixWorkspace-C2ew0CLy.css"
+      "static/ExecutionMatrixWorkspace-UW6oFTgv.css"
     ]
   },
   "src/components/GitlabUpdates.vue": {
-    "file": "static/GitlabUpdates-CQhP8y03.js",
+    "file": "static/GitlabUpdates-CXglzDVf.js",
     "name": "GitlabUpdates",
     "src": "src/components/GitlabUpdates.vue",
     "isDynamicEntry": true,
@@ -70,7 +70,7 @@
     ]
   },
   "src/components/TaskConnections.vue": {
-    "file": "static/TaskConnections-D6GNi_uZ.js",
+    "file": "static/TaskConnections-UvUFqWWR.js",
     "name": "TaskConnections",
     "src": "src/components/TaskConnections.vue",
     "isDynamicEntry": true,
@@ -82,20 +82,20 @@
     ]
   },
   "src/components/TaskExamples.vue": {
-    "file": "static/TaskExamples-2MXsqH3b.js",
+    "file": "static/TaskExamples-fDaMvIQE.js",
     "name": "TaskExamples",
     "src": "src/components/TaskExamples.vue",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_DatabaseUsageExamples-D5sILB3w.js"
+      "_DatabaseUsageExamples-Dp0bZL5M.js"
     ],
     "css": [
       "static/TaskExamples-B5PGuJe3.css"
     ]
   },
   "src/components/TaskOperations.vue": {
-    "file": "static/TaskOperations-CqBS7QJZ.js",
+    "file": "static/TaskOperations-DVBXrvgu.js",
     "name": "TaskOperations",
     "src": "src/components/TaskOperations.vue",
     "isDynamicEntry": true,
@@ -103,11 +103,11 @@
       "index.html"
     ],
     "css": [
-      "static/TaskOperations-II_-0nf9.css"
+      "static/TaskOperations-CKWosQHr.css"
     ]
   },
   "src/components/TaskReleaseDialog.vue": {
-    "file": "static/TaskReleaseDialog-BK48DKYo.js",
+    "file": "static/TaskReleaseDialog-CB3PYyB8.js",
     "name": "TaskReleaseDialog",
     "src": "src/components/TaskReleaseDialog.vue",
     "isDynamicEntry": true,

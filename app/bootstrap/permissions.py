@@ -20,6 +20,8 @@ VIEWER_POSTS.add('/api/ai/jobs')
 READ_POSTS.add('/api/ai/jobs')
 VIEWER_POSTS.add('/api/ai/result')
 READ_POSTS.add('/api/ai/result')
+VIEWER_POSTS.add('/api/taskinfo/run-log-search')
+READ_POSTS.add('/api/taskinfo/run-log-search')
 
 def user_record(username):
     # 内置管理员由服务环境定义，不依赖用户表中的同名记录；页面不能覆盖其身份。

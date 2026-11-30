@@ -22,6 +22,7 @@ class SupervisorTests(unittest.TestCase):
 
     def run_supervisor(self, services, readiness=lambda port: True, timeout=.2, stop_after=None):
         instance = serve.Supervisor(Path.cwd(), serve.child_environment(), startup_timeout=timeout, stop_timeout=.15)
+        instance.web_retry_delays = (.02, .04)
         if stop_after:
             timer = threading.Timer(stop_after, instance.request_stop)
             timer.start()
@@ -70,13 +71,16 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual([role for role, _ in instance.children], ['scheduler', 'web'])
 
-    def test_either_child_exit_including_zero_fails_whole_service(self):
+    def test_scheduler_exit_and_repeated_web_failure_escalate(self):
         for role in ('scheduler', 'web'):
-            for status in (0, 3):
-                with self.subTest(role=role, status=status):
-                    fail = f'import time; time.sleep(.1); raise SystemExit({status})'
-                    instance, code = self.run_supervisor(self.services(**{role: fail}))
-                    self.assertEqual(code, 1)
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as temp:
+                launches = Path(temp)/'launches'
+                fail = (f'from pathlib import Path\nimport time\nwith Path({str(launches)!r}).open("a") as f: f.write("x")\n'
+                        'time.sleep(.1); raise SystemExit(0)')
+                instance, code = self.run_supervisor(self.services(**{role: fail}))
+                self.assertEqual(code, 1)
+                expected = 1 if role == 'scheduler' else 1 + len(instance.web_retry_delays)
+                self.assertEqual(launches.read_text(), 'x' * expected)
 
     def test_scheduler_not_ready_never_starts_web(self):
         instance, code = self.run_supervisor(self.services(), readiness=lambda port: False)

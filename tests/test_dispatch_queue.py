@@ -27,6 +27,23 @@ class QueueTests(unittest.TestCase):
     def job(self,pid='task',grace=600):
         return SimpleNamespace(id=pid,func=core.execute_py,args=[str(self.root/'main.py'),pid,pid,'',0,'group','folder','',1],
                                kwargs={'limits':{'_schedule_revision':3}},misfire_grace_time=grace)
+    def test_retention_prunes_terminal_requests_once_per_minute_and_protects_unknown(self):
+        old = str(business_now() - dt.timedelta(days=8))
+        def insert(key, status):
+            with admission.store() as db:
+                db.execute("INSERT INTO work_requests(id,pid,kind,status,payload,created_at,due_at) VALUES(?,?,'manual',?,'{}',?,?)",
+                           (key, 'task', status, old, old))
+        insert('old-reviewed', 'reviewed')
+        insert('old-unknown', 'unknown')
+        with patch.object(queue, '_next_queue_prune', 0):
+            queue.dispatch()
+            insert('next-minute', 'accepted')
+            queue.dispatch()
+            self.assertEqual({row['id'] for row in queue.snapshot('task')}, {'old-unknown', 'next-minute'})
+            queue._next_queue_prune = 0
+            queue.dispatch()
+            self.assertEqual([row['id'] for row in queue.snapshot('task')], ['old-unknown'])
+
     def test_simultaneous_firings_are_bounded_durable_and_deduplicated(self):
         self.configure(max_pending=30)
         planned=business_now()
@@ -45,6 +62,28 @@ class QueueTests(unittest.TestCase):
         for n in range(3):queue.enqueue_scheduled(self.job(),business_now()+dt.timedelta(seconds=n))
         self.assertEqual(sum(r['status']=='pending' for r in queue.snapshot()),2)
         with self.assertRaises(ValueError):queue.enqueue('task','manual',{},'admin')
+
+    def test_capacity_counts_only_unique_automatic_firings_and_actual_expirations(self):
+        from app.bootstrap import runtime_metrics
+        collector = runtime_metrics.Collector(self.root / 'capacity')
+        now = business_now()
+        with patch.object(runtime_metrics, '_current', return_value=collector):
+            key = queue.enqueue_scheduled(self.job(), now)
+            self.assertEqual(queue.enqueue_scheduled(self.job(), now), key)
+            queue.enqueue_scheduled(self.job('late', grace=10), now-dt.timedelta(seconds=20))
+            queue.enqueue('manual', 'manual', {}, 'admin')
+            with admission.store() as db:
+                db.execute("UPDATE work_requests SET expires_at='2000-01-01' WHERE status='pending'")
+            legacy = queue.enqueue('old', 'manual', {}, 'admin')
+            with admission.store() as db:
+                db.execute("UPDATE work_requests SET expires_at='' WHERE id=?", (legacy,))
+            admission.set_maintenance(True, 0, 'hold', 'admin')
+            queue.dispatch()
+            queue.dispatch()
+            result = runtime_metrics.capacity_snapshot()
+            self.assertEqual(queue.snapshot('old')[0]['status'], 'pending')
+        self.assertEqual(result['totals'], dict(planned=2, started=0, expired=2))
+        self.assertIsNone(result['delay_p95_ms'])
     def test_stagger_is_stable_opt_in_and_preserves_planned_time(self):
         planned=business_now();job=self.job()
         key=queue.enqueue_scheduled(job,planned);row=queue.snapshot()[0]
@@ -194,6 +233,21 @@ class QueueIntegrationTests(unittest.TestCase):
         self.fixture=fixture.OperationalTests();self.fixture.setUp()
         self.reset=patch.object(control,'_next_start',0);self.reset.start()
     def tearDown(self):self.reset.stop();self.fixture.tearDown()
+    def test_queue_api_exposes_scheduler_limits_and_missing_start_samples(self):
+        from app.bootstrap import runtime_metrics, snapshot_cache
+        collector = runtime_metrics.Collector(self.fixture.root / 'capacity')
+        control_policy = {**policy.load('dispatch'), 'max_active':7, 'start_interval_ms':800}
+        policy.save('dispatch', '', control_policy, 'admin')
+        with (patch.object(snapshot_cache, '_entries', {}),
+              patch.object(runtime_metrics, '_current', return_value=collector),
+              patch.dict(os.environ, {'WFS_MAX_ACTIVE_RUNS':'3'})):
+            control.sample()
+            url = '/api/admin/operational/dispatch'
+            self.assertNotIn('capacity', self.fixture.client.get(url).json['data'])
+            capacity = self.fixture.client.get(url+'?capacity=1').json['data']['capacity']
+        self.assertTrue(capacity['live'])
+        self.assertEqual(capacity['limits'], dict(max_active=3, start_interval_ms=800, starts_per_minute=75))
+        self.assertIsNone(capacity['delay_p95_ms'])
     def scheduled(self):
         from app.extensions import scheduler
         from app.bootstrap.schedule_config import save_schedule
@@ -202,8 +256,12 @@ class QueueIntegrationTests(unittest.TestCase):
         core.aps_start(task_pid=data['pid'])
         return data,scheduler.get_job(data['pid'])
     def test_scheduled_execution_retains_version_time_parameters_and_source(self):
-        from app.bootstrap import operations,task_packages
+        from app.bootstrap import operations,task_packages,runtime_metrics
         data,job=self.scheduled();pid=data['pid'];planned=business_now()-dt.timedelta(seconds=2)
+        collector = runtime_metrics.Collector(self.fixture.root / 'capacity')
+        current = patch.object(runtime_metrics, '_current', return_value=collector)
+        current.start()
+        self.addCleanup(current.stop)
         queue.enqueue_scheduled(job,planned)
         context=json.loads(queue.snapshot(pid)[0]['context']);self.assertEqual(context['version'],data['version'])
         from test_task_packages import archive
@@ -214,6 +272,10 @@ class QueueIntegrationTests(unittest.TestCase):
         self.assertEqual(record['status'],'success',record['reason']);self.assertEqual(record['source'],'scheduled')
         self.assertEqual(record['scheduled_time'],str(planned));self.assertEqual(record['code_version']['task_release'],data['version'])
         self.assertGreaterEqual(record['start_delay_seconds'],2)
+        metrics = collector.collect(capacity_only=True)
+        self.assertEqual(metrics['totals'], dict(planned=1, started=1, expired=0))
+        self.assertEqual(metrics['delay_samples'], 1)
+        self.assertAlmostEqual(metrics['delay_p95_ms'], record['start_delay_seconds']*1000, places=1)
     def test_real_burst_executes_all_without_exceeding_capacity_or_start_rate(self):
         from concurrent.futures import ThreadPoolExecutor
         from app.extensions import scheduler

@@ -1,0 +1,101 @@
+"""Retire accepted receipt details without allowing an old request to start again."""
+import base64
+from collections import defaultdict
+import datetime as dt
+import hashlib
+import json
+import time
+
+from app.bootstrap.auxiliary_store import gauss_store
+from app.bootstrap.timebase import business_now
+
+STATUS = 'storage:retired-receipts'
+_PREFIX = 'storage:receipt-digests:'
+_LEAF_LIMIT = 256
+_BRANCH = '*'
+EXPIRED_MESSAGE = '原请求已接收，回执明细已过保留期；请查看执行记录。'
+
+
+def _digest(actor, key):
+    # Request keys are ASCII. The delimiter cannot occur in the key.
+    return hashlib.sha256((actor + '\0' + key).encode('utf-8')).digest()
+
+
+def _bucket(db, prefix):
+    row = db.execute('SELECT payload FROM settings WHERE key=?', (_PREFIX + prefix,)).fetchone()
+    return row[0] if row else ''
+
+
+def _decode(payload):
+    raw = base64.b64decode(payload, validate=True)
+    if len(raw) % 32:
+        raise ValueError('Invalid receipt digest bucket')
+    return {raw[i:i + 32] for i in range(0, len(raw), 32)}
+
+
+def retired(db, actor, key):
+    digest = _digest(actor, key)
+    path = digest.hex()
+    for length in range(2, len(path) + 1):
+        payload = _bucket(db, path[:length])
+        if payload != _BRANCH:
+            return digest in _decode(payload)
+    raise ValueError('Invalid receipt digest tree')
+
+
+def _write(db, prefix, payload):
+    db.replace('settings', ('key', 'payload'), (_PREFIX + prefix, payload))
+
+
+def _merge(db, prefix, incoming):
+    payload = _bucket(db, prefix)
+    if payload != _BRANCH:
+        incoming = _decode(payload) | incoming
+        if len(incoming) <= _LEAF_LIMIT:
+            _write(db, prefix, base64.b64encode(b''.join(sorted(incoming))).decode('ascii'))
+            return
+        _write(db, prefix, _BRANCH)
+    children = defaultdict(set)
+    for item in incoming:
+        children[item.hex()[:len(prefix) + 1]].add(item)
+    for child, items in children.items():
+        _merge(db, child, items)
+
+
+def _retire_batch(cutoff, limit):
+    with gauss_store('admission') as db:
+        # Same namespace lock as admission. Either both the tombstone and deletion
+        # commit, or the original receipt remains authoritative.
+        db.execute('BEGIN')
+        rows = db.execute(
+            "SELECT r.actor,r.key FROM receipts r WHERE r.status='accepted' AND r.created_at<? "
+            "AND NOT EXISTS (SELECT 1 FROM work_requests q WHERE q.id=r.key "
+            "AND q.status IN ('pending','dispatching','unknown')) ORDER BY r.created_at LIMIT ?",
+            (cutoff, limit)).fetchall()
+        if rows:
+            groups = defaultdict(set)
+            for actor, key in rows:
+                digest = _digest(actor, key)
+                groups[digest.hex()[:2]].add(digest)
+            for prefix, items in groups.items():
+                _merge(db, prefix, items)
+            db.executemany('DELETE FROM receipts WHERE actor=? AND key=?', rows)
+            row = db.execute('SELECT payload FROM settings WHERE key=?', (STATUS,)).fetchone()
+            total = (json.loads(row[0])['count'] if row else 0) + len(rows)
+            db.replace('settings', ('key', 'payload'), (STATUS, json.dumps(
+                dict(count=total, last_run=str(business_now())))))
+        return len(rows)
+
+
+def run(days):
+    if not days:
+        return 0
+    cutoff = str(business_now() - dt.timedelta(days=days))
+    began = time.monotonic()
+    total = 0
+    for _ in range(5):
+        count = _retire_batch(cutoff, 32)
+        total += count
+        if count < 32 or time.monotonic() - began >= 2:
+            break
+    return total

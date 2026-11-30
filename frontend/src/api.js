@@ -61,6 +61,9 @@ async function request(path, options = {}) {
 
   let response;
   let payload;
+  const abort = () => controller.abort();
+  if (options.signal?.aborted) abort();
+  else options.signal?.addEventListener('abort', abort, {once: true});
   const timeout = window.setTimeout(() => controller.abort(), options.timeout || 15000);
   try {
     response = await fetch(query ? `${path}?${query}` : path, {
@@ -80,6 +83,7 @@ async function request(path, options = {}) {
     throw createError(error.name === 'AbortError' ? '请求超时，请稍后重试。' : '无法连接服务，请确认服务已启动。', 'NETWORK_ERROR');
   } finally {
     window.clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', abort);
   }
 
   if (!response.ok && payload.code !== 50008 && !(options.acceptUnavailable && response.status === 503)) {
@@ -108,6 +112,7 @@ export const api = {
   dispatchStatus(params={}) { return request('/api/admin/operational/dispatch',{params}); },
   operationalPolicy(kind,pid='') { return request(`/api/admin/operational/policy/${kind}`,{params:{pid}}); },
   saveOperationalPolicy(kind,body,pid='') { return request(`/api/admin/operational/policy/${kind}`,{method:'POST',params:{pid},body}); },
+  reconcileDispatch(body) {return request('/api/admin/operational/dispatch/reconcile',{method:'POST',body});},
   cancelExecutionRequest(id) {return request('/api/admin/operational/requests',{method:'POST',body:{action:'cancel',id}});},
   executionRequests(pid='') { return request('/api/admin/operational/requests',{params:{pid}}); },
   replayPreview(run_id) { return request('/api/admin/operational/replay-preview', {params:{run_id}}); },
@@ -243,6 +248,7 @@ export const api = {
   taskSource(pid, file) { return request('/api/taskinfo/source', { params: { pid, file } }); },
   runs(pid) { return request('/api/taskinfo/runs', { params: { pid } }); },
   execution(run_id, offset = 0) { return request('/api/taskinfo/run', { params: { run_id, offset } }); },
+  searchExecutionLog(body, signal) { return request('/api/taskinfo/run-log-search', {method: 'POST', body, signal}); },
   logStorage(days) { return request('/api/admin/operational/log-storage', {params:{days}}); },
   cleanLogs(body) { return request('/api/admin/operational/log-storage', {method:'POST',body,timeout:65000}); },
   artifacts(run_id, dir = '', offset = 0) { return request('/api/taskinfo/artifacts', {params:{run_id,dir,offset}}); },

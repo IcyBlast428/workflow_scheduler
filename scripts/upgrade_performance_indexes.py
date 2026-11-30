@@ -8,6 +8,8 @@ sys.path.insert(0, str(ROOT))
 INDEXES = {
     'idx_wfs_run_start_id': ('wfs_run_history', 'start_time DESC,id DESC'),
     'idx_wfs_executions_created_id': ('wfs_executions', 'created_at,run_id'),
+    'idx_wfs_receipts_retention': ('wfs_state_admission_receipts', 'status,created_at'),
+    'idx_wfs_requests_retention': ('wfs_state_admission_work_requests', 'status,created_at'),
 }
 
 

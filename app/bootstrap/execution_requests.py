@@ -1,5 +1,6 @@
 """Explicit, durable execution requests; ambiguous dispatch is never replayed."""
 import datetime as dt
+from contextlib import nullcontext
 import hashlib
 import json
 import logging
@@ -9,9 +10,11 @@ import uuid
 from app.bootstrap import admission
 from app.bootstrap.operational_policy import load, parameters
 from app.bootstrap.timebase import business_now
+from app.bootstrap.runtime_metrics import capacity_event
 logger = logging.getLogger(__name__)
 _started = False
 _dispatch_lock = threading.Lock()
+_next_queue_prune = 0.0
 
 def snapshot(pid=None):
     with admission.store() as db:
@@ -50,6 +53,9 @@ def enqueue(pid, kind, context, actor, identifier=None, delay=0):
             if existing != (pid, kind, encoded):
                 raise RuntimeError('请求编号已被其他内容使用。')
             return identifier
+        from app.bootstrap.receipt_retention import EXPIRED_MESSAGE, retired
+        if retired(db, actor, identifier):
+            raise RuntimeError(EXPIRED_MESSAGE)
         if _full(db, pid, dispatch_policy):
             raise ValueError('执行队列已满，请处理积压后重试。')
         due = now + dt.timedelta(seconds=delay)
@@ -126,8 +132,10 @@ def retry_result(record):
     enqueue(record['pid'], 'retry', dict(version=record['code_version']['task_release'], retry_of=record['run_id'], retry_attempt=attempt + 1, business_date=record.get('business_date', ''), parameters=record.get('parameters', policy['parameters'])), 'automatic-retry', identifier=key, delay=policy['retry_delay'] * 2 ** attempt)
 
 def _full(db, pid, policy):
-    count = db.execute("SELECT COUNT(*) FROM work_requests WHERE status IN ('pending','dispatching')").fetchone()[0]
-    task_count = db.execute("SELECT COUNT(*) FROM work_requests WHERE pid=? AND status IN ('pending','dispatching')", (pid,)).fetchone()[0]
+    # A tracked synchronous submission occupies no waiting-queue slot.
+    waiting = " WHERE status IN ('pending','dispatching') AND kind<>'direct'"
+    count = db.execute('SELECT COUNT(*) FROM work_requests' + waiting).fetchone()[0]
+    task_count = db.execute('SELECT COUNT(*) FROM work_requests' + waiting + ' AND pid=?', (pid,)).fetchone()[0]
     return count >= policy['max_pending'] or task_count >= policy['max_pending_per_task']
 
 def enqueue_scheduled(job, planned):
@@ -176,6 +184,9 @@ def enqueue_scheduled(job, planned):
         elif _full(db, pid, policy):
             status, message = ('rejected', '执行队列已满，此次计划未接收；请核对业务是否需要补跑。')
         db.execute('INSERT INTO work_requests(id,pid,kind,status,payload,created_at,due_at,expires_at,message) VALUES(?,?,?,?,?,?,?,?,?)', (identifier, pid, 'scheduled', status, json.dumps(context, ensure_ascii=False), str(now), str(due), str(expiry), message))
+    capacity_event('planned', business_at=planned)
+    if status == 'expired':
+        capacity_event('expired', business_at=now)
     if status != 'pending':
         logger.warning('scheduled request %s %s: %s', identifier, status, message)
     return identifier
@@ -189,14 +200,38 @@ def dispatch(recover=False):
         _dispatch_lock.release()
 
 def _dispatch(recover=False):
+    global _next_queue_prune
     from app.bootstrap import dispatch_control
     now = business_now()
-    with admission.store() as db:
+    interrupted = []
+    # A direct HTTP call may arrive while the scheduler's first pass is starting.
+    # Only persisted dispatches from a prior process need recovery.
+    with admission.lock if recover else nullcontext(), admission.store() as db:
+        # The admission store serializes writers. Count and transition the same
+        # rows in one transaction, independent of ODBC UPDATE rowcount support.
+        db.execute('BEGIN')
         if recover:
             # dispatching 可能已经启动业务，重启后只能标为待核对，不能重放。
+            interrupted = db.execute("SELECT id FROM work_requests WHERE status='dispatching' ORDER BY created_at LIMIT 25").fetchall()
             db.execute("UPDATE work_requests SET status='unknown',message='重启前派发未确认；请核对执行记录，不会自动重放。' WHERE status='dispatching'")
-        db.execute("UPDATE work_requests SET status='expired',message='已超过允许启动的时间，未派发；请核对业务是否需要补跑。' WHERE status='pending' AND LENGTH(expires_at)>0 AND expires_at<=?", (str(now),))
-        db.execute("DELETE FROM work_requests WHERE id IN (SELECT id FROM work_requests WHERE status IN ('accepted','expired','rejected','cancelled') AND created_at<? LIMIT 1000)", (str(now - dt.timedelta(days=7)),))
+        expiry_filter = " WHERE status='pending' AND LENGTH(expires_at)>0 AND expires_at<=?"
+        expiring = dict(db.execute('SELECT kind,COUNT(*) FROM work_requests' + expiry_filter + ' GROUP BY kind',
+                                   (str(now),)).fetchall())
+        if expiring:
+            db.execute("UPDATE work_requests SET status='expired',message='已超过允许启动的时间，未派发；请核对业务是否需要补跑。'" + expiry_filter, (str(now),))
+        prune = time.monotonic() >= _next_queue_prune
+        if prune:
+            db.execute("DELETE FROM work_requests WHERE id IN (SELECT id FROM work_requests WHERE status IN ('accepted','expired','rejected','cancelled','reviewed') AND created_at<? LIMIT 1000)", (str(now - dt.timedelta(days=7)),))
+    if prune:
+        _next_queue_prune = time.monotonic() + 60
+    if expiring.get('scheduled'):
+        capacity_event('expired', business_at=now, count=expiring['scheduled'])
+    for (identifier,) in interrupted:
+        from app.bootstrap.dispatch_reconciliation import reconcile
+        try:
+            reconcile(identifier, 'scheduler')
+        except Exception:
+            logger.exception('interrupted dispatch retained for manual review: %s', identifier)
     if admission.maintenance()['enabled'] or dispatch_control.reason(include_interval=False):
         return
     budget = dispatch_control.available_slots()
@@ -245,7 +280,7 @@ def _dispatch(recover=False):
 
 def queue_status(status='', query='', page=1, include_names=False):
     from app.bootstrap import dispatch_control
-    valid = {'pending', 'dispatching', 'accepted', 'expired', 'rejected', 'unknown', 'cancelled'}
+    valid = {'pending', 'dispatching', 'accepted', 'expired', 'rejected', 'unknown', 'reviewed', 'cancelled'}
     if status and status not in valid:
         raise ValueError('未知队列状态。')
     if not isinstance(query, str) or len(query) > 200:

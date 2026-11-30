@@ -10,7 +10,7 @@ async function login(page, hash = 'tasks') {
 test('description renders Markdown safely and metadata remains readable on mobile', async ({page}) => {
   await page.route('**/api/taskinfo/detail?*', async route => {
     const response = await route.fetch(), body = await response.json();
-    body.data.schedule.form.description = '# 输出说明\n\n- 生成 `report.csv`\n- **保留历史**\n\n```python\nprint("done")\n```\n\n[危险链接](javascript:alert(1))\n\n<img src="/unexpected-image" onerror="window.markdownUnsafe=true"><script>window.markdownUnsafe=true</script><iframe src="/">坏内容</iframe>';
+    body.data.task_description.text = '# 输出说明\n\n- 生成 `report.csv`\n- **保留历史**\n\n```python\nprint("done")\n```\n\n[危险链接](javascript:alert(1))\n\n<img src="/unexpected-image" onerror="window.markdownUnsafe=true"><script>window.markdownUnsafe=true</script><iframe src="/">坏内容</iframe>';
     body.data.schedule.updated_at = '2026-11-05 08:52:29.546499';
     await route.fulfill({json:body});
   });

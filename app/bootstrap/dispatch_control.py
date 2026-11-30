@@ -37,6 +37,8 @@ def sample():
     """Called once a second by the dispatcher; reuse native Linux/Windows readers."""
     global _sample_at,_high_samples,_low_samples,_blocked,_cpu,_memory,_error
     policy=load('dispatch')
+    from app.bootstrap.runtime_metrics import capacity_event
+    capacity_event('observe', limits={'start_interval_ms': policy['start_interval_ms'], 'max_active': effective_max(policy)})
     try:
         cpu,memory=_measure()
         with _lock:
@@ -76,23 +78,24 @@ def reserve_launch():
         return True
 
 
+def effective_max(policy):
+    import os
+    return min(policy['max_active'], int(os.environ.get('WFS_MAX_ACTIVE_RUNS', '20')))
+
+
 def available_slots(policy=None):
     """返回单个调度进程的剩余名额；仍受部署环境设置的硬上限约束。"""
     from app.bootstrap.global_vars import runnings
-    import os
-    policy = policy or load('dispatch')
-    maximum = min(policy['max_active'], int(os.environ.get('WFS_MAX_ACTIVE_RUNS', '20')))
-    return max(0, maximum - runnings.count())
+    return max(0, effective_max(policy or load('dispatch')) - runnings.count())
 
 
 def snapshot():
     policy=load('dispatch')
     from app.bootstrap.global_vars import runnings
-    import os
     with _lock:
         value=dict(cpu_percent=_cpu,memory_percent=_memory,sample_error=_error)
     return dict(value,reason=reason(policy),active=runnings.count(),
-                max_active=min(policy['max_active'],int(os.environ.get('WFS_MAX_ACTIVE_RUNS','20'))))
+                max_active=effective_max(policy))
 
 
 def wait_for_launch(reservation,deadline='',launch=lambda:None):

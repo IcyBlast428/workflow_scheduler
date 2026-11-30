@@ -11,7 +11,32 @@ test('connection edits survive cancelled navigation',async({page})=>{
  await login(page,'connections');await page.getByLabel('连接标识',{exact:true}).fill('unsaved_connection');await page.getByRole('button',{name:'任务列表',exact:true}).click();const confirm=page.locator('.confirm-modal');await expect(confirm).toContainText('未保存');await confirm.getByRole('button',{name:'继续编辑',exact:true}).click();await expect(page).toHaveURL(/#connections$/);await expect(page.getByLabel('连接标识',{exact:true})).toHaveValue('unsaved_connection');await page.getByRole('button',{name:'任务列表',exact:true}).click();await confirm.getByRole('button',{name:'放弃修改并离开',exact:true}).click();await expect(page).toHaveURL(/#tasks$/);
 });
 test('release policy and group quota persist without executing tasks',async({page})=>{
- await login(page,'admin');await page.getByRole('button',{name:'发布设置',exact:true}).click();const panel=page.getByLabel('发布与运维设置');await panel.getByText('发布环境、流水线与时间窗口',{exact:true}).click();await panel.getByLabel('发布环境标记').selectOption('test');await panel.getByLabel('关注分支规则（每行一项，支持 *）').fill('main\nfeature/*');await panel.getByRole('button',{name:'保存发布策略',exact:true}).click();await expect(panel).toContainText('设置已保存');await page.reload();await panel.getByText('发布环境、流水线与时间窗口',{exact:true}).click();await expect(panel.getByLabel('发布环境标记')).toHaveValue('test');await page.getByRole('button',{name:'运行与发布',exact:true}).click();await panel.getByText('任务分组执行配额',{exact:true}).click();await panel.getByRole('button',{name:'添加分组',exact:true}).click();await panel.getByLabel('配额分组').fill('acceptance');await panel.getByLabel('分组并发名额').fill('2');await panel.getByRole('button',{name:'保存配额',exact:true}).click();await expect.poll(async()=>((await(await page.request.get('/api/admin/operational/policy/groups')).json()).data.quotas.acceptance)).toBe(2);await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await login(page,'admin');
+  await page.getByRole('button',{name:'发布设置',exact:true}).click();
+  const panel = page.getByLabel('发布与运维设置');
+  const release = panel.getByText('发布环境与时间窗口',{exact:true});
+  const branches = panel.getByLabel('关注分支规则（每行一项，支持 *）');
+  await release.click();
+  await panel.getByLabel('发布环境标记').selectOption('test');
+  await branches.fill('main\nfeature/*');
+  await panel.getByRole('button',{name:'保存发布策略',exact:true}).click();
+  await expect(panel).toContainText('设置已保存');
+  await page.reload();
+  await release.click();
+  await expect(panel.getByLabel('发布环境标记')).toHaveValue('test');
+  await expect(branches).toHaveValue('feature/*\nmain');
+  await page.getByRole('button',{name:'运行策略',exact:true}).click();
+  await panel.getByText('任务分组执行配额',{exact:true}).click();
+  await panel.getByRole('button',{name:'添加分组',exact:true}).click();
+  await panel.getByLabel('配额分组').fill('acceptance');
+  await panel.getByLabel('分组并发名额').fill('2');
+  await panel.getByRole('button',{name:'保存配额',exact:true}).click();
+  await expect.poll(async () => {
+    const response = await page.request.get('/api/admin/operational/policy/groups');
+    return (await response.json()).data.quotas.acceptance;
+  }).toBe(2);
+  await page.setViewportSize({width:390,height:844});
+  expect(await page.evaluate(() => document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 test('connection disable and deletion require explicit confirmation',async({page})=>{
  await login(page,'connections');await page.getByRole('button',{name:/lifecycle_browser/}).click();await page.getByRole('button',{name:'停用连接',exact:true}).click();await page.locator('.confirm-modal').getByRole('button',{name:'确认操作',exact:true}).click();await expect(page.getByRole('button',{name:'启用连接',exact:true})).toBeVisible();await page.getByLabel('删除连接确认').fill('lifecycle_browser');await page.getByRole('button',{name:'删除已停用连接',exact:true}).click();await page.locator('.confirm-modal').getByRole('button',{name:'确认操作',exact:true}).click();await expect(page.getByLabel('连接标识',{exact:true})).toHaveValue('');

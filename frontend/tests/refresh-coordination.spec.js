@@ -83,7 +83,10 @@ test('system events load and resume without an unused event-polling loop', async
 test('historical timeline resumes once, cancels live polling and restarts it on request', async ({page}) => {
   await setupClock(page);
   const reads = countResource(page, '/api/taskinfo/matrix');
-  await login(page, 'matrix?tab=timeline'); await expect(page.locator('.matrix-surface')).toBeVisible(); await expect.poll(reads).toBe(1);
+  await login(page, 'matrix?tab=timeline');
+  await expect(page.getByLabel('矩阵视图', {exact:true})).toHaveValue('2d');
+  await expect(page.getByRole('region', {name:'任务执行二维热力图'})).toBeVisible();
+  await expect.poll(reads).toBe(1);
   const live = page.getByLabel('实时跟随今天');
   const refresh = page.locator('.matrix-filters').getByRole('button', {name: '刷新', exact: true});
   await live.uncheck(); await expect.poll(reads).toBe(2);

@@ -682,7 +682,11 @@ class CallTask(Resource):
                 return error_msg('missing task pid')
             from app.bootstrap.admission import manual_request
             import uuid
-            result = manual_request(g.identity['username'], pid, (request.get_json(silent=True) or {}).get('request_id') or uuid.uuid4().hex, lambda: call_task_once(pid, actor=g.identity['username']))
+            actor = g.identity['username']
+            key = (request.get_json(silent=True) or {}).get('request_id') or uuid.uuid4().hex
+            result = manual_request(actor, pid, key,
+                                    lambda: call_task_once(pid, actor=actor, context={'request_id': key}),
+                                    direct=True)
         except Exception as exc:
             return (error_msg('任务启动未确认：' + str(exc)), 409)
         return success_msg(result)

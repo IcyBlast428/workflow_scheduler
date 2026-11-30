@@ -100,7 +100,13 @@ test('other administrators can inspect platform settings but cannot test or save
 test('history policy persists bounds and makes same-database archival explicit',async({page})=>{
   await login(page,'admin?section=storage');
   const pane=page.locator('.history-storage-policy');
+  const capacity=page.locator('.capacity');
+  for (const name of ['在线历史','归档历史','执行详情','执行恢复索引','幂等回执明细','任务日志','执行输出（含试运行）']) {
+    await expect(capacity.getByRole('rowheader',{name,exact:true})).toBeVisible();
+  }
   await expect(pane.getByLabel('成功执行摘要上限（KiB）',{exact:false})).toHaveValue('2');
+  await pane.getByLabel('压缩过期成功回执').check();
+  await pane.getByLabel('成功回执明细保留（天）').fill('30');
   await pane.getByLabel('成功执行摘要上限（KiB）',{exact:false}).fill('1');
   await pane.getByLabel('启用历史自动归档').check();
   await expect(pane).toContainText('不释放数据库总空间');
@@ -111,6 +117,8 @@ test('history policy persists bounds and makes same-database archival explicit',
   await expect(pane.getByLabel('成功执行摘要上限（KiB）',{exact:false})).toHaveValue('1');
   await expect(pane.getByLabel('启用历史自动归档')).toBeChecked();
   await expect(pane.getByLabel('每批归档上限（条）',{exact:true})).toHaveValue('100');
+  await expect(pane.getByLabel('成功回执明细保留（天）')).toHaveValue('30');
+  await pane.getByLabel('压缩过期成功回执').uncheck();
   await pane.getByLabel('启用历史自动归档').uncheck();
   await pane.getByLabel('成功执行摘要上限（KiB）',{exact:false}).fill('2');
   await pane.getByRole('button',{name:'保存历史存储策略'}).click();

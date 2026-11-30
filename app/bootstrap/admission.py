@@ -170,13 +170,16 @@ def ensure_open(*, fresh=False):
     if maintenance(fresh=fresh)['enabled']:
         raise MaintenanceClosed('平台处于维护模式，暂不接受新的执行。')
 
-def manual_request(actor, pid, key, submit):
+def manual_request(actor, pid, key, submit, *, direct=False):
     """用调用者提供的请求号防重复提交，不承诺业务副作用恰好一次。"""
     if not isinstance(key, str) or not re.fullmatch('[A-Za-z0-9_-]{16,100}', key):
         raise ValueError('执行请求编号无效，请刷新后重试。')
     # submit() also uses the configuration lock to register the execution.
     # Acquire it first, in the same order as release activation and cleanup.
     from app.bootstrap.core import _configuration_lock
+    # Queue submissions already own a row. A synchronous HTTP submission gets
+    # its own tracking ID because receipt keys are scoped to the caller.
+    tracking_id = 'direct:' + uuid.uuid4().hex if direct else None
     with _configuration_lock, lock:
         # 先取策略再打开回执事务，避免持有一个连接时嵌套借取另一个连接。
         closed = maintenance()['enabled']
@@ -189,26 +192,45 @@ def manual_request(actor, pid, key, submit):
                 if row[1] == 'accepted':
                     return dict(run_id=row[2], replayed=True, message='已找到原执行记录')
                 raise RuntimeError(row[3] or '原请求结果待核对，请查看执行记录；不会重复启动。')
-            if closed:
-                raise MaintenanceClosed('平台处于维护模式，暂不接受新的执行。')
+            from app.bootstrap.receipt_retention import EXPIRED_MESSAGE, retired
+            if retired(db, actor, key):
+                raise RuntimeError(EXPIRED_MESSAGE)
+            created = str(business_now())
+            maintenance_message = '平台处于维护模式，暂不接受新的执行。'
+            if direct:
+                db.execute('INSERT INTO work_requests(id,pid,kind,status,payload,created_at,due_at,expires_at,message) '
+                           'VALUES(?,?,?,?,?,?,?,?,?)',
+                           (tracking_id, pid, 'direct', 'rejected' if closed else 'dispatching',
+                            json.dumps({'actor': actor, 'request_id': key}, ensure_ascii=False),
+                            created, created, created, maintenance_message if closed else None))
             # No execution ID exists before submit. GaussDB A mode treats '' as
             # NULL, so these optional fields must be nullable in every backend.
-            db.execute('INSERT INTO receipts VALUES(?,?,?,?,?,?,?)', (actor, key, pid, 'pending', None, None, str(business_now())))
+            if not closed:
+                db.execute('INSERT INTO receipts VALUES(?,?,?,?,?,?,?)', (actor, key, pid, 'pending', None, None, created))
+        if closed:
+            raise MaintenanceClosed(maintenance_message)
         try:
             run_id = submit()
             if not isinstance(run_id, str) or not run_id.strip():
                 raise RuntimeError('未返回执行编号，请核对执行记录；不会自动重复启动。')
         # 只有明确尚未接收的拒绝才释放请求号；结果不明确时必须保留证据。
-        except (CapacityUnavailable, MaintenanceClosed, PlanCancelled):
+        except (CapacityUnavailable, MaintenanceClosed, PlanCancelled) as exc:
             with store() as db:
                 db.execute('DELETE FROM receipts WHERE actor=? AND key=?', (actor, key))
+                if direct:
+                    db.execute("UPDATE work_requests SET status='rejected',message=? WHERE id=?", (str(exc)[:500], tracking_id))
             raise
         except Exception:
             with store() as db:
-                db.execute("UPDATE receipts SET status='unknown',message=? WHERE actor=? AND key=?", ('执行未确认，请核对任务记录后发起新请求。', actor, key))
+                message = '执行未确认，请先核对原执行记录。'
+                db.execute("UPDATE receipts SET status='unknown',message=? WHERE actor=? AND key=?", (message, actor, key))
+                if direct:
+                    db.execute("UPDATE work_requests SET status='unknown',message=? WHERE id=?", (message, tracking_id))
             raise
         with store() as db:
             db.execute("UPDATE receipts SET status='accepted',run_id=? WHERE actor=? AND key=?", (run_id, actor, key))
+            if direct:
+                db.execute("UPDATE work_requests SET status='accepted',run_id=? WHERE id=?", (run_id, tracking_id))
         return dict(run_id=run_id, replayed=False, message='任务已排队')
 
 def grant(pid):

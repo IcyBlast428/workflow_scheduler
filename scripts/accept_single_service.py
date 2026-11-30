@@ -29,7 +29,18 @@ def main():
         from app.bootstrap.task_loader import load_task_spec
         task = root/'jobs/single/hello'
         task.mkdir(parents=True)
-        (task/'main.py').write_text('print("SINGLE_SERVICE_EXECUTION_OK", flush=True)\n')
+        # A file gate holds this real task open until the replacement Web master
+        # serves the original run. Count launches independently of HTTP receipts.
+        (task/'main.py').write_text(
+            'import os, time\nfrom pathlib import Path\n'
+            f'root = Path({str(root)!r})\n'
+            'run_id = os.environ["WFS_RUN_ID"]\n'
+            'with (root/"started-runs").open("a") as stream: stream.write(run_id+"\\n")\n'
+            'deadline = time.monotonic() + 90\n'
+            'while not (root/run_id).exists():\n'
+            '    if time.monotonic() > deadline: raise RuntimeError("gate timed out")\n'
+            '    time.sleep(.1)\n'
+            'print("SINGLE_SERVICE_EXECUTION_OK", flush=True)\n')
         publish_fixture(load_task_spec('single', 'hello', task, {}))
         with socket.socket() as first, socket.socket() as second:
             first.bind(('127.0.0.1', 0)); second.bind(('127.0.0.1', 0))
@@ -63,6 +74,27 @@ def main():
                 session.headers['X-CSRF-Token'] = csrf
                 request_id = uuid.uuid4().hex
                 run_id = call('POST', '/api/taskinfo/call_task', params={'pid':'single__hello'}, json={'request_id':request_id})['run_id']
+                gate = root/run_id
+                started = root/'started-runs'
+                deadline = time.monotonic() + 30
+                while not started.exists() or run_id not in started.read_text().splitlines():
+                    if time.monotonic() > deadline:
+                        raise AssertionError('Task did not reach its work gate')
+                    time.sleep(.1)
+                if fail_web:
+                    scheduler, old_web = (process for _, process in supervisor.children)
+                    old_web.kill()
+                    deadline = time.monotonic() + 60
+                    while True:
+                        web = dict(supervisor.children).get('web')
+                        if web is not None and web is not old_web and ready(web_port):
+                            break
+                        if result or time.monotonic() > deadline:
+                            raise AssertionError('Web did not recover independently')
+                        time.sleep(.2)
+                    assert dict(supervisor.children)['scheduler'] is scheduler and scheduler.poll() is None
+                    assert call('GET','/api/taskinfo/run',params={'run_id':run_id})['record']['status'] == 'running'
+                gate.touch()
                 deadline = time.monotonic() + 30
                 while True:
                     record = call('GET', '/api/taskinfo/run', params={'run_id':run_id})['record']
@@ -72,12 +104,10 @@ def main():
                     time.sleep(.2)
                 repeated = call('POST', '/api/taskinfo/call_task', params={'pid':'single__hello'}, json={'request_id':request_id})
                 assert repeated['run_id'] == run_id
-                if fail_web:
-                    next(process for role, process in supervisor.children if role == 'web').kill()
-                else:
-                    supervisor.request_stop()
+                assert started.read_text().splitlines().count(run_id) == 1
+                supervisor.request_stop()
                 thread.join(20)
-                assert result == [1 if fail_web else 0], result
+                assert result == [0], result
                 assert all(process.poll() is not None for _, process in supervisor.children)
                 for attempt in range(30):
                     try:
@@ -86,7 +116,7 @@ def main():
                     except RuntimeError:
                         if attempt == 29: raise
                         time.sleep(.1)
-                print('SINGLE_SERVICE_HTTP_AND_' + ('FAILURE_CLEANUP' if fail_web else 'RESTART_SHUTDOWN') + '_OK', flush=True)
+                print('SINGLE_SERVICE_HTTP_AND_' + ('WEB_RECOVERY_DURING_TASK' if fail_web else 'RESTART_SHUTDOWN') + '_OK', flush=True)
             finally:
                 supervisor.request_stop()
                 thread.join(25)

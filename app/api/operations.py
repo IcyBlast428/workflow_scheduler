@@ -294,6 +294,17 @@ def run_download():
     except (ValueError, OSError):
         return (error_msg('日志尚未生成或已超过保留期限。'), 404)
 
+@blueprint.post('/api/taskinfo/run-log-search')
+def run_log_search():
+    # As with download, the web process can read the shared retained file.
+    from app.bootstrap.log_search import search_log, SearchError
+    try:
+        return success_msg(search_log(request.get_json(silent=True))), 200, {'Cache-Control': 'no-store'}
+    except SearchError as exc:
+        return error_msg(str(exc)), exc.status
+    except OSError:
+        return error_msg('日志暂时无法读取。'), 503
+
 @blueprint.post('/api/taskinfo/restore')
 def restore_configuration():
     forwarded = _forward()

@@ -1754,6 +1754,14 @@ tbody tr:hover {
 .execution-log-follow { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .execution-log-follow input { margin: 0; }
 .execution-log-toolbar > .btn { flex: none; }
+.execution-search { min-width: 0; }
+.execution-search-results { margin-top: 10px; }
+.execution-search-hits { list-style: none; margin: 8px 0 0; padding: 0; max-height: min(22vh, 190px); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+.execution-search-hits li + li { border-top: 1px solid var(--line); }
+.execution-search-hits button { width: 100%; display: grid; gap: 4px; text-align: start; padding: 8px 12px; background: var(--panel-soft); color: inherit; border: 0; cursor: pointer; }
+.execution-search-hits button:focus-visible { outline-offset: -2px; }
+.execution-search-hits code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.execution-log-panel mark { background: var(--brand); color: var(--on-brand); border-radius: 2px; }
 .execution-output { padding: 16px; margin: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-soft); }
 .modal-head .hint { margin: 6px 0 0; }
 .modal-body h4 { margin: 24px 0 12px; font-size: 14px; }

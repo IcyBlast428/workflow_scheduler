@@ -210,6 +210,9 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
             # The spacing reservation and Popen are atomic with maintenance and other starts.
             process = wait_for_launch(reservation,current.get('queue_expires_at',''),launch)
             start = business_now()
+            if current.get('source') == 'scheduled':
+                from app.bootstrap.runtime_metrics import capacity_event
+                capacity_event('started', business_at=start, planned=current.get('scheduled_time'))
             if current.get('source') != 'trial':
                 record_task_start(PID, task_name, group_name, folder_name, start)
             update_run(run_id,start_delay_seconds=max(0,(start-datetime.datetime.fromisoformat(current.get('scheduled_time') or current['created_at'])).total_seconds()))
@@ -248,6 +251,9 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
                     continue
     except LaunchExpired as exc:
         state, output = MISSED, str(exc)
+        if current.get('source') == 'scheduled':
+            from app.bootstrap.runtime_metrics import capacity_event
+            capacity_event('expired')
     except LaunchCancelled as exc:
         state, output = -15, str(exc)
     except admission.MaintenanceClosed:

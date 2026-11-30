@@ -363,8 +363,13 @@ def maintenance(recover=False):
         for pid, version in db.execute_query_sql('SELECT pid,version FROM wfs_task_config'):
             db.execute_sql('DELETE FROM wfs_config_versions WHERE pid=? AND version<=?', params=(pid,version - versions_to_keep))
     if not recover:
-        from app.bootstrap.storage_policy import run_cycle
-        run_cycle()
+        from app.bootstrap import receipt_retention, storage_capacity, storage_policy
+        storage_capacity.schedule()
+        storage_policy.run_cycle()
+        try:
+            receipt_retention.run(storage_policy.load()['receipt_days'])
+        except Exception:
+            logger.exception('Accepted receipt retention failed')
     if _service_state['ready']:
         _reconcile_configuration()
 

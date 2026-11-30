@@ -66,6 +66,121 @@ class OperationalTests(unittest.TestCase):
         with admission.store() as db: db.execute("UPDATE work_requests SET status='dispatching' WHERE id=?",(identifier,))
         requests.dispatch(recover=True);self.assertEqual(requests.snapshot()[0]['status'],'unknown')
 
+    def test_recovery_links_existing_run_and_repairs_pending_receipt_once(self):
+        from app.bootstrap.dispatch_reconciliation import reconcile
+        key = requests.enqueue('task', 'manual', {}, 'admin')
+        run = operations.create_run('task', actor='admin', request_id=key)
+        with admission.store() as db:
+            db.execute("UPDATE work_requests SET status='dispatching' WHERE id=?", (key,))
+            db.execute("INSERT INTO receipts(actor,key,pid,status,created_at) VALUES(?,?,?,'pending',?)",
+                       ('admin', key, 'task', str(operations.now())))
+        with patch.object(core, 'call_task_once', side_effect=AssertionError('must not submit')):
+            requests.dispatch(recover=True)
+            self.assertEqual(requests.snapshot()[0]['run_id'], run)
+            self.assertEqual(reconcile(key, 'admin')['status'], 'accepted')
+        with admission.store() as db:
+            self.assertEqual(db.execute('SELECT status,run_id FROM receipts WHERE key=?', (key,)).fetchone(),
+                             ('accepted', run))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM wfs_audit WHERE action='dispatch_reconcile' AND target=?",
+                                        (key,)).fetchone()[0], 1)
+
+    def test_concurrent_reviewers_link_and_audit_only_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from app.bootstrap import dispatch_reconciliation as review
+        key = requests.enqueue('task', 'manual', {}, 'admin')
+        run = operations.create_run('task', actor='admin', request_id=key)
+        with admission.store() as db:
+            db.execute("UPDATE work_requests SET status='unknown' WHERE id=?", (key,))
+        barrier, lookup = Barrier(2), review._find_run
+        def simultaneous_lookup(*args):
+            result = lookup(*args)
+            barrier.wait(timeout=10)
+            return result
+        with patch.object(review, '_find_run', simultaneous_lookup), ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda actor: review.reconcile(key, actor), ['ops1', 'ops2']))
+        self.assertEqual([result['run_id'] for result in results], [run, run])
+        with admission.store() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM wfs_audit WHERE action='dispatch_reconcile' AND target=?",
+                                        (key,)).fetchone()[0], 1)
+
+    def test_direct_http_execution_records_real_key_and_retry_returns_same_execution(self):
+        key = 'direct_http_request_001'
+        def submit(pid, actor, context):
+            return operations.create_run(pid, actor=actor, **context)
+        with patch('app.api.task.views.call_task_once', side_effect=submit) as start:
+            url = '/api/taskinfo/call_task?pid=direct-task'
+            first = self.client.post(url, json={'request_id':key}, headers=self.headers)
+            repeated = self.client.post(url, json={'request_id':key}, headers=self.headers)
+        self.assertEqual(first.status_code, 200)
+        run = first.json['data']['run_id']
+        self.assertTrue(repeated.json['data']['replayed'])
+        self.assertEqual(repeated.json['data']['run_id'], run)
+        self.assertEqual(operations.read_run(run)['request_id'], key)
+        self.assertEqual(start.call_count, 1)
+        rows = requests.snapshot('direct-task')
+        self.assertEqual([(r['kind'], r['status'], r['run_id']) for r in rows], [('direct', 'accepted', run)])
+
+    def test_direct_unknown_and_interrupted_receipts_reconcile_per_actor_without_replay(self):
+        from app.bootstrap.dispatch_reconciliation import reconcile
+        key = 'identical_direct_request'
+        runs = {}
+        for actor, stop in [('alice', RuntimeError('unknown')), ('bob', SystemExit())]:
+            def interrupted():
+                runs[actor] = operations.create_run('task', actor=actor, request_id=key)
+                raise stop
+            with self.assertRaises(type(stop)):
+                admission.manual_request(actor, 'task', key, interrupted, direct=True)
+        items = {json.loads(row['context'])['actor']:row for row in requests.snapshot('task')}
+        self.assertNotEqual(items['alice']['id'], items['bob']['id'])
+        self.assertEqual(items['alice']['status'], 'unknown')
+        self.assertEqual(items['bob']['status'], 'dispatching')
+        with admission.store() as db:
+            self.assertFalse(requests._full(db, 'task', {'max_pending':1, 'max_pending_per_task':1}))
+        self.assertEqual(reconcile(items['alice']['id'], 'admin', run_id=runs['bob'])['status'], 'unknown')
+        requests.dispatch(recover=True)
+        self.assertEqual(reconcile(items['alice']['id'], 'admin')['run_id'], runs['alice'])
+        for actor, run in runs.items():
+            result = admission.manual_request(actor, 'task', key, lambda:self.fail('duplicate submission'), direct=True)
+            self.assertTrue(result['replayed'])
+            self.assertEqual(result['run_id'], run)
+
+    def test_direct_prelaunch_rejection_releases_key_without_queueing_work(self):
+        key = 'direct_capacity_reject'
+        def no_capacity():
+            raise admission.CapacityUnavailable('无空闲名额。')
+        with self.assertRaises(admission.CapacityUnavailable):
+            admission.manual_request('admin', 'task', key, no_capacity, direct=True)
+        result = admission.manual_request('admin', 'task', key, lambda:'a'*32, direct=True)
+        self.assertFalse(result['replayed'])
+        self.assertCountEqual([r['status'] for r in requests.snapshot('task')], ['rejected', 'accepted'])
+        with patch.object(core, 'call_task_once') as submit:
+            requests.dispatch()
+            submit.assert_not_called()
+
+    def test_reconciliation_requires_matching_identity_and_audits_manual_decision(self):
+        from app.bootstrap.dispatch_reconciliation import reconcile
+        key = requests.enqueue('task', 'manual', {}, 'admin')
+        wrong = operations.create_run('task', actor='other', request_id=key)
+        with admission.store() as db:
+            db.execute("UPDATE work_requests SET status='unknown' WHERE id=?", (key,))
+        self.assertEqual(reconcile(key, 'admin', run_id=wrong)['status'], 'unknown')
+        with self.assertRaises(ValueError):
+            reconcile(key, 'admin', action='close')
+        operations.create_run('task', actor='admin', request_id=key)
+        operations.create_run('task', actor='admin', request_id=key)
+        self.assertEqual(reconcile(key, 'admin')['status'], 'unknown')
+        response = self.client.post('/api/admin/operational/dispatch/reconcile', headers=self.headers,
+                                    json={'id': key, 'action': 'close', 'note': '业务方确认订单已处理'})
+        self.assertEqual(response.status_code, 200, response.json)
+        result = response.json['data']
+        self.assertEqual(result['status'], 'reviewed')
+        self.assertIsNone(result['run_id'])
+        self.assertIn('订单已处理', result['message'])
+        self.assertEqual(requests.queue_status(status='reviewed')['total'], 1)
+        with self.assertRaises(RuntimeError):
+            admission.manual_request('admin', 'task', key, lambda: self.fail('duplicate submitted'))
+
     def test_capacity_deferral_keeps_request_pending_and_safe_to_dispatch(self):
         identifier=requests.enqueue('task','manual',{},'admin')
         with patch.object(core,'call_task_once',side_effect=admission.CapacityUnavailable('capacity')):
@@ -226,6 +341,7 @@ class OperationalTests(unittest.TestCase):
         self.assertEqual(client.get('/api/taskinfo/packages?pid='+pid).status_code,200)
         self.assertEqual(client.get('/api/taskinfo/packages').status_code,403)
         self.assertEqual(client.get('/api/admin/operational/policy/release').status_code,403)
+        self.assertEqual(client.post('/api/admin/operational/dispatch/reconcile',headers=headers,json={}).status_code,403)
         self.assertEqual(client.post('/api/admin/task-access?username=owner',headers=headers,json={}).status_code,403)
 
     def test_notification_resolution_is_audited_without_resending(self):
