@@ -14,6 +14,8 @@ test('dialogs keep focus, protect unsaved edits and restore task deep links', as
   await expect(schedule).toBeFocused();
   const save = schedule.getByRole('button',{name:'保存配置',exact:true});
   await expect(schedule).toContainText('尚未修改配置');
+  const savedRule = (await schedule.getByLabel('策略类型').locator('option:checked').innerText()).trim();
+  expect(savedRule).not.toBe('');
   await expect(save).toBeDisabled();
   await schedule.press('Shift+Tab');
   await expect(schedule.getByRole('button',{name:'取消',exact:true})).toBeFocused();
@@ -38,7 +40,7 @@ test('dialogs keep focus, protect unsaved edits and restore task deep links', as
   await schedule.getByRole('button',{name:'取消',exact:true}).click();
   await expect(editSchedule).toBeFocused();
   await detailTab(page,'调度时间');
-  await expect(detail.getByRole('tabpanel',{name:'调度时间',exact:true})).toContainText('每小时执行');
+  await expect(detail.getByRole('tabpanel',{name:'调度时间',exact:true})).toHaveText(savedRule);
   await editSchedule.click();
   await expect(save).toBeDisabled();
   const taskName = schedule.getByLabel('任务名称', {exact:true});
@@ -165,7 +167,7 @@ test('favorites persist and batch controls preview effects before applying', asy
   await row.getByRole('button',{name:'更多',exact:true}).click();
   await expect(page.locator('.action-menu').getByRole('button',{name:'取消收藏任务 acceptance__slow',exact:true})).toBeVisible();
   await page.keyboard.press('Escape');
-  for (const width of [1400,390]) {
+  for (const width of [1400, 761, 760, 601, 600, 390]) {
     await page.setViewportSize({width,height:900});
     const position = () => row.evaluate(el => el.getBoundingClientRect().top + window.scrollY);
     const before = await position();
@@ -190,6 +192,7 @@ test('favorites persist and batch controls preview effects before applying', asy
 });
 
 test('matrix filters survive reload and historical mode pauses polling', async ({page}) => {
+  await page.clock.install();
   await page.goto('/#matrix?tab=timeline');
   await page.getByLabel('用户名').fill('admin');
   await page.getByLabel('密码').fill('browser-test-password');
@@ -202,13 +205,24 @@ test('matrix filters survive reload and historical mode pauses polling', async (
   await expect(page.getByLabel('仅看异常')).toBeChecked();
   await expect(page.getByLabel('时间',{exact:true})).toHaveValue('60');
   await expect(page.locator('.matrix-summary')).toBeVisible();
+  let requests = 0;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/taskinfo/matrix') requests++;
+  });
+  await expect.poll(async () => {
+    await page.clock.fastForward(10001);
+    return requests;
+  }).toBeGreaterThan(0);
   await page.getByLabel('实时跟随今天').uncheck();
   await expect(page.locator('.matrix-summary')).toContainText('自动刷新已暂停');
-  await page.clock.install();
-  let requests=0;page.on('request',request=>{if(request.url().includes('/api/taskinfo/matrix')) requests++;});
+  await expect(page.locator('#matrix-filters').getByRole('button',{name:'刷新',exact:true})).toBeEnabled();
+  // The camera toolbar belongs to the 3D view; the default view can be 2D.
+  await page.getByRole('combobox', { name:'矩阵视图' }).selectOption('3d');
+  await expect(page.getByRole('button',{name:'恢复全景',exact:true})).toBeVisible();
+  const pausedRequests = requests;
   await page.clock.fastForward(35000);
-  expect(requests).toBe(0);
   await page.getByRole('button',{name:'恢复全景',exact:true}).click();
+  expect(requests).toBe(pausedRequests);
 });
 
 test('detail tabs retain code state and slow refresh keeps content and geometry', async ({page}) => {

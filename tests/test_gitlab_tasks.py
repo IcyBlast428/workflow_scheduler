@@ -387,7 +387,7 @@ class GitLabTaskTests(unittest.TestCase):
         pid = old['pid']
         save_schedule(pid, {'schedule_type': 'every_hour', 'main_file': 'main.py', 'enabled': True})
         packages.recycle(pid, packages.task(pid)['revision'], 'admin')
-        (packages.release_dir(pid, old['version'])/'code/main.py').unlink()
+        package_tests.remove_fixture_entry(packages.release_dir(pid, old['version']) / 'code')
         self.connect()
         item = self.candidate()
         self.assertEqual(item['kind'], 'recover')
@@ -418,7 +418,7 @@ class GitLabTaskTests(unittest.TestCase):
         data = tasks.stage(self.candidate()['id'], 'admin')
         self.activate(self.ready(data))
         self.assertFalse(any(i['pid'] == self.pid for i in tasks.changes()['items']))
-        (packages.release_dir(self.pid, data['version'])/'code/main.py').unlink()
+        package_tests.remove_fixture_entry(packages.release_dir(self.pid, data['version']) / 'code')
         task_loader.invalidate_task_cache()
         item = self.candidate()
         self.assertEqual(item['kind'], 'update')

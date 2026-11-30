@@ -107,7 +107,7 @@ test('task grid keeps card content in bounds and batch controls in list view', a
   await page.setViewportSize({ width: 390, height: 844 });
   await checkSquare();
   await checkContent();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
 test('phone task list shows a full task before scrolling and reveals operational warnings', async ({ page }) => {
@@ -125,7 +125,7 @@ test('phone task list shows a full task before scrolling and reveals operational
   await expect(firstTask).toBeVisible();
   const firstTaskBounds = await firstTask.boundingBox();
   expect(firstTaskBounds.y + firstTaskBounds.height).toBeLessThan(844);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await expect(page.getByLabel('任务状态', { exact: true })).toBeVisible();
   await expect(page.getByText('匹配任务')).toBeVisible();
   await expect(page.getByLabel('标签', { exact: true })).toBeHidden();
@@ -264,6 +264,49 @@ test('compact task list keeps toolbar and headings in place and remembers column
   await page.locator('.list-settings > summary').click();
   await expect(density).toHaveAttribute('aria-checked', 'false');
 });
+test('narrow batch actions keep task rows in place and are reachable by keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await login(page);
+  const firstRow = page.locator('.task-table tbody tr').first();
+  const checkbox = firstRow.getByRole('checkbox');
+  const settings = page.locator('.list-settings');
+  const view = page.getByRole('group', { name: '任务视图' });
+  const batch = page.getByRole('group', { name: '批量操作' });
+  const cancel = batch.getByRole('button', { name: '取消选择' });
+  const rowPosition = () => firstRow.evaluate(row =>
+    row.getBoundingClientRect().top - row.closest('.panel').getBoundingClientRect().top);
+  await expect(checkbox).toBeEnabled();
+
+  for (const expanded of [false, true]) {
+    if (expanded) await settings.locator(':scope > summary').click();
+    await expect(settings).toHaveJSProperty('open', expanded);
+    const originalTop = await rowPosition();
+    await checkbox.press('Space');
+    await expect(checkbox).toBeChecked();
+    await expect(batch).toBeVisible();
+    await expect(view).toBeHidden();
+    await expect(settings).toBeHidden();
+    expect(Math.abs(await rowPosition() - originalTop)).toBeLessThan(1);
+
+    // The filter's next tab stop should be a batch action, including when settings were open.
+    await page.getByLabel('仅看收藏').press('Tab');
+    await expect(batch.getByRole('button', { name: '批量暂停调度' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(batch.getByRole('button', { name: '批量启用调度' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(cancel).toBeFocused();
+    const bounds = await cancel.boundingBox();
+    const strip = await batch.boundingBox();
+    expect(bounds.x).toBeGreaterThanOrEqual(strip.x - 1);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(Math.min(strip.x + strip.width, 320) + 1);
+    await cancel.press('Enter');
+    await expect(checkbox).not.toBeChecked();
+    await expect(view.getByRole('button', { name: '列表', exact: true })).toBeFocused();
+    await expect(settings).toHaveJSProperty('open', expanded);
+    expect(Math.abs(await rowPosition() - originalTop)).toBeLessThan(1);
+  }
+});
+
 test('grouped workbench restores source URL, back navigation and unsaved edits',async({page,context})=>{
  await context.grantPermissions(['clipboard-read','clipboard-write']);await login(page);await slow(page).locator('.task-name-link').click();const dialog=page.locator('.task-workbench');
  await dialog.getByRole('navigation',{name:'任务工作区'}).getByRole('button',{name:'发布',exact:true}).click();await dialog.getByRole('tab',{name:'查看代码',exact:true}).click();await expect(page).toHaveURL(/detail=source/);await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');

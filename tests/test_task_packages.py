@@ -28,6 +28,16 @@ def archive(files):
     return buffer.getvalue()
 
 
+def remove_fixture_entry(code):
+    """Simulate a missing entry even when the test runs as a non-root service account."""
+    original = stat.S_IMODE(code.stat().st_mode)
+    code.chmod(original | stat.S_IWUSR)
+    try:
+        (code / 'main.py').unlink()
+    finally:
+        code.chmod(original)
+
+
 class PackageTests(unittest.TestCase):
     def setUp(self):
         from scripts.init_database import table_names
@@ -203,7 +213,7 @@ class PackageTests(unittest.TestCase):
             previous = db.execute_query_sql('SELECT version FROM wfs_task_config WHERE pid=?', params=(pid,))[0][0]
             db.execute_sql('DELETE FROM wfs_job_stats WHERE pid=?', params=(pid,))
         code = packages.release_dir(pid, version['version']) / 'code'
-        (code/'main.py').unlink()
+        remove_fixture_entry(code)
         task_loader.invalidate_task_cache()
         self.assertIn('MAIN_FILE does not exist', task_loader.discover_task_specs()[0]['error'])
         candidate = {'kind': 'delete', 'pid': pid, 'revision': current['revision'], 'sha': 'a'*40}

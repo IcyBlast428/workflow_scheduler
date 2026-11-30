@@ -38,9 +38,9 @@
         <label>负责人<input v-model.trim="tasks.draft.owner" class="input" placeholder="负责人关键字"></label>
       </div>
     </form>
-    <div class="list-control-lane" :class="{ 'is-grid': view === 'grid' }">
-      <div class="task-view-switch" role="group" aria-label="任务视图">
-        <button type="button" :aria-pressed="view === 'list'" @click="view = 'list'">
+    <div class="list-control-lane" :class="{ 'is-grid': view === 'grid', 'is-selecting': selecting }">
+      <div class="task-view-switch" role="group" aria-label="任务视图" :inert="narrow && selecting">
+        <button ref="listViewButton" type="button" :aria-pressed="view === 'list'" @click="view = 'list'">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h10" /></svg>
           列表
         </button>
@@ -49,7 +49,7 @@
           网格
         </button>
       </div>
-      <details v-if="view === 'list'" v-show="!selectedTasks.length || !canOperate" class="list-settings" :open="!narrow">
+      <details v-if="view === 'list'" v-show="narrow || !selecting" class="list-settings" :open="!narrow" :inert="selecting">
         <summary>显示设置</summary>
         <div class="list-view-toolbar">
           <div class="filter-actions">
@@ -69,14 +69,14 @@
           </div>
         </div>
       </details>
-      <div v-if="view === 'list' && canOperate && selectedTasks.length" class="batch-toolbar">
+      <div v-if="selecting" class="batch-toolbar" role="group" aria-label="批量操作">
         <span class="selection-count">
           已选 <strong>{{ selectedTasks.length }}</strong> 项<span v-if="otherPages"> · 其他页 {{ otherPages }} 项</span>
         </span>
         <div class="filter-actions">
           <button class="btn" type="button" :disabled="batchBusy" @click="$emit('batch', 'pause')">批量暂停调度</button>
           <button class="btn" type="button" :disabled="batchBusy" @click="$emit('batch', 'start')">批量启用调度</button>
-          <button class="btn" type="button" @click="$emit('clear-selection')">取消选择</button>
+          <button class="btn" type="button" @click="clearSelection">取消选择</button>
         </div>
       </div>
     </div>
@@ -132,7 +132,7 @@
   </footer>
 </template>
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import GitlabTaskChanges from '../components/GitlabTaskChanges.vue';
 import MaintenanceControl from '../components/MaintenanceControl.vue';
 import TaskTable from '../components/TaskTable.vue';
@@ -153,7 +153,7 @@ const props = defineProps({
   canOperate: Boolean,
   confirm: { type: Function, required: true },
 });
-defineEmits([
+const emit = defineEmits([
   'search',
   'reset',
   'page',
@@ -212,6 +212,14 @@ const otherPages = computed(() => {
   const visible = new Set(props.tasks.items.map(item => item.id));
   return props.selectedTasks.filter(pid => !visible.has(pid)).length;
 });
+const selecting = computed(() => view.value === 'list' && props.canOperate && props.selectedTasks.length > 0);
+const listViewButton = ref(null);
+async function clearSelection() {
+  emit('clear-selection');
+  // The cancel button disappears with the toolbar. Keep keyboard focus in this row.
+  await nextTick();
+  listViewButton.value?.focus({ preventScroll: true });
+}
 const gitlabChanges = ref([]);
 const narrowViewport = window.matchMedia('(max-width: 600px)');
 const narrow = ref(narrowViewport.matches);
@@ -355,6 +363,10 @@ const taskSummary = computed(() => ({
   .task-search-basic > .filter-actions { grid-column: auto; align-self: end; min-height: 40px; gap: 6px; }
   .task-search-basic > .filter-actions .btn { padding-inline: 10px; }
 }
+@media (max-width: 760px) {
+  .batch-toolbar { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
+  .batch-toolbar > .filter-actions { width: auto; flex: none; flex-wrap: nowrap; }
+}
 @media (max-width: 600px) {
   .task-list-heading { padding: 8px 14px; }
   .task-list-heading .task-summary-strip { font-size: 13px; }
@@ -379,9 +391,15 @@ const taskSummary = computed(() => ({
   .task-view-switch > button { min-height: 34px; }
   .list-settings > summary { padding-inline: 0; }
   .task-pagination-grid :deep(.pagination-controls > :is(.btn, .select)) { min-height: 36px; }
-  .batch-toolbar { flex-basis: 100%; gap: 8px; align-items: center; padding-block: 6px; }
+  /* Keep the open or closed settings row in layout while its batch actions take over. */
+  .is-selecting > :is(.task-view-switch, .list-settings) { visibility: hidden; }
+  .batch-toolbar {
+    position: absolute;
+    inset-inline: 14px;
+    gap: 8px;
+    padding-block: 4px;
+  }
   .batch-toolbar .selection-count { font-size: 12px; }
-  .batch-toolbar > .filter-actions { width: auto; }
   .batch-toolbar .btn { min-height: 34px; padding: 6px 8px; font-size: 12px; }
   .batch-toolbar .filter-actions { gap: 6px; }
 }
