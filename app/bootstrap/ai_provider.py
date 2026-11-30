@@ -23,6 +23,9 @@ class SettingsConflict(ValueError):
     pass
 
 
+OUTPUT_TOKENS = 600
+
+
 def defaults():
     return {"revision": 0, "enabled": False, "precompute": False, "active_id": "local-qwen",
             "profiles": [{"id": "local-qwen", "name": "本机 Qwen 35B-A3B",
@@ -81,6 +84,9 @@ def validate_profile(profile, previous):
     timeout = profile.get("timeout", 120)
     if type(timeout) != int or not 5 <= timeout <= 300:
         raise ValueError("推理超时应为 5 至 300 秒。")
+    window = profile.get("context_limit", previous.get("context_limit"))
+    if window is not None and (type(window) is not int or not 1024 <= window <= 4_194_304):
+        raise ValueError("上下文上限应为 1024 至 4194304 tokens，或留空自动检测。")
     disable_thinking = profile.get("disable_thinking", False)
     clear_key = profile.get("clear_key", False)
     if type(disable_thinking) != bool or type(clear_key) != bool:
@@ -96,7 +102,8 @@ def validate_profile(profile, previous):
         key = previous["api_key"]
     return {"id": identifier, "name": _field(profile.get("name"), "显示名称", 80),
             "base_url": base_url, "model": _field(profile.get("model"), "模型 ID", 180),
-            "api_key": key, "timeout": timeout, "disable_thinking": disable_thinking}
+            "api_key": key, "timeout": timeout, "disable_thinking": disable_thinking,
+            "context_limit": window}
 
 
 def check_revision(form, settings):
@@ -273,6 +280,18 @@ def saved_context(identifier, version=None):
     raise ValueError("请选择已保存的模型配置。")
 
 
+def review_window(profile):
+    """Probe once per fresh directory review; chat-only gateways can use an administrator's limit."""
+    try:
+        detected = _probe_profile(profile)["context_window"]
+    except ProviderError:
+        detected = None
+    configured = profile.get("context_limit")
+    if detected and (not configured or detected <= configured):
+        return detected, "reported"
+    return (configured, "configured") if configured else (4096, "fallback")
+
+
 def probe(form):
     current = saved()
     check_revision(form, current)
@@ -284,7 +303,7 @@ def probe(form):
 
 def _body(profile, messages, stream):
     body = {"model": profile["model"], "messages": messages, "stream": stream,
-            "max_tokens": 600, "temperature": 0.2}
+            "max_tokens": OUTPUT_TOKENS, "temperature": 0.2}
     if profile["disable_thinking"]:
         body["chat_template_kwargs"] = {"enable_thinking": False}
     return body

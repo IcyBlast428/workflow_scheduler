@@ -15,11 +15,13 @@ def invalidate():
         _generation += 1
 
 
-def cached(key, seconds, factory, mutable=True):
+def cached(key, seconds, factory, mutable=True, *, copy_result=True, revision=None):
+    """Share coalesced work. A read-only caller may borrow the stored snapshot."""
     while True:
         with _lock:
             entry = _entries.get(key)
-            hit = entry and entry[0] > time.monotonic() and (not mutable or entry[1] == _generation)
+            hit = (entry and entry[0] > time.monotonic() and entry[3] == revision
+                   and (not mutable or entry[1] == _generation))
             if hit:
                 value = entry[2]
                 break
@@ -33,17 +35,17 @@ def cached(key, seconds, factory, mutable=True):
         # Only readers of this key wait. Database work never holds the map lock.
         pending[0].wait()
     if hit:
-        return copy.deepcopy(value)
+        return copy.deepcopy(value) if copy_result else value
     try:
         value = factory()
-        stored = copy.deepcopy(value)
+        stored = copy.deepcopy(value) if copy_result else value
         with _lock:
             # An invalidation during the query must not publish stale data as fresh.
             if not mutable or generation == _generation:
                 if key not in _entries and len(_entries) >= 100:
                     _entries.pop(next(iter(_entries)))
-                _entries[key] = (time.monotonic()+seconds, generation, stored)
-        return copy.deepcopy(value)
+                _entries[key] = (time.monotonic()+seconds, generation, stored, revision)
+        return copy.deepcopy(value) if copy_result else value
     finally:
         with _lock:
             _inflight.pop(key, None)

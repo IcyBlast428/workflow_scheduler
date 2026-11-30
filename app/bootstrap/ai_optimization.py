@@ -9,9 +9,8 @@ import tokenize
 
 from app.bootstrap.task_source import SourceError, list_source, read_source
 
-# Leave room for instructions, an answer and tokenization differences in an 8k context.
-MAX_BATCHES = 12
-BATCH_BYTES = 4400
+# Cap sanitized material held by a queued job. The worker packs model-specific requests later.
+MAX_PREPARED_BYTES = 192 * 1024
 BLOCK_BYTES = 1400
 MAX_FILES = 96
 MAX_FILE_BYTES = 256 * 1024
@@ -274,18 +273,15 @@ def sources(spec):
             state.update(status='skipped', reason=str(exc))
 
     # Round-robin across files before taking the next part of a large module.
-    # This also packs short independent helpers in a single inference request.
     blocks, started = [], set()
-    batch, size = 0, 0
+    size = 0
     while streams:
         state, stream = streams.popleft()
         item = next(stream, None)
         if item is None:
             continue
         cost, block = item
-        if size and cost + size > BATCH_BYTES:
-            batch, size = batch + 1, 0
-        if batch >= MAX_BATCHES:
+        if cost + size > MAX_PREPARED_BYTES:
             for pending, pending_stream in [(state, None), *streams]:
                 if pending_stream is None or next(pending_stream, None) is not None:
                     pending.update(status='partial' if pending['file'] in started else 'skipped',
@@ -293,7 +289,7 @@ def sources(spec):
             break
         started.add(state['file'])
         size += cost
-        blocks.append(dict(block, batch=batch))
+        blocks.append(block)
         streams.append((state, stream))
 
     for state in states:
@@ -318,4 +314,5 @@ def sources(spec):
                     files_omitted=len(candidates)-len(listed), files=listed)
     return [dict(entry=spec['main_file'],
                  source_version=[spec['task_release'], spec['main_file']] if spec.get('task_release') else None,
+                 partial_files=[s['file'] for s in states if s['status'] == 'partial'],
                  coverage=coverage), *blocks]

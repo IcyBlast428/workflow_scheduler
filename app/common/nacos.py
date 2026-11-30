@@ -35,6 +35,14 @@ class NacosConflict(NacosError):
     pass
 
 
+class NacosInvalidDocument(NacosProtocolError):
+    """The selected configuration no longer contains a valid JSON document."""
+
+
+class NacosDocumentMissing(NacosError):
+    """The configuration GET returned 404 with the selected binding."""
+
+
 class NacosPublishUncertain(NacosError):
     pass
 
@@ -161,7 +169,7 @@ def _document(content):
             raise ValueError()
         return value
     except (TypeError, ValueError, RecursionError):
-        raise NacosProtocolError('Nacos 数据库配置必须为有效 JSON 对象，字段不能重复。') from None
+        raise NacosInvalidDocument('Nacos 数据库配置必须为有效 JSON 对象，字段不能重复。') from None
 
 
 class Nacos:
@@ -256,11 +264,13 @@ class Nacos:
                 response = self._request('get', '/v1/cs/configs', params=params, headers=self._headers())
             if response.status_code in (401, 403):
                 self.cache.token = ''
+            if response.status_code == 404:
+                raise NacosDocumentMissing('Nacos 配置不存在，请检查 Namespace、Group 和 Data ID。')
             _check_status(response)
             try:
                 return response.content.decode('utf-8')
             except UnicodeDecodeError:
-                raise NacosProtocolError('Nacos 配置必须使用 UTF-8 编码。') from None
+                raise NacosInvalidDocument('Nacos 配置必须使用 UTF-8 编码。') from None
 
     def _remember(self, key, content):
         self.cache.configs[key] = (time.monotonic(), content)
@@ -295,21 +305,27 @@ class Nacos:
             return {'content': content, 'document': document,
                     'md5': hashlib.md5(content.encode('utf-8')).hexdigest()}
 
+    @staticmethod
+    def encode_document(document):
+        """The reconciliation receipt must identify the exact bytes sent to Nacos."""
+        try:
+            content = json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False)
+            _document(content)
+            raw = content.encode('utf-8')
+            if len(raw) > MAX_DOCUMENT_BYTES:
+                raise ValueError()
+        except (TypeError, ValueError, RecursionError):
+            raise ValueError('待发布配置必须为不超过 1 MiB 的有效 JSON 对象。') from None
+        return content, hashlib.md5(raw).hexdigest()
+
     def publish_document(self, binding, document, expected_md5):
         """Nacos 2.x casMd5 是请求头；单次写入之后必须只读核验，不盲目重试。"""
         from app.bootstrap.nacos_bindings import validate
         binding = validate(binding)
         if not isinstance(expected_md5, str) or not re.fullmatch(r'[0-9a-fA-F]{32}', expected_md5):
             raise ValueError('保存前请先读取 Nacos 配置，缺少有效版本。')
-        try:
-            content = json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False)
-            _document(content)
-            if len(content.encode('utf-8')) > MAX_DOCUMENT_BYTES:
-                raise ValueError()
-        except (TypeError, ValueError, RecursionError):
-            raise ValueError('待发布配置必须为不超过 1 MiB 的有效 JSON 对象。') from None
+        content, desired_md5 = self.encode_document(document)
         expected_md5 = expected_md5.lower()
-        desired_md5 = hashlib.md5(content.encode('utf-8')).hexdigest()
         key = (binding['namespace'], binding['data_id'], binding['group'])
         with self.cache.lock:
             # 预读拒绝已经删除或变更的配置，CAS 头继续保护预读与写入之间的竞态。

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from app.bootstrap.ai_jobs import Analyses, BusyError
-from app.bootstrap import ai_provider
+from app.bootstrap import ai_metrics, ai_provider
 
 
 PROFILE = dict(id='test', model='small-cpu', revision=1)
@@ -53,6 +53,24 @@ class AnalysisQueueTests(unittest.TestCase):
             self.assertEqual(restored['id'], first['id'])
             self.assertGreater(restored['saved_at'], 0)
             self.assertNotIn('evidence', restored)
+            timing = restored['timing']
+            self.assertGreaterEqual(timing['total_ms'], timing['queue_ms'])
+            self.assertEqual(ai_metrics.summary()['groups'], [dict(profile='test', model='small-cpu',
+                kind='description', completed=1, failed=1, queue_ms=timing['queue_ms'],
+                total_ms=timing['total_ms'], coverage_pct=None)])
+
+    def test_bounded_metrics_weight_files_and_separate_models_and_kinds(self):
+        profiles = [('local', '35B', 1), ('remote', '27B', 2)]
+        with patch.object(ai_metrics, 'SAMPLE_LIMIT', 4):
+            for profile, kind, counts in [
+                    (profiles[0], 'docs', (0, 0)), (profiles[0], 'optimization', (1, 1)),
+                    (profiles[0], 'optimization', (2, 3)), (profiles[1], 'optimization', (1, 5)),
+                    (profiles[1], 'docs', (0, 0))]:
+                ai_metrics.record(profile, kind, True, dict(queue_ms=10, total_ms=500),
+                                  dict(files_reviewed=counts[0], files_total=counts[1]))
+            groups = ai_metrics.summary()['groups']
+            self.assertEqual([(r['model'], r['kind'], r['coverage_pct']) for r in groups],
+                             [('35B','optimization',75), ('27B','docs',None), ('27B','optimization',20)])
 
     def test_unfinished_stream_is_never_archived(self):
         def disconnect(profile, msgs, on_text):

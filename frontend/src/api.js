@@ -97,6 +97,7 @@ async function request(path, options = {}) {
 
 export const api = {
   aiConfig() { return request('/api/admin/ai-config'); },
+  aiMetrics() { return request('/api/admin/ai-config/metrics'); },
   aiProfileContext(profileId, revision) {
     return request('/api/admin/ai-config/context', {params:{profile_id:profileId, revision}});
   },
@@ -157,6 +158,7 @@ export const api = {
   savePackageRepository(body) { return request('/api/admin/task-publishing/repository', {method:'POST', body}); },
   nacos() { return request('/api/admin/nacos'); },
   changeNacos(action, body) { return request(`/api/admin/nacos/${action}`, {method:'POST',body,timeout:65000}); },
+  nacosReconciliation() { return request('/api/admin/nacos/reconciliation'); },
   previewNacos(body) { return request('/api/admin/nacos/preview', {method:'POST',body,timeout:65000}); },
   platformDatabase() { return request('/api/admin/platform-database'); },
   changePlatformDatabase(action, body) { return request(`/api/admin/platform-database/${action}`, {method:'POST',body,timeout:65000}); },
@@ -243,7 +245,7 @@ export const api = {
   taskDescription(pid) { return request('/api/taskinfo/description', { params: { pid } }); },
   saveTaskDescription(body) { return request('/api/taskinfo/description', { method: 'POST', body }); },
   executionMatrix(params = {}) { return request('/api/taskinfo/matrix', { params, timeout: 30000 }); },
-  recentExecutionMatrix(limit) { return request('/api/taskinfo/matrix-recent', {params:{limit},timeout:30000}); },
+  recentExecutionMatrix(limit, cursor) { return request('/api/taskinfo/matrix-recent', {params:cursor ? {limit,cursor} : {limit},timeout:30000}); },
   taskSources(pid, dir = '', offset = 0) { return request('/api/taskinfo/source', { params: { pid, dir, offset } }); },
   taskSource(pid, file) { return request('/api/taskinfo/source', { params: { pid, file } }); },
   runs(pid) { return request('/api/taskinfo/runs', { params: { pid } }); },

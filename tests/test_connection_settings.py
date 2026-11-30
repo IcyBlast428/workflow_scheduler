@@ -50,6 +50,26 @@ class ConnectionSettingsTests(unittest.TestCase):
 
 
 
+    def test_original_profile_guards_reused_identifier_at_the_same_revision(self):
+        profile = settings.validate(self.form)
+        settings.save(profile, expected={})
+        original = settings.profiles()[profile['id']]
+
+        # A different registration can now have the same identifier, revision
+        # and public fields. A credential change alone is sufficient to conflict.
+        with settings._store() as db:
+            db.execute('DELETE FROM profiles WHERE id=?', (profile['id'],))
+        settings.save(dict(profile, password='replacement-secret'), expected={})
+        current = settings.profiles()[profile['id']]
+        self.assertEqual(current['revision'], original['revision'])
+        with self.assertRaises(settings.ProfileConflict):
+            settings.save(dict(original, name='stale edit'), expected=original)
+        self.assertEqual(settings.profiles()[profile['id']], current)
+        with self.assertRaises(settings.ProfileConflict):
+            settings.save(dict(current, name='expected absent'), expected={})
+        updated = settings.save(dict(current, name='reviewed'), expected=current)
+        self.assertEqual((updated['name'], updated['revision']), ('reviewed', 2))
+
     def test_validation_tls_and_invalid_profiles(self):
         for changes in ({'id':'../../secret'}, {'port': 0}, {'host': 'mysql://user:pass@host'},
                         {'password': 123}, {'tls': 'verify_identity', 'ssl_ca': ''}):

@@ -37,7 +37,7 @@ def validate(binding):
     return result
 
 
-def _values(binding, document):
+def connection_values(binding, document):
     if not isinstance(document, dict):
         raise ValueError('Nacos 数据库配置必须为 JSON 对象。')
     value = {}
@@ -71,7 +71,7 @@ def read(binding, force_refresh=False, client=None):
     from app.common.nacos import Nacos
     binding = validate(binding)
     result = (client or Nacos()).read_document(binding, force_refresh=force_refresh)
-    return {'values': _values(binding, result['document']), 'md5': result['md5'],
+    return {'values': connection_values(binding, result['document']), 'md5': result['md5'],
             'document': deepcopy(result['document'])}
 
 
@@ -87,7 +87,7 @@ def merge(binding, document, values):
                 raise ValueError('数据库密码必须为字符串。')
             value = base64.b64encode(value.encode('utf-8')).decode('ascii')
         result[binding['fields'][standard]] = value
-    _values(binding, result)
+    connection_values(binding, result)
     return result
 
 

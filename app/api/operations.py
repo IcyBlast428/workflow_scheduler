@@ -21,9 +21,10 @@ def recent_execution_matrix():
     forwarded = _forward()
     if forwarded is not None:
         return forwarded
-    from app.bootstrap.recent_execution_matrix import cached_snapshot
+    from app.bootstrap.recent_execution_matrix import response
     try:
-        return success_msg(cached_snapshot(request.args.get('limit', '25')))
+        scope = (g.identity['username'], g.identity['role'])
+        return success_msg(response(request.args.get('limit', '25'), request.args.get('cursor'), scope))
     except ValueError as exc:
         return (error_msg(str(exc)),400)
 
@@ -38,7 +39,8 @@ def execution_matrix():
         return forwarded
     from app.bootstrap.execution_matrix import cached_snapshot
     try:
-        return success_msg(cached_snapshot(request.args.get('date'), request.args.get('cursor')))
+        scope = (g.identity['username'], g.identity['role'])
+        return success_msg(cached_snapshot(request.args.get('date'), request.args.get('cursor'), scope))
     except ValueError as exc:
         return (error_msg(str(exc)), 400)
 

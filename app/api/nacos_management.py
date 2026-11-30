@@ -1,6 +1,6 @@
 """Built-in administrator management of the independent Nacos bootstrap."""
 from flask import Blueprint, request, g
-from app.bootstrap import nacos_config, nacos_bindings
+from app.bootstrap import nacos_config, nacos_bindings, nacos_reconciliation
 from app.bootstrap.global_vars import success_msg, error_msg
 from app.api.platform_database import can_edit
 from app.settings import AUTH_ADMIN_USERNAME
@@ -19,18 +19,35 @@ def settings():
         return error_msg(str(exc)), 400
 
 
+@blueprint.get('/api/admin/nacos/reconciliation')
+def reconciliation_records():
+    if not can_edit():
+        return error_msg('仅内置管理员账号可以查看 Nacos 对账记录。'), 403
+    try:
+        return success_msg(nacos_reconciliation.listing())
+    except (ValueError, OSError):
+        return error_msg('对账记录无法读取，请检查数据目录和原加密密钥。'), 503
+
+
 @blueprint.post('/api/admin/nacos/<action>')
 def change(action):
     # Deny before parsing any destination or making network requests. A generic
     # admin must not bypass the platform-DB boundary by modifying its Nacos file.
     if not can_edit():
         return error_msg('仅内置管理员账号可以读取、测试或修改 Nacos 配置。'), 403
-    if action not in ('preview', 'test', 'save'):
+    if action not in ('preview', 'test', 'save', 'reconcile', 'close-reconciliation'):
         return error_msg('操作不存在。'), 404
     try:
         form = request.get_json(silent=True)
         if not isinstance(form, dict):
             raise ValueError('Nacos 配置必须为对象。')
+        if action in ('reconcile', 'close-reconciliation'):
+            receipt = nacos_reconciliation.review(form.get('id'), form.get('change_id'),
+                                                  close=action == 'close-reconciliation')
+            from app.bootstrap.operations import audit
+            audit(g.identity['username'], 'nacos_' + action, receipt['connection'],
+                  details='配置版本 ' + receipt['target_md5'] + ' · ' + receipt['status'])
+            return success_msg(receipt)
         if action == 'preview':
             binding = nacos_bindings.validate(form.get('binding'))
             settings = nacos_config.saved()

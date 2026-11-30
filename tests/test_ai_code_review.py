@@ -24,6 +24,10 @@ META = dict(source_version=['release-1', 'main.py'],
 
 
 class CodeReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(ai_provider, 'review_window', return_value=(8192, 'reported')))
+        self.enterContext(patch.object(reviews, 'MAX_SOURCE_BYTES_PER_CALL', 180))
+
     def test_reviews_numbered_batches_serially_and_only_returns_confirmed_locations(self):
         calls = []
         progress = []
@@ -55,6 +59,35 @@ class CodeReviewTests(unittest.TestCase):
         self.assertNotIn('cursor.execute', str(report))
         self.assertNotIn('model transport fragment', answer)
         self.assertNotIn('anchor', str(report))
+
+    def test_budget_includes_escaped_source_unicode_prompt_entry_and_output(self):
+        entry = '目录/' * 5 + 'main.py'
+        text = ['打印("行\\t")' * 8 for _ in range(20)]
+        sample = dict(block(), file=entry, lines=text, end_line=29)
+        overhead = sum(len(m['content'].encode()) for m in reviews._messages([], entry))
+        window = overhead + reviews.CHAT_RESERVE + ai_provider.OUTPUT_TOKENS + 980
+        with patch.object(reviews, 'MAX_SOURCE_BYTES_PER_CALL', 16384), \
+                patch.object(ai_provider, 'review_window', return_value=(window, 'configured')):
+            batches, _, budget = reviews._plan({}, [META, sample], entry)
+            self.assertGreater(len(batches), 1)
+            self.assertEqual(budget['source_budget_bytes'], 980)
+            self.assertEqual([n for group in batches for b in group for n in range(b['start_line'], b['end_line']+1)],
+                             list(range(10, 30)))
+            for group in batches:
+                cost = sum(len(m['content'].encode()) for m in reviews._messages(group, entry))
+                self.assertLessEqual(cost + reviews.CHAT_RESERVE + ai_provider.OUTPUT_TOKENS, window)
+        with patch.object(ai_provider, 'review_window', return_value=(1024, 'reported')), \
+                patch.object(ai_provider, 'complete_stream') as inference, self.assertRaises(ai_provider.ProviderError):
+            reviews.review({}, [META, sample], lambda *args: None)
+        inference.assert_not_called()
+
+    def test_batch_ceiling_adjusts_per_file_coverage_and_bounds_cpu_timeout(self):
+        with patch.object(reviews, 'MAX_BATCHES', 1), \
+                patch.object(ai_provider, 'complete_stream', return_value='{"findings":[]}') as inference:
+            _, report = reviews.review({'timeout':300}, [META, block(), block('other.py')], lambda *args: None)
+        self.assertEqual(inference.call_args.args[0]['timeout'], reviews.CPU_TIMEOUT)
+        counts = report['coverage']
+        self.assertEqual((counts['files_reviewed'], counts['files_partial'], counts['files_skipped']), (1, 0, 2))
 
     def test_invalid_anchors_ranges_and_shapes_never_become_markers(self):
         invalid = [finding(block=4), finding(start_line=9), finding(start_line=True),

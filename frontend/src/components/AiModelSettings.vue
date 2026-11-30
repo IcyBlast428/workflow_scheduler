@@ -25,6 +25,8 @@
           <label>模型 ID<input v-model.trim="profile.model" class="input" required maxlength="180" placeholder="服务公布的模型别名"></label>
           <label>API 根地址<input v-model.trim="profile.base_url" class="input" type="url" required maxlength="1024" placeholder="http://127.0.0.1:8080/v1"></label>
           <label>推理超时（秒）<input v-model.number="profile.timeout" class="input" type="number" min="5" max="300" required></label>
+          <label>审阅上下文上限（tokens）<input :value="profile.context_limit" class="input" type="number" min="1024"
+            max="4194304" placeholder="自动检测" @input="profile.context_limit = $event.target.valueAsNumber || null"></label>
           <label>API 密钥（可选）<input v-model="profile.api_key" class="input" type="password" autocomplete="new-password" maxlength="4096"
             :disabled="profile.clear_key" :placeholder="profile.api_key_set ? '留空保留已保存的密钥' : '服务无需认证时留空'"></label>
           <label v-if="profile.api_key_set" class="checkbox-row"><input v-model="profile.clear_key" type="checkbox" @change="profile.api_key=''">清除原密钥</label>
@@ -41,6 +43,24 @@
         </div>
       </fieldset>
     </form>
+    <details @toggle="toggleStats">
+      <summary>分析耗时与源码覆盖率</summary>
+      <p v-if="statsError" class="hint">{{ statsError }}</p>
+      <template v-if="stats">
+        <p class="hint">最近 {{ stats.limit }} 次分析。平均耗时取自成功样本，总耗时包含排队。覆盖率按完整审阅文件数计算。</p>
+        <div v-if="stats.groups.length" class="ai-stats-scroll"><table>
+          <thead><tr><th>模型 / 配置</th><th>分析类型</th><th>成功 / 失败</th><th>平均排队</th><th>平均总耗时</th><th>源码覆盖率</th></tr></thead>
+          <tbody><tr v-for="row in stats.groups" :key="JSON.stringify([row.profile,row.model,row.kind])">
+            <td>{{ row.model }} · {{ savedProfiles.find(p => p.id === row.profile)?.name || row.profile }}</td>
+            <td>{{ kindNames[row.kind] || row.kind }}</td><td>{{ row.completed }} / {{ row.failed }}</td>
+            <td>{{ formatMs(row.queue_ms) }}</td><td>{{ formatMs(row.total_ms) }}</td>
+            <td>{{ row.coverage_pct == null ? '—' : row.coverage_pct + '%' }}</td>
+          </tr></tbody>
+        </table></div>
+        <p v-else class="hint">暂无分析样本。</p>
+      </template>
+      <button class="btn" type="button" :disabled="statsLoading" @click="loadStats">{{ statsLoading ? '正在读取…' : '刷新统计' }}</button>
+    </details>
   </section>
 </template>
 
@@ -55,6 +75,21 @@ const form = ref(null), editId = ref(''), busy = ref(''), error = ref(''), messa
 const profile = computed(() => form.value?.profiles.find(p => p.id === editId.value));
 const {dirty, saved} = useUnsavedChanges(() => form.value, () => !!form.value);
 const savedProfiles = ref([]);
+const stats = ref(null), statsLoading = ref(false), statsError = ref('');
+const kindNames = {optimization:'代码优化', description:'任务说明', failure:'失败诊断', release:'版本差异', matrix:'执行矩阵', docs:'文档问答'};
+const formatMs = ms => ms == null ? '—' : (ms / 1000).toLocaleString('zh-CN', {maximumFractionDigits:2}) + ' 秒';
+
+async function loadStats() {
+  if (statsLoading.value) return;
+  statsLoading.value = true;
+  statsError.value = '';
+  try { stats.value = await api.aiMetrics(); }
+  catch (err) { statsError.value = err.message; }
+  finally { statsLoading.value = false; }
+}
+function toggleStats(event) {
+  if (event.target.open && !stats.value) loadStats();
+}
 const contextWindow = ref(null), contextState = ref('untested');
 let contextRequest = 0;
 const contextText = computed(() => {
@@ -170,4 +205,10 @@ onMounted(reload);
 .ai-settings .filter-actions {flex-wrap:wrap;align-items:end}
 .context-info {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
 .context-info strong {font-variant-numeric:tabular-nums}
+.ai-settings details {min-width:0}
+.ai-settings summary {cursor:pointer}
+.ai-settings details > * + * {margin-top:12px}
+.ai-stats-scroll {overflow-x:auto}
+.ai-stats-scroll table {min-width:max-content;width:100%;text-align:left;font-variant-numeric:tabular-nums}
+.ai-stats-scroll th,.ai-stats-scroll td {padding:6px 10px}
 </style>

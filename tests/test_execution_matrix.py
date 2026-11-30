@@ -73,6 +73,59 @@ class MatrixTests(unittest.TestCase):
         logs=self.client.post('/api/taskinfo/taskLogs',headers=self.headers,query_string={'taskid':self.pid,'pagesize':100,'datetimeval[]':[failed['query_start'],failed['query_end']]})
         self.assertEqual(len(logs.json['data']['data']),12,logs.json)
 
+    def test_closed_aggregates_refresh_open_bucket_and_allow_late_corrections(self):
+        from app.bootstrap import matrix_history
+        old = self.start + dt.timedelta(hours=1)
+        now = self.start + dt.timedelta(hours=12, minutes=40)
+        for i in range(24):
+            self.insert(old + dt.timedelta(seconds=i))
+        captured = []
+        query = GaussDB.execute_query_sql
+        def traced(db, sql, *args, **kwargs):
+            if 'GROUP BY pid' in sql:
+                captured.append(kwargs['params'][:2])
+            return query(db, sql, *args, **kwargs)
+        with (patch.object(matrix, 'MAX_MARKS', 20), patch.object(matrix, 'business_now', return_value=now),
+              patch.object(matrix_history, '_clock', return_value=120), patch.object(GaussDB, 'execute_query_sql', traced)):
+            self.assertEqual(matrix.snapshot()['total_executions'], 24)
+            self.insert(now - dt.timedelta(seconds=1), -9)
+            captured.clear()
+            warm = matrix.snapshot()
+            self.assertEqual(warm['total_executions'],25)
+            self.assertEqual(captured, [(self.start+dt.timedelta(minutes=750), now)])
+            self.insert(old, 1)
+            matrix_history.invalidate(old)
+            self.assertEqual(matrix.cached_snapshot()['total_executions'], 26)
+            with GaussDB() as db:
+                db.execute_sql('DELETE FROM wfs_run_history WHERE pid=? AND end_time<?', params=(self.pid,now))
+            with patch.object(matrix_history, '_clock', return_value=10**12):
+                refreshed = matrix.cached_snapshot()
+            self.assertFalse(refreshed['aggregated'])
+            self.assertEqual(refreshed['total_executions'],0)
+
+    def test_failed_closed_query_is_retried_on_next_read(self):
+        from app.bootstrap import matrix_history
+        stop = self.start + dt.timedelta(hours=12, minutes=40)
+        for i in range(25):
+            self.insert(self.start + dt.timedelta(hours=1, seconds=i))
+        ranges = []
+        query = GaussDB.execute_query_sql
+        def fail_once(db, sql, *args, **kwargs):
+            if 'GROUP BY pid' in sql:
+                ranges.append(kwargs['params'][:2])
+                if len(ranges) == 1:
+                    raise RuntimeError('transient read error')
+            return query(db, sql, *args, **kwargs)
+        with (GaussDB() as db, patch.object(matrix_history, '_clock', return_value=120),
+              patch.object(GaussDB, 'execute_query_sql', fail_once)):
+            with self.assertRaisesRegex(RuntimeError, 'transient'):
+                matrix_history.read(db, [self.pid], self.start, stop, 20)
+            bucket, rows = matrix_history.read(db, [self.pid], self.start, stop, 20)
+            self.assertEqual((bucket, sum(r[2] for r in rows)), (75, 25))
+            self.assertEqual(ranges[0], ranges[1])
+            matrix_history.read(db, [self.pid], self.start, stop, 20)
+            self.assertEqual(ranges[3:], [(self.start + dt.timedelta(minutes=750), stop)])
+
     def test_current_active_journal_and_invalid_date(self):
         from app.bootstrap import operations, platform_pool
         now=matrix.business_now()-dt.timedelta(seconds=2)

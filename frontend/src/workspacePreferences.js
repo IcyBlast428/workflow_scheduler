@@ -13,6 +13,15 @@ export function mergeMatrixSnapshot(previous, incoming) {
   return { ...incoming, records: [...records.values()] };
 }
 export function matrixQuery(live, date, cursor = '') { return { ...(live ? {} : { date }), cursor }; }
+
+export function mergeRecentSnapshot(previous, incoming) {
+  if (!incoming.incremental || previous?.limit !== incoming.limit) return incoming;
+  if (previous.cursor === incoming.cursor) return previous;
+  const tasks = new Map(previous.tasks.map(task => [task.pid, task]));
+  for (const pid of incoming.removed || []) tasks.delete(pid);
+  for (const task of incoming.tasks) tasks.set(task.pid, task);
+  return {...incoming, tasks: incoming.order ? incoming.order.map(pid => tasks.get(pid)) : [...tasks.values()]};
+}
 export function matrixViewMode(saved) {
   return saved === '3d' ? '3d' : '2d';
 }

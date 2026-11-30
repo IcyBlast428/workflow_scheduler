@@ -40,7 +40,9 @@
         <div class="filter-actions" aria-label="日志分段导航"><button class="btn" :disabled="initialLoading || inFlight || !pageStart" @click="showPage(0)">日志开头</button><button class="btn" :disabled="initialLoading || inFlight || !pageStart" @click="showPage(Math.max(0,pageStart-65536))">较早一段</button><button class="btn" :disabled="initialLoading || inFlight || !historical || offset>=logSize" @click="showPage(offset)">较后一段</button><button class="btn" :disabled="initialLoading || inFlight || logUnavailable" @click="showPage('tail')">最新日志</button></div>
         <ExecutionLogSearch :key="runId" :run-id="runId" :unavailable="logUnavailable" :active="contentView === 'logs'" @filter="setFilter" @locate="hit => showPage(hit.context_offset, hit)">
           <label class="execution-log-follow"><input v-model="follow" type="checkbox">自动滚动</label>
+          <button type="button" class="btn" :disabled="!filtered || logUnavailable" @click="copyLog">复制当前片段</button>
           <a v-if="!logUnavailable" class="btn" :href="`/api/taskinfo/run-download?run_id=${runId}`" download>下载保留日志</a></ExecutionLogSearch>
+        <p v-if="copyMessage" class="hint" role="status">{{ copyMessage }}</p>
         <pre ref="logElement" class="log-pre execution-output" tabindex="0"><template v-if="marked">{{ marked.before }}<mark>{{ marked.text }}</mark>{{ content.slice(marked.before.length + marked.text.length) }}</template><template v-else>{{ filtered || emptyExecutionLog(record.status, search) }}</template></pre>
         </div>
         <TaskArtifacts v-if="outputsVisited" v-show="contentView === 'outputs'" :key="runId" :run-id="runId" :status="record.status" />
@@ -52,6 +54,7 @@ import ModalShell from './ModalShell.vue';
 import AiAnalysis from './AiAnalysis.vue';
 import TaskArtifacts from './TaskArtifacts.vue';
 import ExecutionLogSearch from './ExecutionLogSearch.vue';
+import { copyText } from '../clipboard';
 import { ref, computed, watch, onUnmounted, nextTick } from 'vue';
 import { timestamp } from '../timebase';
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
@@ -79,6 +82,17 @@ function setFilter(value) {
   selectedHit.value = null;
 }
 const filtered = computed(() => search.value ? content.value.split('\n').filter(line => line.toLowerCase().includes(search.value.toLowerCase())).join('\n') : content.value);
+const copyMessage = ref('');
+watch([() => props.runId, filtered], () => { copyMessage.value = ''; });
+async function copyLog() {
+  const text = filtered.value;
+  const seq = generation;
+  if (!text) return;
+  const ok = await copyText(text);
+  if (seq === generation && filtered.value === text) {
+    copyMessage.value = ok ? '已复制当前显示的日志。' : '请选中日志文字，再用系统的复制命令。';
+  }
+}
 async function applyResult(result, seq) {
   if (seq !== generation) return;
   record.value = result.record;

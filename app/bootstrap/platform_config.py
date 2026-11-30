@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import threading
 import uuid
+from app.bootstrap.recovery_files import sync_directory
 
 _active = {}
 _guard = threading.RLock()
@@ -195,9 +196,19 @@ def save(value):
                 stream.flush(); os.fsync(stream.fileno())
             from app.bootstrap.recovery_files import replace_recovery
             replace_recovery(temporary, target)
+            sync_directory(target.parent)
         finally:
             temporary.unlink(missing_ok=True)
     return public(updated)
+
+
+def confirm_saved(expected):
+    """A prior worker may have renamed the file but failed its directory fsync."""
+    with _file_lock():
+        if saved() != expected:
+            return False
+        sync_directory(path().parent)
+        return True
 
 
 def snapshot():

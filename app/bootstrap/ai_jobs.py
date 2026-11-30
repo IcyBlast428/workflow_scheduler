@@ -9,7 +9,7 @@ from threading import Lock, Thread
 import time
 from uuid import uuid4
 
-from app.bootstrap import ai_archive, ai_evidence, ai_provider
+from app.bootstrap import ai_archive, ai_evidence, ai_metrics, ai_provider
 from app.bootstrap.ai_prompts import messages, PROMPT_VERSION, CODE_REVIEW_VERSION
 
 
@@ -20,6 +20,8 @@ class BusyError(Exception):
 def analysis_fingerprint(kind, form, evidence, profile, username=None):
     # An admin editing a timeout or another profile does not invalidate a saved answer.
     destination = [profile['id'], profile['model'], profile.get('base_url'), profile.get('disable_thinking')]
+    if kind == 'optimization' and profile.get('context_limit'):
+        destination.append(profile['context_limit'])
     # Published source trees are immutable. Reading the release + entry from the
     # catalog lets the task page retrieve its report without parsing Python again.
     basis = (evidence[0]['source_version'] if kind in ('description', 'optimization') and evidence
@@ -46,6 +48,8 @@ class Analysis:
     finished: float = 0
     saved_at: float = 0
     background: bool = False
+    queued_at: float = field(default_factory=time.monotonic)
+    timing: dict | None = None
 
 
 def profile_key(profile):
@@ -75,6 +79,8 @@ class Analyses:
             data['progress'] = job.progress
         if job.review is not None:
             data['review'] = job.review
+        if job.timing:
+            data['timing'] = job.timing
         return data
 
     def _expire(self):
@@ -178,6 +184,9 @@ class Analyses:
             self._current_profile(job)
 
     def _run(self, job):
+        started = time.monotonic()
+        queue_ms = round(1000 * (started - job.queued_at))
+        timing = None
         error = ''
         saved_at = 0
         report = None
@@ -201,7 +210,8 @@ class Analyses:
             else:
                 answer = ai_provider.complete_stream(profile, messages(job.kind, job.form, job.evidence), append_text)
             created = time.time()
-            result = dict(id=job.id, status='done', answer=answer, model=job.profile_key[1], saved_at=created)
+            timing = dict(queue_ms=queue_ms, total_ms=round(1000 * (time.monotonic() - job.queued_at)))
+            result = dict(id=job.id, status='done', answer=answer, model=job.profile_key[1], saved_at=created, timing=timing)
             if report is not None:
                 result['review'] = report
             try:
@@ -214,11 +224,15 @@ class Analyses:
         except Exception as exc:
             logging.getLogger(__name__).warning('AI analysis %s failed (%s)', job.kind, type(exc).__name__)
             error = '分析暂时不可用，请稍后重试。'
+        if timing is None:
+            timing = dict(queue_ms=queue_ms, total_ms=round(1000 * (time.monotonic() - job.queued_at)))
+        ai_metrics.record(job.profile_key, job.kind, not error, timing, (report or {}).get('coverage', {}))
         with self.lock:
             if not error:
                 job.answer, job.review = answer, report
             job.message, job.saved_at = error, saved_at
             job.status = 'failed' if error else 'done'
+            job.timing = timing
             job.evidence = []
             job.finished = time.monotonic()
 

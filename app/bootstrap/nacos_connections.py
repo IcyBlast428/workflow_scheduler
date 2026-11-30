@@ -45,6 +45,7 @@ def prepare(form, previous, session=None):
     if remote['md5'] != expected:
         from app.common.nacos import NacosConflict
         raise NacosConflict('Nacos 配置已被修改，请重新读取后再保存。')
+    session['document'] = remote['document']
     # The preview never exposes the password. Blank retains the CURRENT remote
     # password, never a secret from a different local connection or old binding.
     password = form.get('password', '')
@@ -52,14 +53,3 @@ def prepare(form, previous, session=None):
         raise ValueError('密码格式无效。')
     return {**remote['values'], **form, 'nacos': binding,
             'password': password or remote['values']['password']}
-
-
-def publish(profile, session=None):
-    if profile.get('source') != 'nacos':
-        return False
-    check_context(session)
-    fields = ('host', 'port', 'database', 'user', 'password', 'schema')
-    values = {key: profile[key] for key in fields if key in profile}
-    result = nacos_bindings.publish(profile['nacos'], values, profile['nacos_md5'], client=session['client'])
-    profile['nacos_md5'] = result['md5']
-    return True

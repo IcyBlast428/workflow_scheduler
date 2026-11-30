@@ -27,6 +27,10 @@ class ManagedBackupTests(unittest.TestCase):
             output = data / 'task-data/job/output.txt'
             output.parent.mkdir(parents=True)
             output.write_text('persistent output')
+            receipt = data / 'nacos-reconciliation' / ('a' * 64 + '.enc')
+            receipt.parent.mkdir()
+            receipt.write_bytes(b'encrypted receipt')
+            receipt.with_suffix('.tmp').write_bytes(b'incomplete receipt')
             jobs = root / 'jobs'
             jobs.mkdir()
             def dump(command, **kwargs):
@@ -38,6 +42,8 @@ class ManagedBackupTests(unittest.TestCase):
                 target = restore(archive, root / kind)
                 restored = target / 'data/task-packages/job/releases/v1'
                 self.assertEqual((target / 'data/task-data/job/output.txt').read_text(), 'persistent output')
+                self.assertEqual((target / 'data/nacos-reconciliation' / receipt.name).read_bytes(), receipt.read_bytes())
+                self.assertFalse((target / 'data/nacos-reconciliation' / receipt.with_suffix('.tmp').name).exists())
                 self.assertTrue((restored / '.release.json').is_file())
                 interpreter = restored / 'environment-proof/bin/python'
                 self.assertFalse(interpreter.is_symlink())

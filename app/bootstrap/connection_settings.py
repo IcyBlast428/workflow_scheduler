@@ -15,6 +15,10 @@ from contextlib import contextmanager
 PROFILE_ID = re.compile("[A-Za-z][A-Za-z0-9_-]{0,99}")
 
 
+class ProfileConflict(RuntimeError):
+    """The catalog changed before this edit could be committed."""
+
+
 def _key(scope):
     secret = os.environ.get("WFS_CONNECTIONS_KEY") or os.environ.get("WFS_SECRET_KEY")
     if not secret and scope == "business" and os.environ.get("WFS_TASK_DATABASE_KEY"):
@@ -227,16 +231,27 @@ def validate(form, previous=None):
     return result
 
 
-def save(profile):
-    """Compare-and-swap the revision, without ever returning plaintext secrets."""
+def save(profile, *, expected=None):
+    """Compare an optional original profile under the same lock as the write.
+
+    A deleted and re-created identifier can have its old revision again. For a
+    cross-service operation, check its complete previous contents too. An empty
+    expected profile requires the identifier to be absent.
+    """
     with _store() as db:
         db.execute("BEGIN")
         row = db.execute(
-            "SELECT revision FROM profiles WHERE id=?", (profile["id"],)
+            "SELECT revision,payload FROM profiles WHERE id=?", (profile["id"],)
         ).fetchone()
         version = row[0] if row else 0
         if version != profile["revision"]:
-            raise RuntimeError("连接信息已被修改，请刷新后重试。")
+            raise ProfileConflict("连接信息已被修改，请刷新后重试。")
+        if expected is not None:
+            # The persisted payload can contain the previous revision. The
+            # standalone revision column is authoritative, as in profiles().
+            current = {**_decode(row[1], profile["id"]), "revision": version} if row else {}
+            if current != expected:
+                raise ProfileConflict("连接信息已被修改，请刷新后重试。")
         payload = _cipher("business").encrypt(
             json.dumps(profile, ensure_ascii=False).encode()
         )

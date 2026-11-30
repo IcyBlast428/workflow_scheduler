@@ -1,7 +1,7 @@
 """Only platform administrators can select where task evidence is sent."""
 from flask import Blueprint, g, request
 
-from app.bootstrap import ai_provider
+from app.bootstrap import ai_metrics, ai_provider
 from app.bootstrap.global_vars import error_msg, success_msg
 
 blueprint = Blueprint("ai_config", __name__)
@@ -38,6 +38,11 @@ def context_window():
     version = {"revision": request.args.get("revision", type=int)} if "revision" in request.args else None
     result = ai_provider.saved_context(request.args.get("profile_id"), version)
     return success_msg(result), 200, {"Cache-Control": "no-store"}
+
+
+@blueprint.get("/api/admin/ai-config/metrics")
+def metrics():
+    return success_msg(ai_metrics.summary()), 200, {"Cache-Control": "no-store"}
 
 
 @blueprint.post("/api/admin/ai-config")

@@ -5,6 +5,33 @@ const binding={namespace:'',group:'DEFAULT_GROUP',data_id:'reports-db.json',pass
 const nacosProfile={revision:1,url:'http://nacos.example.internal:8848/nacos',username:'config-admin',password_set:true,auth_enabled:true,verify_tls:true,ca_file:'',timeout:10,config_ttl:30};
 const databaseProfile={id:'reports',name:'报表库',source:'nacos',nacos:binding,revision:1,dialect:'postgresql',host:'db.internal',port:5432,database:'reports',user:'reader',password_set:true,enabled:true,pool_enabled:true,pool_size:1,max_overflow:1,pool_timeout:10,pool_recycle:600,tls:'disabled',driver:''};
 const platformProfile={revision:0,source:'service',driver:'DWS',db_id:'scheduler_wfs',host:'',port:8000,database:'',schema:'wfs',user:'',password_set:false,web_pool_size:5,web_max_overflow:3,scheduler_pool_size:10,scheduler_max_overflow:5,pool_timeout:10,pool_recycle:600,connect_timeout:10,query_timeout:10};
+test('administrator can inspect and reconcile an interrupted Nacos registration', async ({page}) => {
+  const receipt={id:'a'.repeat(64),change_id:'receipt1',kind:'business',connection:'reports',name:'报表库',status:'pending',
+    base_revision:2,target_md5:'e'.repeat(32),remote_md5:'e'.repeat(32),message:'远端已确认写入，等待核对本地登记。',
+    checked_at:'2026-11-30 10:00:00',confirmed_at:'',can_close:false};
+  let calls=0;
+  await page.route('**/api/admin/nacos',route=>respond(route,{profile:nacosProfile,configured:true,can_edit:true,editor_username:'admin'}));
+  await page.route('**/api/admin/nacos/reconciliation',route=>respond(route,{items:[receipt],unreadable_count:1}));
+  await page.route('**/api/admin/nacos/reconcile',route=>{
+    calls++;
+    expect(route.request().postDataJSON()).toEqual({id:receipt.id,change_id:receipt.change_id});
+    return respond(route,{...receipt,status:'confirmed',confirmed_at:'2026-11-30 10:20:01',message:'远端配置与本地登记已核对。'});
+  });
+  await login(page);
+  await page.getByRole('button',{name:'Nacos 连接',exact:true}).click();
+  const panel=page.getByRole('region',{name:'数据库配置对账'});
+  await expect(panel.getByRole('status')).toContainText('1 条对账记录无法读取');
+  await expect(panel).toContainText('业务数据库 · 报表库 (reports)');
+  await expect(panel.getByText('待核对',{exact:true})).toBeVisible();
+  await page.setViewportSize({width:360,height:880});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await panel.getByRole('button',{name:'重新核对'}).click();
+  await expect(panel.getByText('已确认',{exact:true})).toBeVisible();
+  const summary=panel.locator('summary');
+  if(!await panel.getByText('2026-11-30 10:20:01').isVisible()) await summary.click();
+  await expect(panel.getByText('2026-11-30 10:20:01')).toBeVisible();
+  expect(calls).toBe(1);
+});
 async function login(page){await page.goto('/#admin?section=connections');await page.getByLabel('用户名',{exact:true}).fill('admin');await page.getByLabel('密码',{exact:true}).fill('browser-test-password');await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('.app-shell')).toBeVisible();}
 async function inventory(page,profiles=[],canManage=true){await page.route('**/api/admin/database-connections',route=>respond(route,{profiles,can_manage_nacos:canManage,supported_databases:[{dialect:'postgresql',label:'PostgreSQL',package:'psycopg2',available:true,driver_ready:true,port:5432,tls_modes:['disabled','verify_identity']}]}));await page.route('**/api/admin/operational/connections',route=>respond(route,[]));}
 async function preview(page,onRead=()=>{}){await page.route('**/api/admin/nacos/preview',route=>{const input=route.request().postDataJSON();onRead(input);return respond(route,{profile:{host:'loaded-db.internal',port:5432,database:'reports',user:'reader',schema:'wfs',password_set:true},md5:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',nacos_settings_token:'nacos-settings-version-a',binding:input.binding});});}
@@ -50,6 +77,7 @@ test('other administrators only view Nacos-backed connections and Nacos settings
   await expect(business.getByLabel('数据库地址',{exact:true})).toBeDisabled();
   await expect(business.getByRole('button',{name:'读取 Nacos 配置',exact:true})).toHaveCount(0);
   await expect(business.getByRole('button',{name:'测试并保存',exact:true})).toHaveCount(0);
+  await expect(business.getByRole('button',{name:/停用连接|启用连接|归档连接|删除已停用连接/})).toHaveCount(0);
   await page.getByRole('button',{name:'Nacos 连接',exact:true}).click();const settings=page.locator('.nacos-settings');
   await expect(settings).toContainText('当前账号仅可查看连接设置');
   await expect(settings.getByLabel('Nacos 服务地址')).toBeDisabled();

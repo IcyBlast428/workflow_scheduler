@@ -46,9 +46,42 @@ class RecentMatrixTests(unittest.TestCase):
         with patch.object(recent,'discover_task_specs',return_value=[{'pid':str(i)} for i in range(1001)]):
             with self.assertRaises(ValueError):recent.snapshot()
 
+    def test_deltas_keep_order_updates_removals_and_isolate_cursors(self):
+        def task(pid, group, state='success'):
+            return {'pid':pid,'name':pid,'group':group,'records':[{'status':state}]}
+        a, b, c = task('a','甲'), task('b','乙'), task('c','丙')
+        first = {'tasks':[a,b,c], 'server_time':'t1', 'limit':25}
+        moved = task('b','甲','timed_out')
+        second = {'tasks':[moved,a], 'server_time':'t2', 'limit':25}
+        bypass = lambda key, seconds, factory, **kwargs: factory()
+        with patch('app.bootstrap.snapshot_cache.cached', side_effect=bypass), patch.object(recent, 'snapshot') as read:
+            read.return_value = first
+            full = recent.response('25', scope=('first','admin'))
+            self.assertFalse(full['incremental'])
+            same = recent.response('25', full['cursor'], scope=('first','admin'))
+            self.assertEqual((same['tasks'],same['removed']), ([],[]))
+            self.assertNotIn('order', same)
+            read.return_value = second
+            delta = recent.response('25', full['cursor'], scope=('first','admin'))
+            self.assertEqual((delta['tasks'],delta['removed'],delta['order']), ([moved],['c'],['b','a']))
+            for limit, scope in [('25',('second','admin')), ('25',('first','viewer')), ('10',('first','admin'))]:
+                with self.subTest(limit=limit,scope=scope):
+                    self.assertFalse(recent.response(limit, full['cursor'], scope)['incremental'])
+            self.assertFalse(recent.response('25', 'evicted-cursor', scope=('first','admin'))['incremental'])
+
     def test_invalid_depth_is_rejected_before_querying(self):
         with patch.object(recent,'snapshot') as query:
             for value in ('','0','11','50','51','1000','1e1'):
                 with self.subTest(value=value), self.assertRaises(ValueError):
                     recent.cached_snapshot(value)
             query.assert_not_called()
+
+    def test_ai_and_browser_share_one_read_without_mutating_the_cached_tasks(self):
+        from app.bootstrap import snapshot_cache
+        snapshot = {'limit':10, 'server_time':'t', 'tasks':[{'pid':'shared', 'records':[]}]}
+        with patch.object(snapshot_cache, '_entries', {}), patch.object(recent, 'snapshot', return_value=snapshot) as read:
+            evidence = recent.cached_snapshot('10')
+            evidence['tasks'].clear()
+            page = recent.response('10', scope=('user','viewer'))
+            self.assertEqual(page['tasks'], [{'pid':'shared','records':[]}])
+            read.assert_called_once_with(10)

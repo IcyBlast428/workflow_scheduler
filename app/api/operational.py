@@ -115,7 +115,10 @@ def connection_usage():
 def connection_action():
     from app.bootstrap.connection_lifecycle import change
     form = request.get_json(silent=True) or {}
-    change(form.get('id'), form.get('action'), form.get('revision'), form.get('confirm'), g.identity['username'])
+    try:
+        change(form.get('id'), form.get('action'), form.get('revision'), form.get('confirm'), g.identity['username'])
+    except PermissionError:
+        return error_msg('仅内置管理员账号可以修改 Nacos 来源连接的状态。'), 403
     audit('connection_' + form.get('action', ''), form.get('id', ''))
     return success_msg({'message': '连接状态已更新，下次建立连接时生效。'})
 

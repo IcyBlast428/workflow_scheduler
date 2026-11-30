@@ -109,6 +109,8 @@ def archive_batch(cutoff, size=200):
             # 副本校验、失败统计转移和源行删除同事务提交，任一步失败保留在线记录。
             db.execute_sql('DELETE FROM wfs_run_history WHERE ' + predicate.replace('h.', ''), params=keys)
             db.set_commit()
+            from app.bootstrap.matrix_history import invalidate
+            invalidate(rows[0][9], rows[-1][9])
             return len(rows)
         except Exception:
             db.set_rollback()

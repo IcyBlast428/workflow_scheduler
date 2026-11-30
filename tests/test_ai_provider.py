@@ -71,6 +71,7 @@ class ModelConfigurationTests(unittest.TestCase):
         with patch.object(provider, "saved", side_effect=AssertionError("read before admin check")):
             self.assertEqual(client.get("/api/admin/ai-config").status_code, 403)
             self.assertEqual(client.get("/api/admin/ai-config/context?profile_id=local-qwen").status_code, 403)
+            self.assertEqual(client.get("/api/admin/ai-config/metrics").status_code, 403)
             self.assertEqual(client.post("/api/admin/ai-config/test", json={}).status_code, 403)
             self.assertEqual(client.post("/api/admin/ai-config", json={}).status_code, 403)
 
@@ -98,6 +99,20 @@ class ModelConfigurationTests(unittest.TestCase):
         with patch.object(provider, "_request", side_effect=provider.ProviderError("offline")):
             self.assertEqual(client.get("/api/admin/ai-config/context?profile_id=other").status_code, 503)
             self.assertEqual(client.get("/api/admin/ai-config").get_json()["data"], settings)
+
+    def test_configured_review_limit_cannot_exceed_reported_slot(self):
+        form = provider.defaults()
+        form["profiles"][0]["context_limit"] = 12000
+        profile = provider.save(form)["profiles"][0]
+        with patch.object(provider, "_probe_profile", return_value={"context_window":8192}):
+            self.assertEqual(provider.review_window(profile), (8192, "reported"))
+            self.assertEqual(provider.review_window({**profile, "context_limit":5000}), (5000, "configured"))
+        with patch.object(provider, "_probe_profile", side_effect=provider.ProviderError("offline")):
+            self.assertEqual(provider.review_window(profile), (12000, "configured"))
+            self.assertEqual(provider.review_window({}), (4096, "fallback"))
+        for invalid in (True, "", 1023, 10**8):
+            with self.assertRaises(ValueError):
+                provider.validate_profile({**profile, "context_limit":invalid}, {})
 
 
 class ModelTransportTests(unittest.TestCase):

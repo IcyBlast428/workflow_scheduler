@@ -3,6 +3,7 @@
     <LoadingStatus compact :active="loading" label="正在读取 Nacos 设置…" />
     <p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p><p v-if="message" class="inline-alert success" role="status">{{ message }}</p>
     <section class="surface-card"><div class="nacos-heading"><h3>Nacos 2.x 连接</h3><span class="tag" :class="state.configured?'success':'info'">{{ state.configured?'已配置':'待配置' }}</span><button class="btn" :disabled="loading || Boolean(busy)" @click="refresh">刷新设置</button></div><p>平台数据库与业务数据库共用此 Nacos 连接，分别指定命名空间、分组和 Data ID。</p><p class="hint">仅内置管理员 {{ state.editor_username || 'admin' }} 可修改 Nacos 设置或读取、同步远端配置。{{ canEdit?'账号凭据加密保存在服务器，页面不回显原密码。':'当前账号仅可查看连接设置。' }}</p></section>
+    <NacosReconciliation v-if="canEdit" :active="active" :confirm="confirm" />
     <form v-if="state.profile" class="surface-card" @submit.prevent="run('save')"><fieldset :disabled="!canEdit || loading || Boolean(busy)">
       <h3>{{ canEdit?'编辑 Nacos 连接':'Nacos 连接设置（只读）' }}</h3>
       <label>Nacos 服务地址<input class="input" v-model.trim="form.url" type="url" required placeholder="http://nacos.example.com:8848/nacos" autocomplete="off" /><small class="hint">包含实际上下文路径，例如 /nacos。</small></label>
@@ -20,7 +21,8 @@ import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
 import {api} from '../api';
 import {useUnsavedChanges} from '../composables/useUnsavedChanges';
 import LoadingStatus from './LoadingStatus.vue';
-const props=defineProps({confirm:Function});
+import NacosReconciliation from './NacosReconciliation.vue';
+const props=defineProps({confirm:Function,active:Boolean});
 const state=ref({}),form=ref({}),loading=ref(false),busy=ref(''),error=ref(''),message=ref('');
 const canEdit=computed(()=>state.value.can_edit===true);
 const {dirty,saved}=useUnsavedChanges(()=>form.value,()=>canEdit.value && Boolean(state.value.profile));let generation=0;

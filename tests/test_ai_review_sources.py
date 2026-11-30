@@ -86,12 +86,12 @@ class ReviewSourceTests(unittest.TestCase):
         self.write('main.py', ''.join(f'data = list(sorted(items)) # {i}\n' for i in range(240)))
         self.write('another.py', 'for item in rows:\n    db.commit()\n')
         self.write('last.py', 'pass\n')
-        with patch.object(review, 'MAX_BATCHES', 1), patch.object(review, 'MAX_FILES', 2):
+        with patch.object(review, 'MAX_PREPARED_BYTES', 4400), patch.object(review, 'MAX_FILES', 2):
             meta, *blocks = review.sources(self.spec)
         c = meta['coverage']
         self.assertEqual((c['files_reviewed'], c['files_partial'], c['files_skipped']), (1, 1, 1))
         self.assertEqual(set(b['file'] for b in blocks), {'main.py', 'another.py'})
-        self.assertTrue(all(b['batch'] == 0 and len(b['lines']) == b['end_line'] - b['start_line'] + 1 for b in blocks))
+        self.assertTrue(all(len(b['lines']) == b['end_line'] - b['start_line'] + 1 for b in blocks))
         with patch.object(review, 'MAX_COVERAGE_BYTES', 16):
             coverage = review.sources(self.spec)[0]['coverage']
         self.assertEqual((coverage['files_omitted'], coverage['files_total']), (3, 3))

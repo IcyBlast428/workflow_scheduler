@@ -3,7 +3,7 @@
     <div class="panel-head"><div><h2>数据库连接</h2><p>平台连接与任务业务连接分开管理；业务任务统一通过 NewDB 使用连接标识。</p></div><button class="btn" :disabled="busy || loading" @click="load">刷新</button></div>
     <nav class="connection-tabs" aria-label="数据库连接分类"><button class="btn" :class="{primary:tab==='business'}" :aria-pressed="tab==='business'" @click="tab='business'">业务数据库 · {{ profiles.length }}</button><button class="btn" :class="{primary:tab==='platform'}" :aria-pressed="tab==='platform'" @click="tab='platform'">平台数据库</button><button class="btn" :class="{primary:tab==='nacos'}" :aria-pressed="tab==='nacos'" @click="tab='nacos'">Nacos 连接</button></nav>
     <PlatformDatabase v-show="tab==='platform'" :confirm="confirm" />
-    <NacosSettings v-if="nacosVisited" v-show="tab==='nacos'" :confirm="confirm" />
+    <NacosSettings v-if="nacosVisited" v-show="tab==='nacos'" :active="tab==='nacos'" :confirm="confirm" />
     <div v-show="tab==='business'" class="panel-body connection-body">
       <LoadingStatus compact :active="loading" label="正在读取连接设置…" />
       <p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p><p v-if="message" class="inline-alert success" role="status">{{ message }}</p>
@@ -54,7 +54,8 @@ const state=ref({}),profiles=ref([]),types=ref([]),usages=ref([]),error=ref(''),
 const empty=()=>({source:'direct',nacos:{},nacos_md5:'',nacos_settings_token:'',id:'',name:'',host:'',port:5432,database:'',user:'',password:'',password_set:false,dialect:'postgresql',revision:0,tls:'disabled',ssl_ca:'',pool_enabled:true,driver:'',pool_size:1,max_overflow:1,pool_recycle:600,pool_timeout:10,owner:'',purpose:'',environment:'',enabled:true});
 const form=ref(empty());const {dirty,saved}=useUnsavedChanges(()=>form.value);
 const canManageNacos=computed(()=>state.value.can_manage_nacos===true);
-const canEditForm=computed(()=>form.value.source!=='nacos' || canManageNacos.value);
+const canEditForm=computed(()=>canManageNacos.value || (form.value.source!=='nacos'
+  && !profiles.value.some(profile=>profile.id===form.value.id && profile.source==='nacos')));
 const usage=computed(()=>usages.value.find(p=>p.id===form.value.id));
 const selectedType=computed(()=>types.value.find(p=>p.dialect===form.value.dialect));
 const typeLabel=dialect=>types.value.find(t=>t.dialect===dialect)?.label || dialect;

@@ -4,7 +4,7 @@ from flask import Blueprint, request, g
 from app.bootstrap import platform_config as settings
 from app.bootstrap.global_vars import success_msg, error_msg
 from app.settings import AUTH_ADMIN_USERNAME
-from app.bootstrap import nacos_connections
+from app.bootstrap import nacos_connections, nacos_reconciliation
 from app.common.nacos import NacosError, NacosConflict, NacosPublishUncertain
 
 blueprint = Blueprint('platform_database', __name__)
@@ -67,23 +67,18 @@ def change(action):
             # settings.save 会再次核对 revision；测试期间被他人修改时不能覆盖新配置。
             if settings.saved()['revision'] != profile['revision']:
                 raise RuntimeError('平台连接已被修改，请刷新后重试。')
-            remote_synced = nacos_connections.publish(profile, session)
-            result['nacos_synced'] = remote_synced
-            try:
-                if remote_synced:
-                    nacos_connections.check_context(session)
+            result['nacos_synced'] = profile.get('source') == 'nacos'
+            if result['nacos_synced']:
+                result['profile'] = nacos_reconciliation.publish('platform', profile, session, previous)
+            else:
                 result['profile'] = settings.save(profile)
-            except Exception:
-                if remote_synced:
-                    return error_msg('Nacos 已更新，但平台待重启配置保存失败；请重新读取后再保存。当前平台仍使用原连接。'), 503
-                raise
             result['restart_required'] = True
         return success_msg(result)
     except ValueError as exc:
         return error_msg(str(exc)), 400
     except NacosConflict as exc:
         return error_msg(str(exc)), 409
-    except (NacosPublishUncertain, NacosError) as exc:
+    except (NacosPublishUncertain, NacosError, nacos_reconciliation.ReconciliationUnavailable) as exc:
         return error_msg(str(exc)), 503
     except RuntimeError as exc:
         return error_msg(str(exc)), 409

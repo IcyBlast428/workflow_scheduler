@@ -1,5 +1,5 @@
 """Generate read-only optimization notes whose locations are checked against reviewed source."""
-from itertools import groupby
+from collections import deque
 import json
 import re
 
@@ -27,17 +27,83 @@ priority 取 high / medium / low。title 写一句短标题，detail 用一句�
 _PRIORITY = {'high': 0, 'medium': 1, 'low': 2}
 _PER_BATCH = 2
 _PER_REVIEW = 12
+MAX_BATCHES = 12
+MAX_SOURCE_BYTES_PER_CALL = 16 * 1024
+CHAT_RESERVE = 256
+CPU_TIMEOUT = 120
+
+
+def _excerpt(number, block):
+    lines = '\n'.join(f'{i}: {line}' for i, line in enumerate(block['lines'], start=block['start_line']))
+    return {'block': number, 'file': block['file'], 'code': lines}
 
 
 def _messages(blocks, entry):
     # Block numbers are local to this request. The model never gets to choose
     # the file hash or release and cannot point at files it was not shown.
-    excerpts = []
-    for number, block in enumerate(blocks, start=1):
-        lines = '\n'.join(f'{i}: {line}' for i, line in enumerate(block['lines'], start=block['start_line']))
-        excerpts.append({'block': number, 'file': block['file'], 'code': lines})
+    excerpts = [_excerpt(number, block) for number, block in enumerate(blocks, start=1)]
     payload = json.dumps({'entry': entry, 'blocks': excerpts}, ensure_ascii=False, separators=(',', ':'))
     return [{'role': 'system', 'content': _PROMPT}, {'role': 'user', 'content': payload}]
+
+
+def _split(block):
+    mid = len(block['lines']) // 2
+    for lo, hi in ((0, mid), (mid, len(block['lines']))):
+        first, last = block['start_line'] + lo, block['start_line'] + hi - 1
+        hidden = [i for i in block['hidden_lines'] if first <= i <= last]
+        if len(hidden) < hi - lo:
+            yield dict(block, lines=block['lines'][lo:hi], start_line=first, end_line=last, hidden_lines=hidden)
+
+
+def _plan(profile, evidence, entry):
+    meta = evidence[0]
+    coverage = dict(meta['coverage'])
+    if len(evidence) == 1:
+        return [], coverage, None
+    window, source = ai_provider.review_window(profile)
+    # Byte-level tokens can expand multilingual text and JSON escapes differently.
+    # Budget the complete serialized messages at one token per UTF-8 byte, plus framing.
+    prompt_bytes = sum(len(m['content'].encode()) for m in _messages([], entry))
+    capacity = min(MAX_SOURCE_BYTES_PER_CALL, window - prompt_bytes - CHAT_RESERVE - ai_provider.OUTPUT_TOKENS)
+    if capacity < 64:
+        raise ai_provider.ProviderError('当前上下文窗口不足以容纳审阅提示词、源码和预留输出，请调整模型配置。')
+    pending, batches, batch = deque(evidence[1:]), [], []
+    used, skipped, sent = 0, set(), set()
+    while pending:
+        block = pending.popleft()
+        size = len(json.dumps(_excerpt(len(batch) + 1, block), ensure_ascii=False, separators=(',', ':')).encode())
+        if batch and used + 1 + size > capacity:
+            batches.append(batch)
+            batch, used = [], 0
+            pending.appendleft(block)
+            if len(batches) == MAX_BATCHES:
+                skipped.update(b['file'] for b in pending)
+                break
+            continue
+        if size > capacity:
+            if len(block['lines']) > 1:
+                pending.extendleft(reversed(list(_split(block))))
+            else:
+                skipped.add(block['file'])
+            continue
+        used += size + bool(batch)
+        batch.append(block)
+        sent.add(block['file'])
+    if batch:
+        batches.append(batch)
+    if skipped:
+        states = {r['file']: dict(r) for r in coverage.get('files', [])}
+        partial = set(meta.get('partial_files', ()))
+        for path in skipped:
+            original = 'partial' if path in partial else 'reviewed'
+            status = 'partial' if path in sent else 'skipped'
+            coverage['files_' + original] -= 1
+            coverage['files_' + status] += 1
+            if path in states:
+                states[path].update(status=status, reason='达到本次模型审阅容量上限')
+        coverage.update(files=list(states.values()), partial=True)
+    budget = dict(context_window=window, window_source=source, batches=len(batches), source_budget_bytes=capacity)
+    return batches, coverage, budget
 
 
 def _response(answer):
@@ -93,11 +159,14 @@ def review(profile, evidence, on_progress):
     """Return a short summary and safe annotations. Responses and source stay out of progress events."""
     meta = evidence[0]
     release, entry = meta.get('source_version') or ('', meta.get('entry', ''))
-    report = dict(release=release, entry=entry, coverage=meta['coverage'], findings=[])
-    batches = [list(group) for _, group in groupby(evidence[1:], key=lambda block: block['batch'])]
+    batches, coverage, budget = _plan(profile, evidence, entry)
+    report = dict(release=release, entry=entry, coverage=coverage, budget=budget, findings=[])
+    profile = dict(profile, timeout=min(profile.get('timeout', CPU_TIMEOUT), CPU_TIMEOUT))
     total = len(batches)
     on_progress(0, total)
     if not total:
+        if budget:
+            return '源码行超出当前窗口可用容量，本次未审阅代码。', report
         return '本次没有可供审阅的代码行。', report
     rejected = omitted = 0
     candidates = []

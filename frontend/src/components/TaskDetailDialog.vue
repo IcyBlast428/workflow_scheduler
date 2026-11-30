@@ -90,6 +90,7 @@ import ExecutionDialog from './ExecutionDialog.vue';
 import ModalShell from './ModalShell.vue';
 import { defineAsyncComponent, computed, onMounted, onBeforeUnmount, ref, watch, nextTick, useId } from 'vue';
 import { api } from '../api';
+import { copyText } from '../clipboard';
 import {confirmUnsaved} from '../composables/useUnsavedChanges';
 import { statusLabel, actionLabel, statusClass, executionSource } from '../executionLabels';
 import TaskCodeWorkspace from './TaskCodeWorkspace.vue';
@@ -202,7 +203,14 @@ async function restoreLocation(){
   await nextTick();restoringLocation=false;
   if(wanted!==next)writeLocation(true);
 }
-async function copyLink(){writeLocation(true);try{await navigator.clipboard.writeText(window.location.href);linkCopied.value=true;linkError.value='';}catch{linkError.value='无法访问剪贴板，请复制浏览器地址栏中的当前链接。';}}
+async function copyLink() {
+  writeLocation(true);
+  const href = window.location.href;
+  const ok = await copyText(href);
+  if (window.location.href !== href) return;
+  linkCopied.value = ok;
+  linkError.value = ok ? '' : '请从浏览器地址栏复制当前链接。';
+}
 watch([tab,selectedRun],()=>{linkCopied.value=false;writeLocation();},{flush:'post'});
 onMounted(()=>window.addEventListener('hashchange',restoreLocation));
 const dialogId = useId();

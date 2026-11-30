@@ -53,6 +53,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { api } from '../api';
+import { copyText } from '../clipboard';
 import LoadingStatus from './LoadingStatus.vue';
 import { highlightCodeLines, languageForFilename } from '../syntaxHighlight';
 import { lineLocation, priorityName } from '../codeReview';
@@ -178,8 +179,12 @@ async function loadDirectory(path = '', more = false) {
   finally { if (seq === generation) loading.value = false; }
 }
 async function copy() {
-  try { await navigator.clipboard.writeText(source.value.content); copied.value = true; }
-  catch { error.value = '浏览器未允许复制，请在文件区域选择内容复制。'; }
+  const file = source.value;
+  if (file?.kind !== 'text') return;
+  const ok = await copyText(file.content);
+  if (source.value !== file) return;
+  copied.value = ok;
+  error.value = ok ? '' : '请在文件区域选中代码，再用系统的复制命令。';
 }
 watch(() => props.pid, () => {
   entries.value = []; directory.value = ''; selected.value = ''; source.value = null;

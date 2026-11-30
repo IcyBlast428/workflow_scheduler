@@ -8,7 +8,7 @@ from app.bootstrap import connection_settings as settings
 
 from app.api.platform_database import can_edit
 from app.common.nacos import NacosError, NacosConflict, NacosPublishUncertain
-from app.bootstrap import nacos_connections
+from app.bootstrap import nacos_connections, nacos_reconciliation
 
 blueprint = Blueprint("database_connections", __name__)
 
@@ -48,7 +48,6 @@ def connections():
 def change_connection(action):
     if action not in {"test", "save"}:
         return error_msg("操作不存在。"), 404
-    remote_synced = False
     try:
         form = request.get_json(silent=True)
         if not isinstance(form, dict):
@@ -79,16 +78,10 @@ def change_connection(action):
             if profile.get('source') == 'nacos':
                 from app.bootstrap.operations import audit
                 audit(g.identity['username'], 'nacos_business_publish', profile['id'], details='连接测试通过，准备以版本校验回写 Nacos。')
-            remote_synced = nacos_connections.publish(profile, session)
-            result["nacos_synced"] = remote_synced
-            try:
-                if remote_synced:
-                    nacos_connections.check_context(session)
-                result["profile"] = settings.save(profile)
-            except Exception:
-                if remote_synced:
-                    return error_msg('Nacos 已更新，但本地连接登记保存失败；请重新读取配置后再保存。'), 503
-                raise
+                result["profile"] = nacos_reconciliation.publish('business', profile, session, previous)
+            else:
+                result["profile"] = settings.save(profile, expected=previous)
+            result["nacos_synced"] = profile.get('source') == 'nacos'
         revision = result.get("profile", profile)["revision"]
         record_test(
             profile["id"],
@@ -101,7 +94,9 @@ def change_connection(action):
         return error_msg(str(exc)), 400
     except NacosConflict as exc:
         return error_msg(str(exc)), 409
-    except (NacosPublishUncertain, NacosError) as exc:
+    except (NacosPublishUncertain, NacosError, nacos_reconciliation.ReconciliationUnavailable) as exc:
         return error_msg(str(exc)), 503
     except RuntimeError as exc:
         return error_msg(str(exc)), 409
+    except OSError:
+        return error_msg('连接登记无法保存，请检查数据目录空间和权限。'), 503

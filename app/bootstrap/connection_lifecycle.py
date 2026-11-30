@@ -3,6 +3,7 @@ import json
 from app.bootstrap import admission, connection_settings as settings, operational_policy
 from app.bootstrap.task_loader import discover_task_specs
 from app.bootstrap.timebase import business_now
+from app.settings import AUTH_ADMIN_USERNAME
 
 def _usage_index():
     """Build fresh references once per request, without per-task policy queries."""
@@ -50,9 +51,13 @@ def change(identifier, action, revision, confirm, actor):
     with settings._store() as db:
         db.execute('BEGIN')
         row = db.execute('SELECT revision,payload FROM profiles WHERE id=?', (identifier,)).fetchone()
-        if not row or row[0] != revision:
+        if not row:
             raise RuntimeError('连接已变化，请刷新。')
         value = settings._decode(row[1], identifier)
+        if value.get('source') == 'nacos' and actor != AUTH_ADMIN_USERNAME:
+            raise PermissionError('仅内置管理员账号可以修改 Nacos 来源连接的状态。')
+        if row[0] != revision:
+            raise RuntimeError('连接已变化，请刷新。')
         references = usage(identifier)
         if action == 'delete':
             if confirm != identifier or references or value.get('enabled', True):

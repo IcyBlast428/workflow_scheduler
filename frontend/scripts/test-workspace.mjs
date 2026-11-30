@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mergeMatrixSnapshot, matrixQuery, matrixViewMode, readPreference, writePreference } from '../src/workspacePreferences.js';
+import { mergeMatrixSnapshot, mergeRecentSnapshot, matrixQuery, matrixViewMode, readPreference, writePreference } from '../src/workspacePreferences.js';
 import { emptyExecutionLog } from '../src/executionLabels.js';
 const store=new Map();globalThis.localStorage={getItem:key=>store.get(key),setItem:(key,value)=>store.set(key,value)};
 writePreference('alice',{favorites:['one']});writePreference('bob',{favorites:['two']});
@@ -9,6 +9,16 @@ const old={date:'2026-10-03',records:[{key:'one',count:1},{key:'two',count:2}]};
 const incoming={date:old.date,incremental:true,records:[{key:'two',count:3},{key:'three',count:1}],removed:['one']};
 assert.deepEqual(mergeMatrixSnapshot(old,incoming).records,[{key:'two',count:3},{key:'three',count:1}]);
 const nextDay={date:'2026-10-04',incremental:false,records:[]};assert.equal(mergeMatrixSnapshot(old,nextDay),nextDay);
+const baseline={limit:25,cursor:'a',tasks:[{pid:'a'},{pid:'b'},{pid:'c'}]};
+assert.equal(mergeRecentSnapshot(baseline,{limit:25,incremental:true,cursor:'a',tasks:[]}),baseline);
+const replacement={pid:'b',group:'新组'};
+const changed=mergeRecentSnapshot(baseline,{limit:25,cursor:'b',incremental:true,
+  tasks:[replacement,{pid:'d'}],removed:['c'],order:['d','b','a']});
+assert.deepEqual(changed.tasks.map(t=>t.pid),['d','b','a']);
+assert.equal(changed.tasks[1],replacement);
+assert.equal(changed.tasks[2],baseline.tasks[0]); // retained columns keep their Vue identity
+const reset={limit:10,cursor:'c',incremental:false,tasks:[]};
+assert.equal(mergeRecentSnapshot(changed,reset),reset);
 assert.equal('date' in matrixQuery(true,'2026-10-03','old'),false);
 assert.equal(matrixQuery(false,'2026-10-03').date,'2026-10-03');
 assert.equal(matrixViewMode(undefined,390),'2d');

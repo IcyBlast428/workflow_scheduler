@@ -205,6 +205,7 @@ def save_history(record):
         from app.bootstrap.storage_policy import history_excerpt
         # 数据库摘要与告警输入分开：缩小历史占用不应同步削减告警排障内容。
         excerpt = history_excerpt(record, output)
+        stored_end = None
         with GaussDB() as db:
             db.begin_transaction()
             try:
@@ -228,6 +229,10 @@ def save_history(record):
             except Exception:
                 db.set_rollback()
                 raise
+        # A recovered completion can belong to an already closed matrix bucket.
+        if stored_end is not None:
+            from app.bootstrap.matrix_history import invalidate as invalidate_timeline
+            invalidate_timeline(stored_end)
         # 事务提交后才标记完成；标记写入失败时仍可按 run_id 幂等补记。
         update_run(record['run_id'], history_saved=True)
         from app.bootstrap.snapshot_cache import invalidate

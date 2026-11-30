@@ -4,6 +4,17 @@ import time
 from pathlib import Path
 
 
+def sync_directory(directory):
+    """Persist file replacement on POSIX before reporting a durable receipt."""
+    if os.name == 'nt':
+        return
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def replace_recovery(source, target):
     for attempt in range(40):
         try:

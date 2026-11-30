@@ -458,6 +458,7 @@ import { LOGIN_CORNER_RADIUS } from './loginBackdropScene';
 import { useGitlabUpdates } from './composables/useGitlabUpdates';
 import UserMenu from './components/UserMenu.vue';
 import { api, clearToken, getToken, setToken } from './api';
+import { copyText } from './clipboard';
 import { navItems } from './workspaceNavigation.js';
 import { useScheduleWorkspace } from './composables/useScheduleWorkspace.js';
 import { useTaskActions } from './composables/useTaskActions.js';
@@ -716,11 +717,10 @@ function toggleWrap() {
 }
 
 async function copyModalContent() {
-  try {
-    await navigator.clipboard.writeText(modal.content || '');
+  if (await copyText(modal.content || '')) {
     pushToast('success', '复制成功', '日志内容已复制到剪贴板。');
-  } catch (error) {
-    pushToast('error', '复制失败', '当前环境不支持剪贴板写入。');
+  } else {
+    pushToast('error', '复制失败', '请选中日志文字，再用系统的复制命令。');
   }
 }
 

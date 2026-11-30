@@ -55,6 +55,11 @@ def bundle(data, tasks, output, database, schema, user, host='127.0.0.1',port=54
             with os.fdopen(descriptor,'wb') as target,zipfile.ZipFile(target,'w',compression=zipfile.ZIP_DEFLATED) as archive:
                 archive.write(dump,'database.dump')
                 write(archive, bootstrap_files)
+                receipts = data/'nacos-reconciliation'
+                if not receipts.is_symlink():
+                    for path in receipts.glob('*.enc'):
+                        if path.is_file() and not path.is_symlink():
+                            archive.write(path,'data/'+path.relative_to(data).as_posix())
                 for name in ('executions','audit-spool'):
                     for path in (data/name).rglob('*'):
                         if path.is_file() and not path.is_symlink():

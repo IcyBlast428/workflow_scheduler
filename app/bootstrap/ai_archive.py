@@ -108,6 +108,8 @@ def save(fingerprint, result):
         row = {key: result[key] for key in ('id', 'status', 'answer', 'model')}
         if result.get('review') is not None:
             row['review'] = result['review']
+        if result.get('timing'):
+            row['timing'] = result['timing']
         row.update(saved_at=result.get('saved_at') or time.time(), fingerprint=fingerprint)
         data = _cipher('ai-results').encrypt(json.dumps(row, ensure_ascii=False).encode('utf-8'))
         if len(data) > MAX_RECORD_BYTES:

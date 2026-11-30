@@ -225,6 +225,7 @@
 <script setup>
 import { computed, reactive, ref } from 'vue';
 import { api } from '../api';
+import { copyText } from '../clipboard';
 import CodeBlock from './CodeBlock.vue';
 const examples = ref([]),
   loading = ref(false),
@@ -299,12 +300,9 @@ function select(id) {
 }
 async function copy() {
   const current = example.value;
-  try {
-    await navigator.clipboard.writeText(current.code);
-    if (example.value === current) copyMessage.value = '代码已复制。';
-  } catch {
-    if (example.value === current)
-      copyMessage.value = '浏览器未允许复制，请选中上方代码后复制。';
+  const ok = await copyText(current.code);
+  if (example.value === current) {
+    copyMessage.value = ok ? '代码已复制。' : '浏览器未允许复制，请选中上方代码后复制。';
   }
 }
 function download() {

@@ -16,6 +16,7 @@
     <p v-if="error" class="inline-alert warning ai-error" role="alert">{{ error }}
       <button v-if="interruptedId" type="button" class="btn" @click="resume">重新获取结果</button>
     </p>
+    <p v-if="job?.timing" class="hint">排队 {{ (job.timing.queue_ms / 1000).toFixed(1) }} 秒 · 总耗时 {{ (job.timing.total_ms / 1000).toFixed(1) }} 秒<span v-if="job.review?.budget"> · {{ job.review.budget.batches }} 批 · 审阅窗口 {{ job.review.budget.context_window.toLocaleString() }} tokens</span></p>
     <slot v-if="$slots.result" name="result" :job="job" :answer="answer" :saved-time="savedTime" />
     <div v-else-if="answer" class="ai-result">
       <details open>

@@ -114,7 +114,7 @@ def public(value):
 
 
 @contextmanager
-def _file_lock():
+def edit_lock():
     target = path()
     target.parent.mkdir(parents=True, exist_ok=True)
     lock_path = target.with_suffix('.lock')
@@ -140,7 +140,7 @@ def _file_lock():
 
 
 def save(profile):
-    with _file_lock():
+    with edit_lock():
         previous = saved()
         updated = validate(profile, previous=previous)
         updated['revision'] = previous['revision'] + 1

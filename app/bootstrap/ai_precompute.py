@@ -89,7 +89,8 @@ class Precompute:
         if not profile or not profile.get('precompute'):
             return 60
         now = time.monotonic()
-        scope = (profile['id'], profile['model'], profile['base_url'], profile['disable_thinking'], PROMPT_VERSION)
+        scope = (profile['id'], profile['model'], profile['base_url'], profile['disable_thinking'],
+                 profile.get('context_limit'), PROMPT_VERSION)
         if self.scope != scope:
             self.__init__()
             self.scope = scope
