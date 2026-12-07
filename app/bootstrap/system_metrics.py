@@ -15,8 +15,12 @@ CPU_RETENTION_SECONDS = 6 * 60 * 60
 TASK_EVENT_RETENTION_SECONDS = 6 * 60 * 60
 
 
+def _current_metrics(sample, warning):
+    return {'current': sample.get('cpu'), 'current_memory': sample.get('memory'), 'warning': warning}
+
+
 class _CpuMonitor:
-    """后台采样 CPU/内存，用于总览页资源时间线。"""
+    """后台采样 CPU 和内存，提供当前用量和历史记录。"""
 
     def __init__(self, interval=CPU_SAMPLE_INTERVAL_SECONDS, retention=CPU_RETENTION_SECONDS):
         self.interval = interval
@@ -45,6 +49,12 @@ class _CpuMonitor:
         thread = threading.Thread(target=self._run, name='wfs-cpu-monitor', daemon=True)
         thread.start()
 
+    def current(self):
+        self.start()
+        with self._lock:
+            latest = self._samples[-1] if self._samples else {}
+            return _current_metrics(latest, self._warning)
+
     def snapshot(self, hours=6, after=''):
         # API 被访问时懒启动采样线程，避免仅导入模块就产生后台线程。
         self.start()
@@ -61,13 +71,11 @@ class _CpuMonitor:
             item.pop('time_obj', None)
         return {
             'samples': samples,
-            'current': latest.get('cpu'),
-            'current_memory': latest.get('memory'),
+            **_current_metrics(latest, warning),
             'cursor': latest.get('time',''),
             'incremental': bool(after),
             'sample_interval_seconds': self.interval,
             'retention_hours': hours,
-            'warning': warning,
         }
 
     def _run(self):
@@ -279,6 +287,10 @@ _cpu_monitor = _CpuMonitor()
 _task_starts = _TaskStartEvents()
 
 
+def cpu_monitor_current():
+    return _cpu_monitor.current()
+
+
 def cpu_monitor_snapshot(hours=6, after=''):
     from app.settings import WFS_ENABLE_SCHEDULER, WFS_SCHEDULER_CONTROL_URL
     if not WFS_ENABLE_SCHEDULER and WFS_SCHEDULER_CONTROL_URL:
@@ -290,11 +302,11 @@ def cpu_monitor_snapshot(hours=6, after=''):
         retained, warning = cached(('persisted-resource-samples', str(path)), 2, read, mutable=False)
         since = (business_now()-datetime.timedelta(hours=hours)).strftime('%Y-%m-%d %H:%M:%S')
         latest = retained[-1] if retained else {}
+        warning = warning or ('' if retained else '等待调度器发布资源采样')
         return {'samples': [item for item in retained if item['time'] >= since and (not after or item['time'] > after)],
-                'current': latest.get('cpu'), 'current_memory': latest.get('memory'),
+                **_current_metrics(latest, warning),
                 'cursor': latest.get('time', ''), 'incremental': bool(after),
-                'sample_interval_seconds': CPU_SAMPLE_INTERVAL_SECONDS, 'retention_hours': hours,
-                'warning': warning or ('' if retained else '等待调度器发布资源采样')}
+                'sample_interval_seconds': CPU_SAMPLE_INTERVAL_SECONDS, 'retention_hours': hours}
     return _cpu_monitor.snapshot(hours=hours, after=after)
 
 

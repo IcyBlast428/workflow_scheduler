@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 import {navigate} from './navigation-helpers.js';
 
-test('task documentation owns business examples and preserves type switching and HTTP copy',async({page})=>{
+test('task documentation owns business examples and preserves type switching and HTTP copy',async({page},testInfo)=>{
   await page.addInitScript(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:undefined});document.execCommand=command=>{if(command==='copy'){window.exampleCopiedText=document.querySelector('textarea[readonly]')?.value;return true;}return false;};});
   const managementReads=[];
   page.on('request',request=>{if(/\/api\/admin\/(database-connections|platform-database|nacos)(?:\?|$)/.test(request.url()))managementReads.push(request.url());});
@@ -34,7 +34,7 @@ test('task documentation owns business examples and preserves type switching and
     await page.setViewportSize({width,height:900});
     await examples.scrollIntoViewIfNeeded();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-    if(width!==320)await examples.screenshot({path:`/tmp/wfs-task-database-examples-${width}.png`});
+    if(width!==320)await examples.screenshot({path:testInfo.outputPath(`wfs-task-database-examples-${width}.png`)});
   }
   await page.setViewportSize({width:1440,height:900});
   await navigate(page,'数据库连接');

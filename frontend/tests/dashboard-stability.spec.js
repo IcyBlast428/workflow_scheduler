@@ -3,20 +3,43 @@ async function login(page){
  await page.goto('/#dashboard');await page.getByLabel('用户名',{exact:true}).fill('admin');await page.getByLabel('密码',{exact:true}).fill('browser-test-password');await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('.app-shell')).toBeVisible();
 }
 
-test('background attention checks preserve compact layout while the request is pending',async({page})=>{
- const now=new Date();await page.clock.install({time:now});await page.clock.pauseAt(now);
- let checks=0,release;
- const state={code:20000,data:{scheduler:{healthy:true},database:'GaussDB',issues:[]}};
- await page.route('**/api/taskinfo/attention',async route=>{checks++;if(checks>1)await new Promise(resolve=>release=resolve);await route.fulfill({json:state});});
- const dashboardResponse=page.waitForResponse(response=>response.url().includes('/api/taskinfo/dashboard'));
- await login(page);await (await dashboardResponse).finished();
- await expect(page.locator('.dashboard-loading')).toHaveCount(0);
- const card=page.locator('.attention-panel');await expect(card).toHaveClass(/is-clear/);
- const before=await card.boundingBox(),chartBefore=await page.locator('.cpu-panel').boundingBox();
- await page.clock.fastForward(30001);await expect.poll(()=>checks).toBe(2);await expect(card.getByRole('button',{name:'刷新',exact:true})).toBeDisabled();
- await expect(card).toHaveClass(/is-clear/);await expect(card).not.toContainText('正在检查运行状态');
- expect((await card.boundingBox()).height).toBe(before.height);expect((await page.locator('.cpu-panel').boundingBox()).y).toBe(chartBefore.y);
- release();await expect(card.getByRole('button',{name:'刷新',exact:true})).toBeEnabled();expect((await card.boundingBox()).height).toBe(before.height);
+test('overview requests compact data and keeps healthy attention hidden during background checks', async ({page}) => {
+  const now = new Date();
+  await page.clock.install({time:now});
+  await page.clock.pauseAt(now);
+  let checks = 0, releaseCheck;
+  const queueReads = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/admin/operational/dispatch') queueReads.push(request.url());
+  });
+  await page.route('**/api/taskinfo/attention', async route => {
+    checks++;
+    if (checks > 1) await new Promise(resolve => { releaseCheck = resolve; });
+    await route.fulfill({json:{code:20000,data:{scheduler:{healthy:true},database:'GaussDB',issues:[]}}});
+  });
+  const dashboardResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/taskinfo/dashboard');
+  const firstCheck = page.waitForResponse(response => new URL(response.url()).pathname === '/api/taskinfo/attention');
+  await login(page);
+  const response = await dashboardResponse;
+  expect(new URL(response.url()).searchParams.get('compact')).toBe('true');
+  await response.finished();
+  await (await firstCheck).finished();
+  const resources = page.locator('.dashboard-resources');
+  await expect(page.locator('.dashboard-summary .metric-card').first()).toBeEnabled();
+  await expect(resources).toBeVisible();
+  const before = await resources.boundingBox();
+  const secondCheck = page.waitForResponse(response => new URL(response.url()).pathname === '/api/taskinfo/attention');
+  await page.clock.fastForward(30001);
+  try {
+    await expect.poll(() => checks).toBe(2);
+    await expect(page.locator('.attention-panel')).toBeHidden();
+    expect((await resources.boundingBox()).y).toBe(before.y);
+    expect(queueReads).toEqual([]);
+  } finally {
+    releaseCheck?.();
+  }
+  await (await secondCheck).finished();
+  await expect(page.locator('.attention-panel')).toBeHidden();
 });
 
 test('health indicators live above Admin without normal labels or an effects switch',async({page})=>{
@@ -51,7 +74,7 @@ test('overview counters wait for data and open tasks using their own filters', a
     await expect(cards.locator('strong')).toHaveText(['—', '—', '—', '—']);
     await expect(cards.first()).toBeDisabled();
     await expect(page.getByRole('heading', { name: '最近执行记录' })).toHaveCount(0);
-    await expect(page.locator('.attention-panel h2')).toHaveText('正在检查运行状态');
+    await expect(page.locator('.attention-panel')).toBeHidden();
   } finally {
     release();
   }
@@ -68,7 +91,7 @@ test('overview counters wait for data and open tasks using their own filters', a
   const total = await cards.first().locator('strong').innerText();
   await cards.first().click();
   await expect(page.locator('#taskname')).toHaveValue('');
-  await expect(page.locator('.task-summary-strip').getByText('匹配任务')).toContainText(total);
+  await expect(page.locator('.pagination')).toContainText(`共 ${total} 条`);
   await expect(page.locator('.task-name-link').first()).toBeVisible();
   await page.reload();
   await expect(page.locator('#taskname')).toHaveValue('');

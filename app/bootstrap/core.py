@@ -14,7 +14,7 @@ from configobj import ConfigObj
 
 from app.bootstrap.global_vars import runnings, TASK_DIR, uuidhex, ignores,CONFIG_DIR
 from app.bootstrap.task_loader import discover_task_specs
-from app.bootstrap.schedule_config import SCHEDULER_TZ, apply_persisted_schedule, build_scheduler_trigger, record_application, expired_once
+from app.bootstrap.schedule_config import build_scheduler_trigger, record_application, expired_once
 from app.extensions import scheduler
 from app.bootstrap.execution import execute_py, kill_process
 from app.bootstrap.database import GaussDB
@@ -132,33 +132,6 @@ def my_listener(event):
                 business_now(),
             )
         )
-
-
-def parse_rules(rules, trigger=None):
-    '''
-    调度规则
-    :param rules: ->config.ini配置文件规则: {'SECONDS': '10', 'MINUTES': '0', 'HOURS': '0', 'DAYS': '0', 'WEEKS': '0', 'START_DATE': '0'}
-    :return: ->已配置的项{'seconds': 10}
-    '''
-    new_rules = {}
-    for k, v in rules.items():
-        config_name = k.lower()
-        if v in ('', None):
-            continue
-        if trigger != 'cron' and v in ('0', 0):
-            continue
-        if v in ('last', 'LAST'):
-            new_rules[config_name] = v.lower()
-        else:
-            try:
-                new_rules[config_name] = int(v)
-            except ValueError:
-                if 'date' in config_name:
-                    configtime = datetime.datetime.strptime(v, '%Y-%m-%d %H:%M:%S')
-                    if configtime < business_now():
-                        raise Exception('开始日期必须大于当前时间')
-                new_rules[config_name] = v
-    return new_rules
 
 
 def _remove_scheduler_job(pid):
@@ -333,23 +306,6 @@ def call_task_once(pid, actor='admin', context=None):
     raise ValueError('task not found: {}'.format(pid))
 
 
-def _rule_int(rules, key):
-    try:
-        return int((rules or {}).get(key) or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _interval_seconds(rules):
-    return (
-        _rule_int(rules, 'WEEKS') * 7 * 24 * 60 * 60
-        + _rule_int(rules, 'DAYS') * 24 * 60 * 60
-        + _rule_int(rules, 'HOURS') * 60 * 60
-        + _rule_int(rules, 'MINUTES') * 60
-        + _rule_int(rules, 'SECONDS')
-    )
-
-
 @serialized_configuration
 def aps_start(task_pid=None, action='refresh'):
     """
@@ -397,8 +353,6 @@ def aps_start(task_pid=None, action='refresh'):
                 raise ValueError(message)
             continue
 
-        # 读取前端持久化的调度策略，覆盖任务目录中的默认推断。
-        spec = apply_persisted_schedule(spec)
         version = (spec.get('config_record') or {}).get('version',0)
         if spec.get('schedule_enabled') and pid in ignores:
             ignores.remove(pid)

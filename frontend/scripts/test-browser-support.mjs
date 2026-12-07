@@ -14,17 +14,35 @@ const cases = [
   ['Chromium Edge', 'Mozilla/5.0 Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0', undefined, false],
   ['Firefox', 'Mozilla/5.0 Gecko/20100101 Firefox/143.0', undefined, false],
 ];
+const preferences = [
+  { stored: null, expected: 'dark' },
+  { stored: 'light', expected: 'light' },
+  { stored: 'dark', expected: 'dark' },
+  { stored: 'invalid', expected: 'dark' },
+  { stored: 'light', expected: 'dark', storageFailure: true },
+];
 for (const [name, userAgent, documentMode, blocked] of cases) {
-  for (const storageFailure of [false, true]) {
-    const root = { className: '', style: {}, setAttribute(key, value) { this[key] = value; } };
-    const removed=new Set();
-    const storage = {theme:'light', getItem() { if (storageFailure) throw new Error('Storage unavailable'); return this.theme; },
-      removeItem(key) { if (storageFailure) throw new Error('Storage unavailable'); assert.ok(['workflow_scheduler_theme','wfs:low-effects'].includes(key));removed.add(key);if(key==='workflow_scheduler_theme')this.theme=null; } };
-    const context = { window: {}, navigator: { userAgent }, document: { documentMode, documentElement: root }, localStorage:storage };
+  for (const { stored, expected, storageFailure } of preferences) {
+    const root = { className: '', style: {}, 'data-theme': 'dark', setAttribute(key, value) { this[key] = value; } };
+    const touched = [];
+    const storage = {
+      getItem(key) {
+        touched.push(['get', key]);
+        if (storageFailure) throw new Error('Storage unavailable');
+        return stored;
+      },
+      removeItem(key) {
+        touched.push(['remove', key]);
+        if (storageFailure) throw new Error('Storage unavailable');
+      },
+    };
+    const context = { window: {}, navigator: { userAgent }, document: { documentMode, documentElement: root }, localStorage: storage };
     vm.runInNewContext(guard, context);
     assert.equal(context.window.__WFS_UNSUPPORTED_BROWSER__, blocked, name);
     assert.equal(root.className.includes('browser-unsupported'), blocked, name);
-    if (!blocked) { assert.equal(root['data-theme'],'dark');assert.equal(root.style.colorScheme,'dark');if(!storageFailure){assert.equal(storage.theme,null);assert.ok(removed.has('wfs:low-effects'));} }
+    assert.equal(root['data-theme'], blocked ? 'dark' : expected, name);
+    assert.equal(root.style.colorScheme, blocked ? undefined : expected, name);
+    assert.deepEqual(touched, blocked ? [] : [['get', 'workflow_scheduler_theme'], ['remove', 'wfs:low-effects']], name);
   }
 }
 assert.doesNotMatch(guard, /\b(?:let|const)\s|=>|catch\s*\{/);
@@ -32,4 +50,4 @@ assert.match(html, /请使用 Chrome 内核浏览器/);
 assert.match(html, /html\.browser-unsupported #app[^}]+display: none !important/);
 const main = await readFile(new URL('../src/main.js', import.meta.url), 'utf8');
 assert.match(main, /if \(!window\.__WFS_UNSUPPORTED_BROWSER__\)\s*\{[\s\S]*?\.mount/);
-console.log('IE versions, compatibility modes, Chromium browsers and unavailable storage: browser gate passed.');
+console.log('Browser gate, saved themes and unavailable storage passed.');

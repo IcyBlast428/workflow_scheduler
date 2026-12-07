@@ -90,7 +90,7 @@ test('matrix groups by category and failed runs explain where to look', async ({
     return route.fulfill(ok({record:{status:'failed',pid:'batch',task_name:'测试报表'},content:'LOG_TAIL',
       start_offset:0,next_offset:120,log_size:120,log_unavailable:false,has_more:false}));
   });
-  await page.goto('/#matrix');
+  await page.goto('/#matrix?tab=recent');
   await page.getByLabel('最近执行分类').selectOption('报表');
   expect(requests).toEqual([]);
   await page.getByRole('button',{name:'AI 汇总最近执行异常'}).click();

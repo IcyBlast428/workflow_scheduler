@@ -8,7 +8,6 @@ export const navItems = [
       'M12 15l3.4-5.8',
       'M7 19h10',
     ],
-    description: 'CPU、内存与任务运行关系。',
   },
   {
     id: 'tasks',

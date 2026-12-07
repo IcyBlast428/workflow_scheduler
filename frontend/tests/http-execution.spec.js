@@ -23,7 +23,8 @@ async function expectPaste(page, button, expected) {
   });
   try {
     await page.keyboard.press('Control+v');
-    await expect.poll(() => target.evaluate(el => el.value)).toBe(expected);
+    // Textareas expose normalized LF line endings even for Windows log output.
+    await expect.poll(() => target.evaluate(el => el.value)).toBe(expected.replace(/\r\n?/g, '\n'));
   } finally {
     await target.evaluate(el => el.remove());
     await target.dispose();

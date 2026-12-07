@@ -57,7 +57,10 @@ class ReleasePackageTests(unittest.TestCase):
         retained = {
             'START-HERE.md': b'guide', 'deploy.sh': b'#!/bin/bash\n',
             'scripts/deploy.py': b'print(1)', 'schema/gauss.sql': b'-- schema',
-            'app/dist/index.html': b'<html></html>', 'app/dist/.vite/manifest.json': b'{}',
+            'scripts/frontend_assets.py': b'pass',
+            'app/dist/index.html': b'<script src="/static/current.js" type="module"></script>',
+            'app/dist/.vite/manifest.json': b'{"index.html": {"file": "static/current.js"}}',
+            'app/dist/static/current.js': b'console.log(1)',
             'app/dist/unsupported-browser.html': b'unsupported',
             'scripts/serve.py': b'print(1)', 'wfs.service': b'[Service]',
             'requirements-linux-py312.lock': b'# lock', 'run.py': b'app = object()',
@@ -81,6 +84,14 @@ class ReleasePackageTests(unittest.TestCase):
                 payload, sanitized = package.collect(root)
             self.assertEqual(payload, retained)
             self.assertEqual(sanitized, [])
+
+            # A stale launch page must fail even if its old chunk remains in the checkout.
+            old = 'app/dist/static/old.js'
+            (root/old).write_text('console.log(0)')
+            (root/'app/dist/index.html').write_text('<script type="module" src="/static/old.js"></script>')
+            with patch.object(package.subprocess, 'check_output', return_value=names + b'\0' + old.encode()):
+                with self.assertRaisesRegex(ValueError, 'static/current.js'):
+                    package.collect(root)
 
     def test_legacy_templates_do_not_distribute_old_accounts(self):
         text = package.sanitize('app/config/database/db_nacos_conf.py', b'password=secret')

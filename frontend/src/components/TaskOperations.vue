@@ -18,11 +18,12 @@
 </fieldset></form>
 <details v-if="published" class="disclosure"><summary>参数化运行与按业务日期补跑</summary><div class="disclosure-body"><div class="operational-stack"><label>业务日期<input v-model="businessDate" class="input" type="date"></label><p class="hint">补跑使用当前已发布版本；提交前核对业务数据。默认参数沿用上方保存值。</p><div class="filter-actions"><button class="btn" :disabled="busy || !form.idempotent || !businessDate" @click="submit('backfill')">提交补跑请求</button><button class="btn" :disabled="busy" @click="submit('manual')">带参数执行一次</button></div></div></div></details>
 <div class="filter-actions"><h4>执行请求</h4><button class="btn" :disabled="busy" @click="loadRequests">刷新请求</button></div>
-<div class="table-wrap"><table><thead><tr><th>类型</th><th>状态</th><th>时间</th><th>结果</th></tr></thead><tbody><tr v-for="item in requests" :key="item.id"><td>{{ kinds[item.kind] }}</td><td>{{ statuses[item.status] || item.status }}</td><td>{{ item.due_at }}</td><td>{{ item.message }}<button v-if="item.status === 'pending'" class="btn" :disabled="busy" @click="cancelRequest(item)">取消待派发请求</button><button v-if="item.run_id" class="btn" @click="$emit('execution',item.run_id)">查看执行</button></td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>类型</th><th>状态</th><th>时间</th><th>结果</th></tr></thead><tbody><tr v-for="item in requests" :key="item.id"><td>{{ kinds[item.kind] }}</td><td>{{ statuses[item.status] || item.status }}</td><td>{{ displayDateTime(item.due_at) }}</td><td>{{ item.message }}<button v-if="item.status === 'pending'" class="btn" :disabled="busy" @click="cancelRequest(item)">取消待派发请求</button><button v-if="item.run_id" class="btn" @click="$emit('execution',item.run_id)">查看执行</button></td></tr></tbody></table></div>
 </section>
 </template>
 <script setup>
 import { ref,watch,onBeforeUnmount } from 'vue';import { api } from '../api';
+import {displayDateTime} from '../timebase.js';
 import {useUnsavedChanges} from '../composables/useUnsavedChanges';
 const props=defineProps({pid:String,confirm:Function,published:{type:Boolean,default:true}});defineEmits(['execution']);
 const form=ref({}),parameters=ref('{}'),declared=ref(''),mapping=ref(''),businessDate=ref(''),error=ref(''),message=ref(''),busy=ref(false),loaded=ref(false),requests=ref([]),probeResult=ref(null);

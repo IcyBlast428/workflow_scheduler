@@ -11,6 +11,8 @@ test('same-code dependency recovery creates a candidate, preserves edits and ins
   await detailTab(page,'代码版本');
   const dialog=page.locator('.task-workbench');
   const original=await dialog.locator('.release-history .btn.primary').textContent();
+  const secondPrecision = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+  await expect(dialog.locator('.release-metadata time')).toHaveText([secondPrecision, secondPrecision]);
   await dialog.getByRole('button',{name:'用原代码重新准备依赖',exact:true}).click();
   await expect(dialog.getByRole('button',{name:'识别并安装依赖',exact:true})).toBeEnabled();
   await expect(dialog.locator('.release-history .btn.primary')).not.toHaveText(original);

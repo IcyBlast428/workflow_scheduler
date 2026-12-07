@@ -406,9 +406,6 @@ def describe_schedule(spec, record, *, include_preview=False):
         data['preview_error'] = str(exc)
     return data
 
-def apply_persisted_schedule(spec):
-    return spec
-
 def save_schedule(pid, form, *, allow_legacy_owner=True):
     form = dict(form or {})
     spec = resolve_task_spec(pid=pid)

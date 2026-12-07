@@ -120,22 +120,44 @@ class SimpleDeploymentTests(unittest.TestCase):
         self.assertEqual(len(commands), 1)
         self.assertIn('check_gauss_platform.py', commands[0])
 
+    def test_dependency_check_is_deferred_until_inside_the_virtual_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            python = root/'.venv/bin/python'
+            with patch.object(deploy, 'ROOT', root), patch.object(deploy.sys, 'prefix', str(root/'system')), \
+                 patch.object(deploy, 'verify_package'), patch.object(deploy, 'verify_frontend'), \
+                 patch.object(deploy, 'ensure_venv', return_value=python), patch.object(deploy, 'run') as run, \
+                 patch.object(deploy.os, 'execv', side_effect=SystemExit) as reenter:
+                with self.assertRaises(SystemExit):
+                    deploy.install(SimpleNamespace(skip_dependencies=True))
+            run.assert_not_called()
+            reenter.assert_called_once_with(str(python), [str(python), deploy.__file__, 'install', '--skip-dependencies'])
+
     def test_incomplete_git_frontend_fails_before_creating_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             dist = root/'app/dist'
             (dist/'.vite').mkdir(parents=True)
-            (dist/'index.html').write_text('built')
+            (dist/'index.html').write_text('<script type="module" src="/entry.js"></script>')
             (dist/'unsupported-browser.html').write_text('unsupported')
-            (dist/'.vite/manifest.json').write_text(json.dumps({'index': {'file': 'missing.js'}}))
+            manifest = dist/'.vite/manifest.json'
+            manifest.write_text(json.dumps({'index.html': {'file': 'entry.js'}}))
             with patch.object(deploy, 'ROOT', root), patch.object(deploy, 'ensure_venv') as create:
-                with self.assertRaisesRegex(ValueError, 'missing.js'):
+                with self.assertRaisesRegex(ValueError, 'entry.js'):
                     deploy.install(SimpleNamespace(skip_dependencies=True))
                 create.assert_not_called()
-            (dist/'missing.js').write_text('built chunk')
+            (dist/'entry.js').write_text('built chunk')
             deploy.verify_frontend(root)
-            (dist/'.vite/manifest.json').write_text(json.dumps({'index': {'file': '../outside.js'}}))
-            with self.assertRaises(ValueError):
+            manifest.write_text(json.dumps({'index.html': {'file': '../outside.js'}}))
+            with self.assertRaisesRegex(ValueError, '../outside.js'):
+                deploy.verify_frontend(root)
+
+            (dist/'new.css').touch()
+            (dist/'old.css').touch()
+            manifest.write_text(json.dumps({'index.html': {'file': 'entry.js', 'css': ['new.css']}}))
+            (dist/'index.html').write_text('<script type="module" src="/entry.js"></script>\n'
+                                          '<link rel="stylesheet" href="/old.css">')
+            with self.assertRaisesRegex(ValueError, 'new.css'):
                 deploy.verify_frontend(root)
 
     @unittest.skipIf(os.name == 'nt', 'requires POSIX flock')

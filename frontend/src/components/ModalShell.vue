@@ -1,7 +1,7 @@
 <template>
   <section v-if="embedded && open" class="embedded-workspace"><slot /></section>
   <div v-else-if="open" ref="backdrop" class="modal-backdrop" :class="backdropClass" @click.self="$emit('close')">
-    <section ref="panel" v-glass class="modal glass-surface glass-floating" :class="panelClass" role="dialog" aria-modal="true" :aria-label="label" tabindex="-1">
+    <section ref="panel" class="modal glass-surface glass-floating" :class="panelClass" role="dialog" aria-modal="true" :aria-label="label" tabindex="-1">
       <slot />
     </section>
   </div>
@@ -38,10 +38,6 @@ function cleanup() {
   nextTick(() => {
     if (origin?.isConnected && origin.getClientRects().length && !origin.closest('[inert]')) {
       origin.focus();
-    } else if (origin?.dataset.logFocusKey) {
-      // A viewport change can replace the visible row with its mobile card.
-      const selector = '[data-log-focus-key="' + CSS.escape(origin.dataset.logFocusKey) + '"]';
-      [...document.querySelectorAll(selector)].find(el => el.getClientRects().length && !el.closest('[inert]'))?.focus();
     }
   });
 }

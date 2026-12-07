@@ -1,9 +1,6 @@
 import { api } from '../api.js';
 import { reactive, ref, onScopeDispose } from 'vue';
-import { recentDates } from '../timebase.js';
-export function recentLogDates() {
-  return recentDates();
-}
+import { recentDates, timestamp } from '../timebase.js';
 
 const filterRouteKeys = {
   taskid: 'taskid',
@@ -15,7 +12,7 @@ const filterRouteKeys = {
 };
 
 function defaultTaskLogFilters() {
-  const dates = recentLogDates();
+  const dates = recentDates();
   return {
     scope: 'online',
     taskid: '',
@@ -49,15 +46,17 @@ export function useLogWorkspace({
     error: '',
     rows: [],
     total: 0,
-    ids: [],
     newRecords:false,
     refreshError:'',
     draft: { ...defaultFilters },
     get hasDraft() {
       return Object.keys(this.draft).some(key => this.draft[key] !== this.params[key]);
     },
-    get canExpandDates() {
-      return Boolean(expandedStartDate());
+    get liveEndDate() {
+      if (this.params.scope === 'archive') return '';
+      const end = matrixLogRange.value[1];
+      if (!end) return this.params.endDate;
+      return timestamp(end) >= Date.now() ? end.slice(0, 10) : '';
     },
     params: {
       ...defaultFilters,
@@ -129,17 +128,6 @@ export function useLogWorkspace({
     if (!hasCurrentTaskLogQuery()) return loadTaskLogs(true);
   }
 
-  function clearTaskLogFilter(key) {
-    if (key === 'range') matrixLogRange.value = [];
-    else if (key === 'scope') updateTaskLogFilters({ scope: 'online' });
-    else if (key === 'dates') {
-      const dates = recentLogDates();
-      updateTaskLogFilters({ startDate: dates.start, endDate: dates.end });
-    } else if (['taskid', 'taskname', 'taskstate'].includes(key)) updateTaskLogFilters({ [key]: '' });
-    else return;
-    return applyTaskLogFilters();
-  }
-
   // 自动更新只提示有新记录，保留用户正在查看的行和分页，避免新任务挤走点击目标。
   // 手动刷新/搜索才替换列表；查看后续页时仅设置提示，不重新查询第一页覆盖当前页。
   async function loadTaskLogs(resetPage = false, options = {}) {
@@ -154,7 +142,7 @@ export function useLogWorkspace({
     const serial = ++taskLogRequestSerial;
     const query = taskLogQueryParams();
     if (!buffering) {
-      // 不让变更后的筛选标签显示在上一次查询的结果上。
+      // 筛选变化后清除上一次查询结果，避免误读。
       if (resetPage && JSON.stringify(query) !== JSON.stringify(requestedTaskQuery)) {
         taskLogs.rows = [];
         taskLogs.loaded = false;
@@ -197,41 +185,9 @@ export function useLogWorkspace({
     }
   }
 
-  async function loadTaskIds() {
-    try {
-      taskLogs.ids = await api.taskIds();
-      markBackendHealthy('后端连接正常');
-    } catch (error) {
-      await handleRequestFailure(error, { toastTitle: '任务 ID 加载失败' });
-    }
-  }
-
   function resetTaskLogFilters() {
     matrixLogRange.value = [];
     updateTaskLogFilters(defaultTaskLogFilters());
-    return applyTaskLogFilters();
-  }
-
-  function setLogRange(days) {
-    const dates = recentDates(days);
-    matrixLogRange.value = [];
-    updateTaskLogFilters({ startDate: dates.start, endDate: dates.end });
-    return applyTaskLogFilters();
-  }
-
-  function expandedStartDate() {
-    const { startDate, endDate } = taskLogs.params;
-    if (matrixLogRange.value.length || !startDate || !endDate) return '';
-    const end = new Date(`${endDate}T00:00:00+08:00`);
-    if (Number.isNaN(end.getTime())) return '';
-    const start = recentDates(93, end).start;
-    return start < startDate ? start : '';
-  }
-
-  function expandTaskLogDates() {
-    const startDate = expandedStartDate();
-    if (!startDate) return;
-    updateTaskLogFilters({ startDate });
     return applyTaskLogFilters();
   }
 
@@ -324,14 +280,10 @@ export function useLogWorkspace({
   return {
     taskLogs,
     applyTaskLogRoute,
-    expandTaskLogDates,
-    clearTaskLogFilter,
     systemLogs,
     matrixLogRange,
     loadTaskLogs,
-    loadTaskIds,
     resetTaskLogFilters,
-    setLogRange,
     searchTaskLogs,
     setTaskLogPage,
     setTaskLogPageSize,

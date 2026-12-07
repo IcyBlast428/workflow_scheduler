@@ -1,21 +1,15 @@
 import secrets
 
-from app.bootstrap.timebase import business_now
-
-from flask import current_app, request, session
+from flask import current_app, g, request, session
 from flask_restful import Resource
 from werkzeug.security import check_password_hash
 from app.bootstrap.auth_sessions import create_session, revoke_session
-from app.bootstrap.permissions import user_record, check_login_limit, record_login_failure, identity
+from app.bootstrap.permissions import user_record, check_login_limit, record_login_failure
 from app.bootstrap.operations import audit
+from app.bootstrap.task_access import configuration as task_access_configuration
 
 from app.bootstrap.global_vars import error_msg, success_msg
-from app.settings import APP_AVATAR_URL, AUTH_ADMIN_PASSWORD_HASH, AUTH_ADMIN_USERNAME
-
-
-class TabrResource(Resource):
-    def options(self):
-        return {}, 204
+from app.settings import APP_AVATAR_URL, AUTH_ADMIN_USERNAME
 
 
 class login(Resource):
@@ -59,13 +53,15 @@ class logout(Resource):
 
 class info(Resource):
     def get(self):
+        username = g.identity['username']
+        role = g.identity['role']
         data = {
             'project': current_app.config.get('APP_NAME'),
             'avatar': APP_AVATAR_URL,
-            'introduction': '管理员控制台' if identity()['role'] == 'admin' else '任务查看工作区',
-            'name': identity()['username'],
-            'roles': [identity()['role']],
-            'task_access':__import__('app.bootstrap.task_access',fromlist=['configuration']).configuration(identity()['username']) if identity()['role']=='maintainer' else None,
+            'introduction': '管理员控制台' if role == 'admin' else '任务查看工作区',
+            'name': username,
+            'roles': [role],
+            'task_access': task_access_configuration(username) if role == 'maintainer' else None,
             'csrf_token': session.get('csrf_token'),
         }
         return success_msg(data)

@@ -1,6 +1,12 @@
 export const BUSINESS_TIMEZONE = 'Asia/Shanghai';
+const dateOptions = { timeZone: BUSINESS_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' };
+const dateFormatter = new Intl.DateTimeFormat('en-CA', dateOptions);
+const minuteOptions = { ...dateOptions, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+const minuteFormatter = new Intl.DateTimeFormat('en-CA', minuteOptions);
+const secondFormatter = new Intl.DateTimeFormat('en-CA', { ...minuteOptions, second: '2-digit' });
+
 export function businessDate(date = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: BUSINESS_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+  const parts = dateFormatter.formatToParts(date);
   const values = Object.fromEntries(parts.map(item => [item.type, item.value]));
   return `${values.year}-${values.month}-${values.day}`;
 }
@@ -10,7 +16,7 @@ export function recentDates(days = 7, date = new Date()) {
   return { start: businessDate(start), end };
 }
 export function businessDateTime(date = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-CA',{timeZone:BUSINESS_TIMEZONE,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(date);
+  const parts = minuteFormatter.formatToParts(date);
   const value = Object.fromEntries(parts.map(part => [part.type,part.value]));
   return `${value.year}-${value.month}-${value.day}T${value.hour}:${value.minute}`;
 }
@@ -24,10 +30,7 @@ export function timestamp(value) {
 export function displayDateTime(value, fallback = '—') {
   const instant = timestamp(value);
   if (!Number.isFinite(instant)) return value ? String(value) : fallback;
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: BUSINESS_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(instant));
+  const parts = secondFormatter.formatToParts(instant);
   const date = Object.fromEntries(parts.map(part => [part.type, part.value]));
   return `${date.year}-${date.month}-${date.day} ${date.hour}:${date.minute}:${date.second}`;
 }

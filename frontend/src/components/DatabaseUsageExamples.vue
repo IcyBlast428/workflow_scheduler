@@ -29,5 +29,5 @@ async function copy() {
 }
 </script>
 <style scoped>
-.database-usage-examples{display:grid;gap:14px;min-width:0}.database-usage-examples h3,.database-usage-examples p{margin:0;overflow-wrap:anywhere}.examples-heading{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}.database-usage-examples label{display:grid;gap:8px;max-width:340px;min-width:0}.database-usage-examples pre{margin:0;padding:16px;border-radius:var(--radius-md,12px);background:var(--surface-inset,rgba(0,0,0,.2));border:1px solid var(--border);white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;font-size:12px;line-height:1.7}.database-usage-examples :deep(code){font:inherit}
+.database-usage-examples{display:grid;gap:14px;min-width:0}.database-usage-examples h3,.database-usage-examples p{margin:0;overflow-wrap:anywhere}.examples-heading{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}.database-usage-examples label{display:grid;gap:8px;max-width:340px;min-width:0}.database-usage-examples pre{margin:0;padding:16px;border-radius:var(--radius-md,12px);background:var(--panel-soft);border:1px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;font-size:12px;line-height:1.7}.database-usage-examples :deep(code){font:inherit}
 </style>

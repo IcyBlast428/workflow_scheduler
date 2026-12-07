@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from scripts.frontend_assets import verify_bundle
 from scripts.service_config import read_environment, serialize_environment
 
 PROJECT = Path('/data/workflow_scheduler')
@@ -219,27 +220,13 @@ def ready(python, project=ROOT):
 
 def verify_frontend(project=ROOT):
     """Also check source/Git installs without a release manifest before mutation."""
-    dist = project/'app/dist'
-    def asset(name):
-        path = PurePosixPath(name)
-        if (not name or path.is_absolute() or '..' in path.parts or '\\' in name or ':' in name
-                or not (dist/name).resolve().is_relative_to(dist.resolve())
-                or not (dist/name).is_file()):
-            raise ValueError('前端资源缺失或路径无效：' + name + '；请使用同一版本的完整 app/dist，无需在生产运行 npm。')
-    for name in ('index.html', '.vite/manifest.json', 'unsupported-browser.html'):
-        asset(name)
-    try:
-        manifest = json.loads((dist/'.vite/manifest.json').read_text(encoding='utf-8'))
-        if not isinstance(manifest, dict) or not manifest:
-            raise ValueError('empty manifest')
-        for item in manifest.values():
-            for name in [item['file'], *item.get('css', []), *item.get('assets', [])]:
-                asset(name)
-            for reference in [*item.get('imports', []), *item.get('dynamicImports', [])]:
-                if reference not in manifest:
-                    raise ValueError('missing chunk reference')
-    except (KeyError, TypeError, json.JSONDecodeError) as exc:
-        raise ValueError('前端构建清单无效，请使用同一版本的完整 app/dist。') from exc
+    dist = (project/'app/dist').resolve()
+
+    def exists(name):
+        path = dist/name
+        return path.resolve().is_relative_to(dist) and path.is_file()
+
+    verify_bundle(lambda name: (dist/name).read_bytes(), exists)
     print('前端构建资源检查通过。')
 
 
@@ -250,11 +237,11 @@ def install(args):
     if not args.skip_dependencies:
         print('[2/5] 从内网索引或离线目录安装锁定依赖', flush=True)
         run([python, '-m', 'pip', '--disable-pip-version-check', 'install', *pip_options(args.index_url, args.wheelhouse), '-r', ROOT/'requirements-linux-py312.lock'], env=pip_environment())
-    run([python, '-m', 'pip', 'check'])
     if Path(sys.prefix).resolve() != (ROOT/'.venv').resolve():
         # Resume inside the new environment; do not install or alter system Python.
         # exec closes the non-inheritable lock descriptor before the new process locks.
         os.execv(str(python), [str(python), __file__, 'install', '--skip-dependencies'])
+    run([python, '-m', 'pip', 'check'])
     print('[3/5] 设置管理员与 Nacos / GaussDB 配置', flush=True)
     for folder in ('data', 'logs'):
         (ROOT/folder).mkdir(exist_ok=True, mode=0o700)

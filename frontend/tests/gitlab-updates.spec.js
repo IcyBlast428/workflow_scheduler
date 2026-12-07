@@ -16,7 +16,8 @@ test('login reminder opens real GitLab diff review, read state persists and mobi
   await page.getByRole('button', { name: '查看代码差异', exact: true }).click();
   await expect(page).toHaveURL(/#gitlab$/);
   await expect(page.locator('.gitlab-update-row')).toHaveCount(3);
-  await expect(page.getByLabel('代码差异审查')).toContainText('待合并：feature/report');
+  await expect(page.getByLabel('代码差异审查')).toContainText('待合并 · feature/report');
+  await expect(page.locator('.gitlab-status')).toContainText(/最近检查 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?![.\d])/);
   await expect(page.getByLabel('文件差异')).toContainText('+new-platform');
   await expect(page.getByRole('link', { name: '去 GitLab 查看合并请求' })).toHaveAttribute('href', /source_branch=feature%2Freport/);
   await expect(page.getByRole('link', { name: '在 GitLab 查看完整差异' })).toHaveAttribute('href', new RegExp('b{40}\\.\\.\\.c{40}'));
@@ -62,4 +63,36 @@ test('ordinary users receive neither code reminders nor protected GitLab data', 
   await expect(page.getByRole('button', { name: /代码更新/ })).toHaveCount(0);
   expect(protectedCalls).toEqual([]);
   expect((await page.request.get('/api/admin/gitlab-updates/state')).status()).toBe(403);
+});
+
+test('a maintainer with publish access sees scoped task changes without admin GitLab requests', async ({ page }) => {
+  const adminCalls = [];
+  page.on('request', request => {
+    if (request.url().includes('/api/admin/gitlab-updates')) adminCalls.push(request.url());
+  });
+  await page.route('**/api/user/info', async route => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const json = await response.json();
+    json.data.task_access = { capabilities: ['publish'] };
+    return route.fulfill({ response, json });
+  });
+  await page.route('**/api/taskinfo/packages/gitlab', route => route.fulfill({ json: { code: 20000, data: {
+    enabled: true, complete: true, checked_at: '2026-12-07 21:00:00.123456789',
+    items: [
+      { id: 'update', kind: 'update', pid: 'acceptance__slow', task_name: '已授权任务', group_name: 'acceptance', folder_name: 'slow' },
+      { id: 'recover', kind: 'recover', pid: 'acceptance__old', task_name: '待恢复任务', group_name: 'acceptance', folder_name: 'old' },
+    ],
+  } } }));
+  await login(page, 'browser-maintainer');
+  await page.getByRole('navigation', { name: '工作区导航' }).getByRole('button', { name: '代码更新', exact: true }).click();
+  const tasks = page.getByRole('region', { name: '待审查任务', exact: true });
+  await expect(tasks.getByRole('heading', { name: '已授权任务' })).toBeVisible();
+  await expect(tasks.getByRole('button', { name: '审查并发布', exact: true })).toBeVisible();
+  await expect(tasks.getByText('仅管理员可恢复')).toBeVisible();
+  await expect(tasks.getByRole('button', { name: '恢复原任务', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '立即检查', exact: true })).toHaveCount(0);
+  await expect(page.locator('.gitlab-settings')).toHaveCount(0);
+  await expect(page.locator('.gitlab-status')).toHaveText('最近检查 2026-12-07 21:00:00');
+  expect(adminCalls).toEqual([]);
 });

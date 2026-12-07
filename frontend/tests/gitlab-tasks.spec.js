@@ -3,15 +3,16 @@ import { test, expect } from '@playwright/test';
 test('GitLab task discovery, publication, marked updates and confirmed deletion', async ({page}) => {
   test.setTimeout(100000);
   const faults = []; page.on('pageerror', error => faults.push(error.message));
-  await page.goto('/#tasks');
+  await page.goto('/#gitlab');
   await page.getByLabel('用户名', {exact:true}).fill('admin');
   await page.getByLabel('密码', {exact:true}).fill('browser-test-password');
   await page.getByRole('button', {name:'登录',exact:true}).click();
-  const changesEntry = page.getByRole('button', {name:'查看连接与检查状态',exact:true});
-  const changes = page.getByRole('dialog', {name:'GitLab 连接与检查状态',exact:true});
-  await changesEntry.click();
-  const card = changes.locator('.new-task-card').filter({hasText:'git_new'});
-  await expect(card).toContainText('新任务 · 待发布');
+  const navigation = page.getByRole('navigation', { name: '工作区导航' });
+  const updatesEntry = navigation.getByRole('button', { name: '代码更新', exact: true });
+  const tasksEntry = navigation.getByRole('button', { name: '任务列表', exact: true });
+  const changes = page.getByRole('region', { name: '待审查任务', exact: true });
+  const card = changes.locator('.gitlab-task-row').filter({hasText:'git_new'});
+  await expect(card).toContainText('待发布');
   await page.screenshot({path:'../data/gitlab-task-new.png',fullPage:true});
   await card.getByRole('button', {name:'审查并发布',exact:true}).click();
   const dialog = page.getByRole('dialog', {name:'任务代码版本',exact:true});
@@ -59,6 +60,7 @@ test('GitLab task discovery, publication, marked updates and confirmed deletion'
   };
   await publish();
   await dialog.getByRole('button', {name:'关闭',exact:true}).click();
+  await tasksEntry.click();
   const row = page.locator('.task-table tbody tr').filter({hasText:taskId});
   await expect(row).toContainText('平台报表任务');
   await expect(row).toContainText('未配置');
@@ -68,16 +70,17 @@ test('GitLab task discovery, publication, marked updates and confirmed deletion'
   await expect(page.locator('.execution-output')).toContainText('GITLAB_V1');
   await page.locator('.execution-modal').getByTitle('关闭').click();
   const headers = {'X-CSRF-Token': await page.evaluate(() => sessionStorage.getItem('wfs_csrf_token'))};
-  const change = async action => {
+  const change = async (action, status, actionLabel) => {
     expect((await page.request.post('/api/admin/fixture/gitlab', {headers,data:{action}})).status()).toBe(200);
-    await changesEntry.click();
-    const refresh = changes.getByRole('button', {name:'刷新列表',exact:true});
+    await updatesEntry.click();
+    const refresh = page.getByRole('button', {name:'刷新列表',exact:true});
     await refresh.click();
-    await expect(refresh).toBeEnabled();
-    await changes.getByRole('button', {name:'关闭',exact:true}).click();
+    await expect(card).toContainText(status);
+    await expect(card.getByRole('button', {name:actionLabel,exact:true})).toBeEnabled();
+    await tasksEntry.click();
   };
   try {
-    await change('update');
+    await change('update', '待更新', '审查并发布');
     await expect(row.locator('.task-change-badge')).toContainText('GitLab 有更新');
     await row.locator('.task-change-badge').click();
     await dialog.getByRole('button', {name:'获取 GitLab 版本并查看差异',exact:true}).click();
@@ -89,7 +92,7 @@ test('GitLab task discovery, publication, marked updates and confirmed deletion'
     await page.setViewportSize({width:1440,height:1000});
     await publish();
     await dialog.getByRole('button', {name:'关闭',exact:true}).click();
-    await change('delete');
+    await change('delete', '待删除', '查看删除变更');
     await expect(row.locator('.task-change-badge')).toContainText('GitLab 已删除');
     await row.locator('.task-change-badge').click();
     await dialog.getByRole('button', {name:'确认删除任务',exact:true}).click();

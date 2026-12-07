@@ -1,4 +1,4 @@
-from app.api.user.views import *
+from app.api.user.views import health, info, login, logout, ready
 
 
 def user_api(api):

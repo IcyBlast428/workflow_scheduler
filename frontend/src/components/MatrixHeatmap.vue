@@ -14,3 +14,32 @@ const limit = ref(50), rows = computed(() => heatmapRows(props.data,limit.value)
 const labels = {success:'成功',failed:'异常',running:'执行中或等待',cancelled:'已取消'};
 watch(() => props.data.date,() => limit.value = 50);
 </script>
+
+<style scoped>
+:global(:root[data-theme='light'] .heatmap-panel) {
+  --heatmap-success-bg: #dcefe3;
+  --heatmap-success-ink: #176648;
+  --heatmap-failed-bg: #f8dfe4;
+  --heatmap-failed-ink: #8e243b;
+  --heatmap-running-bg: #f7ebcc;
+  --heatmap-running-ink: #624b13;
+  --heatmap-cancelled-bg: #e3ebf1;
+  --heatmap-cancelled-ink: #40556b;
+}
+.heatmap-cell[data-status='success'] {
+  background: var(--heatmap-success-bg, #1c8261);
+  color: var(--heatmap-success-ink, white);
+}
+.heatmap-cell[data-status='failed'] {
+  background: var(--heatmap-failed-bg, #b33850);
+  color: var(--heatmap-failed-ink, white);
+}
+.heatmap-cell[data-status='running'] {
+  background: var(--heatmap-running-bg, #846b1d);
+  color: var(--heatmap-running-ink, white);
+}
+.heatmap-cell[data-status='cancelled'] {
+  background: var(--heatmap-cancelled-bg, #526674);
+  color: var(--heatmap-cancelled-ink, white);
+}
+</style>

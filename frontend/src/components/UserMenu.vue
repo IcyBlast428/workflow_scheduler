@@ -11,7 +11,7 @@
       <svg class="menu-chevron" :class="{ expanded: open }" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
     </button>
     <Teleport to="body">
-    <div v-if="open" id="account-menu" ref="dropdown" v-glass class="user-dropdown glass-surface glass-floating" :style="menuPosition" role="menu" :aria-label="`${name} 账户操作`" @focusout="onFocusOut" @keydown="onKeydown">
+    <div v-if="open" id="account-menu" ref="dropdown" class="user-dropdown glass-surface glass-floating" :style="menuPosition" role="menu" :aria-label="`${name} 账户操作`" @focusout="onFocusOut" @keydown="onKeydown">
       <div class="user-dropdown-heading" role="presentation"><strong>{{ name }}</strong><span>当前登录账户</span></div>
       <template v-if="admin">
         <button v-for="item in entries" :key="item.id" class="user-menu-item account-navigation" type="button" role="menuitem" :aria-current="current === item.id || item.id === 'admin' && ['connections','repository'].includes(current) ? 'page' : undefined" @click="navigate(item.id)">{{ item.label }}</button>

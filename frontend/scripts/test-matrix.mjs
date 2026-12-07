@@ -35,21 +35,37 @@ const below=createPerspectiveProjection(box,{...defaultCamera(),pitch:270},1400,
 assert.ok(above.facing([0,0,0],[0,1,0]));assert.equal(above.facing([0,0,0],[0,-1,0]),false);
 assert.ok(below.facing([0,0,0],[0,-1,0]));assert.equal(below.facing([0,0,0],[0,1,0]),false);
 // Exercise the actual pointer handlers, including modifier gating and menu suppression.
-const frames=new Map(), handlers=new Map();let frameId=0,drawn=[],resizeCallback;
+const frames=new Map(), handlers=new Map();let frameId=0,drawn=[],resizeCallback,themeChanged,themeObserverDisconnected;
 globalThis.requestAnimationFrame=callback=>{frames.set(++frameId,callback);return frameId;};
 globalThis.cancelAnimationFrame=id=>frames.delete(id);
 globalThis.document={documentElement:{dataset:{theme:'dark'}}};
 globalThis.window={devicePixelRatio:1};
-globalThis.getComputedStyle=()=>({getPropertyValue:()=>''});
+globalThis.getComputedStyle=()=>({getPropertyValue:name=>
+  name==='--matrix-label' && document.documentElement.dataset.theme==='light' ? '#f8f5ed' : ''});
 globalThis.ResizeObserver=class {constructor(callback){resizeCallback=callback;}observe(){resizeCallback();}disconnect(){}};
-globalThis.MutationObserver=class {observe(){}disconnect(){}};
-const context=new Proxy({measureText:text=>({width:text.length*7})},{get(target,key){return target[key] || ((...args)=>{if(['moveTo','lineTo'].includes(key))drawn.push([key,...args]);});}});
+globalThis.MutationObserver=class {
+  constructor(callback) { themeChanged=callback; }
+  observe(target, options) {
+    assert.equal(target,document.documentElement);
+    assert.deepEqual(options.attributeFilter,['data-theme']);
+  }
+  disconnect() { themeObserverDisconnected=true; }
+};
+const context=new Proxy({measureText:text=>({width:text.length*7})},{get(target,key){return target[key] || ((...args)=>{
+  if(['moveTo','lineTo'].includes(key)) drawn.push([key,...args]);
+  if(key==='fillRect') drawn.push([key,target.fillStyle]);
+});}});
 const fakeCanvas={getContext:()=>context,getBoundingClientRect:()=>({width:1400,height:700,left:0,top:0}),setPointerCapture(){},hasPointerCapture:()=>false,releasePointerCapture(){},addEventListener:(event,handler)=>handlers.set(event,handler),removeEventListener:event=>handlers.delete(event)};
 let clicked=null;
 const scene=createMatrixScene(fakeCanvas,value=>{clicked=value;});
 const sample={tasks,date:'2026-10-01',server_time:'2026-10-01 13:30:00',records:[{pid:'0-000',key:'sample',time:'2026-10-01 12:00:00',status:'success'}],active:[],pending:[]};
 const flush=()=>{drawn=[];for(const [id,fn] of [...frames]){frames.delete(id);fn();}return JSON.stringify(drawn);};
 scene.update(sample,'',false,'');const original=flush();
+assert.match(original,/#202d3d/,'Dark theme supplies the canvas labels');
+document.documentElement.dataset.theme='light';themeChanged();
+assert.match(flush(),/#f8f5ed/,'Switching themes repaints the mounted canvas');
+document.documentElement.dataset.theme='dark';themeChanged();
+assert.equal(flush(),original,'Theme switches retain the existing data and camera');
 const event=(overrides={})=>({pointerId:1,button:0,clientX:400,clientY:300,altKey:false,preventDefault(){},...overrides});
 handlers.get('pointerdown')(event());handlers.get('pointermove')(event({clientX:600}));handlers.get('pointerup')(event({clientX:600}));
 scene.update(sample,'',false,'');assert.equal(flush(),original,'Ordinary drag must not move camera');
@@ -75,6 +91,7 @@ handlers.get('pointerdown')(event({button:2}));blocked=false;handlers.get('conte
 scene.restore();scene.keyboard({altKey:true,key:'+',preventDefault(){}});assert.ok(scene.getCamera().zoom>1);
 scene.keyboard({altKey:true,key:'-',preventDefault(){}});assert.ok(Math.abs(scene.getCamera().zoom-1)<1e-10);
 scene.dispose();assert.equal(handlers.size,0,'Unmount must release all pointer handlers');
+assert.equal(themeObserverDisconnected,true,'Unmount must disconnect the theme observer');
 const horizontal=createTimelineProjection(sceneBounds,defaultCamera(),1400,700);
 const timeStart=horizontal.project(0,0,0),timeEnd=horizontal.project(0,7,0);
 assert.ok(timeEnd[0]>timeStart[0] && Math.abs(timeEnd[0]-timeStart[0])>4*Math.abs(timeEnd[1]-timeStart[1]),'Time advances predominantly left to right in the default panorama');

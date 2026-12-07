@@ -10,7 +10,7 @@ async function login(page, hash) {
 
 const box = locator => locator.boundingBox();
 
-test('execution log columns remember desktop and phone choices', async ({ page }) => {
+test('execution history keeps a focused table on desktop and mobile', async ({ page }) => {
   const record = {
     id: 'acceptance__slow',
     logid: 'fixture-log',
@@ -32,97 +32,91 @@ test('execution log columns remember desktop and phone choices', async ({ page }
   await login(page, 'taskLogs');
 
   const workspace = page.locator('.execution-records-pane');
-  const desktop = workspace.locator('.log-table-desktop');
-  const picker = workspace.locator('.column-picker');
-  const trigger = picker.getByText('显示列', { exact: true });
-  const options = picker.getByRole('group', { name: '显示列', exact: true });
-  const groupHeader = desktop.getByRole('columnheader', { name: '组名', exact: true });
-  await expect(groupHeader).toBeVisible();
-  await expect(desktop.getByRole('cell', { name: '2026-11-18 07:28:58', exact: true })).toBeVisible();
-  await expect(desktop.getByRole('cell', { name: '2026-11-18 07:28:59', exact: true })).toBeVisible();
-  await trigger.click();
-  await options.getByLabel('组名', { exact: true }).uncheck();
-  await expect(groupHeader).toHaveCount(0);
-  await expect(desktop.getByRole('button', { name: '详情', exact: true })).toBeVisible();
-
-  await page.reload();
-  await expect(desktop.getByRole('columnheader', { name: '任务名称', exact: true })).toBeVisible();
-  await expect(groupHeader).toHaveCount(0);
-  await trigger.click();
-  await expect(options.getByLabel('组名', { exact: true })).not.toBeChecked();
-  await trigger.click();
+  const table = workspace.getByRole('table', { name: '执行记录' });
+  const row = table.getByRole('row').filter({ hasText: record.name });
+  const detail = row.getByRole('button', { name: '详情', exact: true });
+  await expect(table.getByRole('columnheader')).toHaveText(['任务名称', '状态', '结束时间', '耗时', '操作']);
+  await expect(row.getByRole('cell', { name: '2026-11-18 07:28:59', exact: true })).toBeVisible();
+  await expect(row.getByRole('cell', { name: /^1(?: 秒)?$/ })).toBeVisible();
+  await expect(workspace.getByText('显示列', { exact: true })).toHaveCount(0);
+  await expect(detail).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const card = workspace.getByRole('button', { name: /执行记录示例.*详情/ });
-  await expect(card).toContainText('成功');
-  await expect(card).not.toContainText('验收组');
-  await expect(card).toContainText('结束 2026-11-18 07:28:59');
-  await expect(card).not.toContainText('.769494');
-  await trigger.click();
-  await options.getByLabel('组名', { exact: true }).check();
-  await options.getByLabel('状态', { exact: true }).uncheck();
-  await page.reload();
-  await expect(card).toContainText('验收组');
-  await expect(card).not.toContainText('成功');
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await expect(row.getByText('成功', { exact: true })).toBeVisible();
+  await expect(row.getByText(/2026-11-18 07:28:59/)).toBeVisible();
+  await expect(row).not.toContainText('.769494');
+  await expect(row).not.toContainText('验收组');
+  await expect(detail).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   const detailRequest = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/taskLogDetail'));
-  await card.click();
+  await detail.click();
   await expect(page.getByRole('dialog')).toContainText('执行详情验收');
   expect(new URL((await detailRequest).url()).searchParams.get('end_time')).toBe(record.datetime);
   await page.keyboard.press('Escape');
-
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(desktop.getByRole('columnheader', { name: '状态', exact: true })).toBeVisible();
-  await expect(groupHeader).toHaveCount(0);
+  await expect(detail).toBeFocused();
 });
 
-test('execution log date filters stay together with equal widths and reachable actions', async ({ page }) => {
+test('execution history keeps essential filters visible and supports archive searches', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
+  const requests = [];
+  page.on('request', request => requests.push(new URL(request.url()).pathname));
+  await page.route('**/api/taskinfo/taskLogs?**', route => route.fulfill({
+    json: { code: 20000, data: { data: [], total: 0 } },
+  }));
   await login(page, 'taskLogs');
   const form = page.locator('.filter-grid.logs');
-  const shortcuts = page.locator('.log-shortcuts');
-  const dateActions = shortcuts.getByRole('group', { name: '快捷日期范围' });
-  const chips = page.getByRole('group', { name: '当前筛选', exact: true });
-  const tools = page.locator('.log-results-tools');
-  const loading = page.locator('.execution-records-pane .loading-status');
+  const name = form.getByLabel('任务名称', { exact: true });
+  const state = form.getByLabel('执行状态', { exact: true });
+  const start = form.getByLabel('开始日期', { exact: true });
+  const end = form.getByLabel('结束日期', { exact: true });
+  const scope = form.getByLabel('查询范围', { exact: true });
+  const taskId = form.getByLabel('任务编号', { exact: true });
+  const search = form.getByRole('button', { name: '搜索', exact: true });
+  const clear = form.getByRole('button', { name: '清空', exact: true });
   await expect(form).toBeVisible();
-  await dateActions.getByRole('button', { name: '最近 30 天', exact: true }).click();
-  await expect(chips.getByRole('button', { name: '清除日期范围' })).toBeVisible();
-  await expect(loading).toHaveAttribute('aria-busy', 'false');
+  await expect(scope).toBeHidden();
+  await expect(taskId).toBeHidden();
+  await expect(page.getByRole('group', { name: '快捷日期范围' })).toHaveCount(0);
   for (const width of [1440, 1024, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 1000 });
-    const start = await box(form.locator('#task-log-start'));
-    const end = await box(form.locator('#task-log-end'));
-    const shortcutsBounds = await box(shortcuts);
-    const dateActionBounds = await box(dateActions);
-    const actions = await box(form.locator('.filter-actions'));
-    const search = await box(form.getByRole('button', { name: '搜索', exact: true }));
-    const clear = await box(form.getByRole('button', { name: '清空', exact: true }));
-    const chip = await box(chips.getByRole('button', { name: '清除日期范围' }));
-    const formBounds = await box(form);
-    const toolsBounds = await box(tools);
-    expect(Math.abs(start.width - end.width)).toBeLessThan(1);
-    if (width > 350) {
-      expect(Math.abs(start.y - end.y)).toBeLessThan(1);
-      expect(end.x - start.x - start.width).toBeGreaterThanOrEqual(12);
-    } else {
-      expect(end.y).toBeGreaterThanOrEqual(start.y + start.height);
-    }
-    expect(dateActionBounds.y - shortcutsBounds.y).toBeGreaterThanOrEqual(10);
-    expect(shortcutsBounds.y + shortcutsBounds.height - dateActionBounds.y - dateActionBounds.height).toBeGreaterThanOrEqual(10);
-    expect(search.y - end.y - end.height).toBeGreaterThanOrEqual(14);
-    expect(clear.x - search.x - search.width).toBeGreaterThanOrEqual(10);
-    expect(chip.y - formBounds.y - formBounds.height).toBeGreaterThanOrEqual(10);
-    expect(toolsBounds.y - chip.y - chip.height).toBeLessThanOrEqual(12);
-    expect((await box(loading)).height).toBeLessThanOrEqual(4);
-    for (const bounds of [start, end, actions, dateActionBounds, chip]) {
+    for (const control of [name, state, start, end, search, clear]) {
+      await expect(control).toBeVisible();
+      const bounds = await box(control);
       expect(bounds.x).toBeGreaterThanOrEqual(0);
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await expect(form.getByRole('button', { name: '搜索', exact: true })).toBeEnabled();
-    await expect(form.getByRole('button', { name: '清空', exact: true })).toBeEnabled();
   }
+
+  await form.getByText('更多筛选', { exact: true }).click();
+  await scope.selectOption('archive');
+  await taskId.fill('acceptance__slow');
+  await name.fill('验收');
+  await state.selectOption('失败');
+  await start.fill('2026-11-17');
+  await end.fill('2026-11-18');
+  const matchRequest = predicate => page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/taskinfo/taskLogs' && predicate(url.searchParams);
+  });
+  const archiveRequest = matchRequest(params => params.get('scope') === 'archive');
+  await search.click();
+  const params = new URL((await archiveRequest).url()).searchParams;
+  expect(params.get('taskid')).toBe('acceptance__slow');
+  expect(params.get('taskname')).toBe('验收');
+  expect(params.get('taskstate')).toBe('失败');
+  expect(params.getAll('datetimeval[]')).toEqual(['2026-11-17', '2026-11-18']);
+  await expect(page).toHaveURL(/scope=archive/);
+  await expect(page.getByRole('group', { name: '当前筛选' })).toHaveCount(0);
+
+  const onlineRequest = matchRequest(params => params.get('scope') === 'online' && !params.has('taskid'));
+  await clear.click();
+  const reset = new URL((await onlineRequest).url()).searchParams;
+  expect(reset.has('taskname')).toBe(false);
+  expect(reset.has('taskstate')).toBe(false);
+  await expect(name).toBeEmpty();
+  await expect(state).toHaveValue('');
+  expect(requests).not.toContain('/api/taskinfo/taskids');
 });
 
 test('platform settings loading feedback stays compact and preserves navigation position', async ({ page }) => {

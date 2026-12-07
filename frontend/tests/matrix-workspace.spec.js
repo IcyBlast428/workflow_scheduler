@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test';
-async function login(page,hash='matrix',name='admin'){
+async function login(page,hash='matrix?tab=recent',name='admin'){
  await page.goto('/#'+hash);await page.getByLabel('用户名',{exact:true}).fill(name);await page.getByLabel('密码',{exact:true}).fill('browser-test-password');await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('.app-shell')).toBeVisible();
 }
 const ok=data=>({code:20000,data});
@@ -24,8 +24,14 @@ test('recent results group columns horizontally, preserve selection and buffer h
  await chart.getByRole('button',{name:'查看任务历史',exact:true}).click();await expect(page.getByLabel('任务编号',{exact:true})).toHaveValue('task-0');await expect(page).toHaveURL(/#matrix\?.*tab=logs/);
  await page.getByRole('button',{name:'最近结果',exact:true}).click();await expect(chart.locator('.recent-selection')).toContainText('任务_01');await expect.poll(()=>scroll.evaluate(el=>el.scrollLeft)).toBe(position);
  await page.getByRole('button',{name:'执行记录',exact:true}).click();
- await page.getByRole('button',{name:'清除任务编号',exact:true}).click();
- await expect(page.getByLabel('任务编号',{exact:true})).toHaveValue('');await expect(page.getByLabel('查询范围',{exact:true})).toHaveValue('all');
+ const logs = page.locator('.execution-records-pane');
+ const taskId = logs.getByLabel('任务编号', { exact: true });
+ if (!await taskId.isVisible()) await logs.getByText('更多筛选', { exact: true }).click();
+ await taskId.fill('');
+ await logs.getByRole('button', { name: '搜索', exact: true }).click();
+ await expect(page).toHaveURL(/scope=all/);
+ await expect(page).not.toHaveURL(/taskid=/);
+ await expect(logs.getByLabel('查询范围', { exact: true })).toHaveValue('all');
  await page.getByRole('button',{name:'最近结果',exact:true}).click();
  await scroll.evaluate(el=>el.scrollLeft=0);await chart.locator('.recent-task').first().locator('.recent-cell').last().focus();
  stage=1;await page.clock.fastForward(5001);await expect(chart.getByRole('button',{name:'有新的执行结果 · 更新图表'})).toBeVisible();await expect(chart.locator('.recent-task').first().locator('.recent-cell').last()).toHaveClass(/failed/);
@@ -94,7 +100,12 @@ test('completed results are buffered on log pages and explicit update returns to
 });
 
 test('viewer can read recent results and cannot access matrix queue controls',async({page})=>{
- await login(page,'matrix?tab=queue','browser-viewer');await expect(page.locator('.recent-executions')).toBeVisible();const tabs=page.getByRole('navigation',{name:'任务执行分栏'});await expect(tabs.getByRole('button',{name:'执行队列',exact:true})).toHaveCount(0);await tabs.getByRole('button',{name:'执行记录',exact:true}).click();await expect(page.getByLabel('查询范围',{exact:true})).toBeVisible();const recent=await page.request.get('/api/taskinfo/matrix-recent');expect(recent.status()).toBe(200);expect((await recent.json()).data.limit).toBe(25);expect((await page.request.get('/api/admin/operational/dispatch')).status()).toBe(403);
+ await login(page,'matrix?tab=queue','browser-viewer');await expect(page.locator('.recent-executions')).toBeVisible();const tabs=page.getByRole('navigation',{name:'任务执行分栏'});await expect(tabs.getByRole('button',{name:'执行队列',exact:true})).toHaveCount(0);await tabs.getByRole('button',{name:'执行记录',exact:true}).click();
+ const logs = page.locator('.execution-records-pane');
+ await expect(logs.getByLabel('任务名称', { exact: true })).toBeVisible();
+ await logs.getByText('更多筛选', { exact: true }).click();
+ await expect(logs.getByLabel('查询范围', { exact: true })).toBeVisible();
+ const recent=await page.request.get('/api/taskinfo/matrix-recent');expect(recent.status()).toBe(200);expect((await recent.json()).data.limit).toBe(25);expect((await page.request.get('/api/admin/operational/dispatch')).status()).toBe(403);
  expect((await page.request.get('/api/taskinfo/matrix-recent?limit=50')).status()).toBe(400);
  for(const limit of [10,25]){const response=await page.request.get(`/api/taskinfo/matrix-recent?limit=${limit}`);expect(response.status()).toBe(200);expect((await response.json()).data.limit).toBe(limit);}
 });

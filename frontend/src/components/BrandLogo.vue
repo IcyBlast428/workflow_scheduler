@@ -1,5 +1,5 @@
 <template>
-  <div v-glass class="brand-mark graphic-brand" role="img" aria-label="任务调度：时钟与任务节点">
+  <div class="brand-mark graphic-brand" role="img" aria-label="任务调度：时钟与任务节点">
     <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
       <defs>
         <linearGradient :id="`${markId}-metal`" x1="10" y1="8" x2="35" y2="38" gradientUnits="userSpaceOnUse">

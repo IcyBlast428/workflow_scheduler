@@ -40,7 +40,7 @@ def publish():
     try:
         from app.api.task.views import _event_snapshot
         from app.bootstrap.operations import service_state
-        from app.bootstrap.system_metrics import recent_task_starts
+        from app.bootstrap.system_metrics import cpu_monitor_current, recent_task_starts
         from app.bootstrap.task_loader import discover_task_specs
         specs = discover_task_specs(max_age=TASK_DESCRIPTION_MAX_AGE_SECONDS)
         value = _event_snapshot(specs)
@@ -48,7 +48,7 @@ def publish():
         active = [item for item in starts if not item.get('end_time')]
         completed = [item for item in starts if item.get('end_time')][-1000:]
         value.update(schema=1, published_at=business_now().isoformat(' '), service=service_state(),
-                     task_starts=active+completed)
+                     task_starts=active+completed, resource_usage=cpu_monitor_current())
         destination = snapshot_path()
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_suffix('.tmp')

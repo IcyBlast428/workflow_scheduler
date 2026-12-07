@@ -25,9 +25,11 @@ class RuntimeReadModelTests(unittest.TestCase):
             resolve.assert_called_once_with(root, entry.name)
 
     def test_runtime_snapshot_reuses_task_descriptions_until_invalidated(self):
+        metrics = {'current': 12, 'current_memory': 50, 'warning': ''}
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(runtime_snapshot, 'snapshot_path', return_value=Path(directory) / 'state.json'), \
                 patch('app.settings.WFS_ENABLE_SCHEDULER', True), \
+                patch('app.bootstrap.system_metrics.cpu_monitor_current', return_value=metrics), \
                 patch.object(task_loader, '_discover_task_specs', side_effect=[[{'pid': 'old'}], [{'pid': 'new'}]]) as discover, \
                 patch.object(task_loader, 'time') as clock, \
                 patch.object(views, '_event_snapshot', side_effect=lambda specs: {'tasks': specs}):
@@ -42,6 +44,7 @@ class RuntimeReadModelTests(unittest.TestCase):
             self.assertEqual(discover.call_count, 2)
             state = json.loads(runtime_snapshot.snapshot_path().read_text(encoding='utf-8'))
         self.assertEqual(state['tasks'], [{'pid': 'new'}])
+        self.assertEqual(state['resource_usage'], metrics)
 
     def test_task_options_read_one_consistent_task_snapshot(self):
         specs = [{'pid': 'z', 'task_name': '任务 Z', 'folder_name': 'folder-z'},
@@ -100,14 +103,15 @@ class RuntimeReadModelTests(unittest.TestCase):
     def test_web_status_queries_use_read_model_and_fall_back_when_missing(self):
         client = create_app().test_client()
         client.post('/api/user/login', json={'username':'admin','password':'test-password'})
+        current = {'current': 12, 'current_memory': 50, 'warning': '资源历史采样暂不可用'}
         data = {'tasks':[{'id':'testJob__test_job1','state':'true','pending':True,'running_instances':1,'next_run_time':'2030-01-01 10:00:00'}],
-                'scheduler':{'enabled':True,'job_count':1}, 'server_time':str(business_now()), 'logs':{}, 'task_starts':[]}
-        metrics = {'samples': [], 'cursor': '', 'incremental': False, 'current': 12,
-                   'current_memory': 50, 'sample_interval_seconds': 5, 'retention_hours': 6,
-                   'warning': '资源历史采样暂不可用'}
+                'scheduler':{'enabled':True,'job_count':1}, 'server_time':str(business_now()), 'logs':{},
+                'task_starts':[], 'resource_usage': current}
+        metrics = {**current, 'samples': [], 'cursor': '', 'incremental': False,
+                   'sample_interval_seconds': 5, 'retention_hours': 6}
         with patch.object(views, 'WFS_ENABLE_SCHEDULER', False), patch.object(views, 'WFS_SCHEDULER_CONTROL_URL', 'http://control'), \
                 patch.object(runtime_snapshot, 'read_snapshot', return_value=data), \
-                patch.object(views, 'cpu_monitor_snapshot', return_value=metrics), \
+                patch.object(views, 'cpu_monitor_snapshot', return_value=metrics) as full_metrics, \
                 patch.object(views, '_proxy_scheduler_resource', side_effect=AssertionError('query reached control thread')):
             state = client.get('/api/taskinfo/state').json['data']
             row = next(item for item in state['items'] if item['id'] == 'testJob__test_job1')
@@ -123,11 +127,55 @@ class RuntimeReadModelTests(unittest.TestCase):
             self.assertEqual(set(dashboard), {'summary', 'failure_rank', 'recent_runs', 'cpu_timeline'})
             self.assertEqual(dashboard['cpu_timeline']['warning'], metrics['warning'])
             self.assertEqual(dashboard['cpu_timeline']['current_memory'], 50)
+            full_metrics.reset_mock()
+            with patch.object(views, '_load_recent_run_stats') as history, \
+                    patch.object(views, '_load_task_start_markers') as markers:
+                compact = client.get('/api/taskinfo/dashboard?compact=true').json['data']
+                self.assertEqual(compact, {'summary': dashboard['summary'], 'cpu_timeline': current})
+                full_metrics.assert_not_called()
+                data.pop('resource_usage')
+                self.assertEqual(client.get('/api/taskinfo/dashboard?compact=true').json['data'], compact)
+                full_metrics.assert_called_once_with(hours=0)
+                history.assert_not_called()
+                markers.assert_not_called()
         with patch.object(views, 'WFS_ENABLE_SCHEDULER', False), patch.object(views, 'WFS_SCHEDULER_CONTROL_URL', 'http://control'), \
                 patch.object(runtime_snapshot, 'read_snapshot', return_value=None), \
                 patch.object(views, '_proxy_scheduler_resource', return_value=({'code':100},503)) as forward:
             self.assertEqual(client.get('/api/taskinfo/state').status_code, 503)
             forward.assert_called_once()
+
+    def test_compact_dashboard_reads_local_current_sample_without_history(self):
+        client = create_app().test_client()
+        client.post('/api/user/login', json={'username':'admin','password':'test-password'})
+        current = {'current': 0, 'current_memory': None, 'warning': ''}
+        with patch.object(views, '_shared_runtime', return_value=None), \
+                patch.object(views, '_scheduler_control_enabled', return_value=False), \
+                patch.object(views, 'cpu_monitor_current', return_value=current) as latest, \
+                patch.object(views, 'cpu_monitor_snapshot') as full_metrics, \
+                patch.object(views, '_load_recent_run_stats') as history, \
+                patch.object(views, '_load_task_start_markers') as markers:
+            response = client.get('/api/taskinfo/dashboard?compact=true')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(set(response.json['data']), {'summary', 'cpu_timeline'})
+            self.assertEqual(response.json['data']['cpu_timeline'], current)
+            latest.assert_called_once_with()
+            full_metrics.assert_not_called()
+            history.assert_not_called()
+            markers.assert_not_called()
+
+    def test_compact_dashboard_forwards_query_when_shared_state_is_unavailable(self):
+        client = create_app().test_client()
+        client.post('/api/user/login', json={'username':'admin','password':'test-password'})
+        with patch.object(views, 'WFS_ENABLE_SCHEDULER', False), \
+                patch.object(views, 'WFS_SCHEDULER_CONTROL_URL', 'http://control'), \
+                patch.object(runtime_snapshot, 'read_snapshot', return_value=None), \
+                patch.object(views.requests, 'request') as forward:
+            forward.return_value.json.return_value = {'code': 20000, 'data': {'summary': {}, 'cpu_timeline': {}}}
+            forward.return_value.status_code = 200
+            response = client.get('/api/taskinfo/dashboard?compact=true')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(forward.call_args.kwargs['url'], 'http://control/api/taskinfo/dashboard')
+            self.assertEqual(forward.call_args.kwargs['params'].get('compact'), 'true')
 
     def test_dashboard_history_failure_remains_diagnosable_after_removing_legacy_warning(self):
         with patch.object(views, 'GaussDB', side_effect=RuntimeError('simulated statistics failure')), \

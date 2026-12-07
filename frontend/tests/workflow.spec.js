@@ -1,4 +1,4 @@
-import {detailTab} from './navigation-helpers.js';
+import {detailTab, navigate} from './navigation-helpers.js';
 import { test, expect } from '@playwright/test';
 
 test('dialogs keep focus, protect unsaved edits and restore task deep links', async ({page}) => {
@@ -130,7 +130,7 @@ test('login, new-tab session, dismiss pause, execution, download and history', a
   await expect(page.getByText('配置已恢复',{exact:true})).toBeVisible();
 });
 
-test('mobile navigation stays usable without body overflow', async ({ page }) => {
+test('the saved light theme applies before the bundle and mobile navigation stays usable', async ({ page }) => {
   await page.setViewportSize({width:390,height:844});
   await page.addInitScript(() => localStorage.setItem('workflow_scheduler_theme','light'));
   let releaseBundle;
@@ -138,18 +138,74 @@ test('mobile navigation stays usable without body overflow', async ({ page }) =>
   await page.route('**/static/*.js',async route => {
     const response = await route.fetch(); await bundleGate; await route.fulfill({response});
   });
-  await page.goto('/',{waitUntil:'commit'});
-  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
-  releaseBundle();
+  try {
+    await page.goto('/', {waitUntil:'commit'});
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
+    await expect(page.getByRole('button', {name:'登录',exact:true})).toHaveCount(0);
+  } finally {
+    releaseBundle();
+  }
   await page.getByLabel('用户名').fill('admin');
   await page.getByLabel('密码').fill('browser-test-password');
   await page.getByRole('button',{name:'登录',exact:true}).click();
   await expect(page.locator('.app-shell')).toBeVisible();
+  await expect(page.getByRole('button', {name:'亮色主题',exact:true})).toHaveAttribute('aria-pressed', 'true');
   await page.getByTitle('菜单').first().click();
   await page.getByRole('button',{name:'任务列表',exact:true}).click();
   await expect(page.locator('.task-table')).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(overflow).toBe(false);
+});
+
+test('theme switch updates sign-in, workspaces and code and survives reload', async ({page}) => {
+  await page.goto('/admin/#dashboard');
+  const root = page.locator('html');
+  const toggle = page.getByRole('button', {name:'亮色主题',exact:true});
+  const body = page.locator('body');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+  await expect(root).toHaveCSS('color-scheme', 'dark');
+  const darkBackground = await body.evaluate(node => getComputedStyle(node).backgroundColor);
+
+  await toggle.press('Space');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(root).toHaveCSS('color-scheme', 'light');
+  await expect(body).not.toHaveCSS('background-color', darkBackground);
+
+  await page.getByLabel('用户名').fill('admin');
+  await page.getByLabel('密码').fill('browser-test-password');
+  await page.getByRole('button', {name:'登录',exact:true}).click();
+  await expect(page.locator('.dashboard-summary')).toBeVisible();
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+
+  await navigate(page, '任务列表');
+  await page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'}).locator('.task-name-link').click();
+  await detailTab(page, '查看代码');
+  const dialog = page.locator('.task-detail-modal');
+  const code = dialog.locator('.source-code');
+  await expect(code).toContainText('print');
+  const highlightedPrint = code.locator('.hljs-built_in').filter({hasText:'print'}).first();
+  const lightSyntaxColor = await highlightedPrint.evaluate(node => getComputedStyle(node).color);
+  const lightCodeBackground = await code.evaluate(node => getComputedStyle(node).backgroundColor);
+  const lightDialogBackground = await dialog.evaluate(node => getComputedStyle(node).backgroundColor);
+
+  await dialog.press('Escape');
+  await toggle.click();
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+  await expect(body).toHaveCSS('background-color', darkBackground);
+  await page.reload();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(root).toHaveCSS('color-scheme', 'dark');
+  expect(await page.evaluate(() => localStorage.getItem('workflow_scheduler_theme'))).toBe('dark');
+
+  await page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'}).locator('.task-name-link').click();
+  await detailTab(page, '查看代码');
+  await expect(code).toContainText('print');
+  await expect(highlightedPrint).not.toHaveCSS('color', lightSyntaxColor);
+  await expect(code).not.toHaveCSS('background-color', lightCodeBackground);
+  await expect(dialog).not.toHaveCSS('background-color', lightDialogBackground);
 });
 
 test('favorites persist and batch controls preview effects before applying', async ({page}) => {
@@ -222,6 +278,11 @@ test('matrix filters survive reload and historical mode pauses polling', async (
   const pausedRequests = requests;
   await page.clock.fastForward(35000);
   await page.getByRole('button',{name:'恢复全景',exact:true}).click();
+  const surface = page.locator('.matrix-surface');
+  const darkBackground = await surface.evaluate(node => getComputedStyle(node).backgroundColor);
+  await page.getByRole('button', {name:'亮色主题',exact:true}).click();
+  await expect(surface).not.toHaveCSS('background-color', darkBackground);
+  await expect(surface.locator('canvas')).toBeVisible();
   expect(requests).toBe(pausedRequests);
 });
 
@@ -332,6 +393,9 @@ test('account dropdown supports keyboard, outside dismissal and logout on mobile
   await page.getByRole('button',{name:'登录',exact:true}).click();
   const trigger = page.getByRole('button',{name:'admin 账户菜单'});
   await expect(trigger).toBeVisible();
+  const theme = page.getByRole('button', {name:'亮色主题',exact:true});
+  await theme.click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await trigger.press('ArrowDown');
   const exit = page.getByRole('menuitem',{name:'退出登录'});
   await expect(page.getByRole('menuitem',{name:'平台设置',exact:true})).toBeFocused();
@@ -350,6 +414,7 @@ test('account dropdown supports keyboard, outside dismissal and logout on mobile
   await trigger.click();
   await exit.click();
   await expect(page.getByRole('button',{name:'登录',exact:true})).toBeVisible();
+  await expect(theme).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('failed list refresh retains rows and configuration reload keeps its form visible', async ({page}) => {

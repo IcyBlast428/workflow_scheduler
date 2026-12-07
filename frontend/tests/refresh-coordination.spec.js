@@ -39,8 +39,8 @@ test('dashboard resumes once even when health recovers later and ignores hidden 
     await route.fulfill({json: {code: 20000, data: {healthy: true}}});
   });
   await login(page);
-  await expect(page.locator('.cpu-timeline')).toBeVisible();
-  await expect(page.locator('.dashboard-loading')).toHaveCount(0);
+  await expect(page.locator('.dashboard-resources')).toBeVisible();
+  await expect(page.locator('.dashboard-summary')).toHaveAttribute('aria-busy', 'false');
   expect(reads()).toBe(1);
   await environment(page, true, true); await page.clock.fastForward(60001); expect(reads()).toBe(1);
   await environment(page, false, false); await page.clock.fastForward(60001); expect(reads()).toBe(1);
@@ -64,7 +64,7 @@ test('task navigation and resume use one state read while hidden workspaces reta
   await environment(page, true, true); await page.clock.fastForward(10001); expect(states()).toBe(1);
   await environment(page, false, true); await expect.poll(states).toBe(2); await page.clock.runFor(200); expect(states()).toBe(2);
   await page.getByRole('navigation', {name: '工作区导航'}).getByRole('button', {name: '总览', exact: true}).click();
-  await expect(page.locator('.cpu-timeline')).toBeVisible(); await expect.poll(dashboards).toBe(1);
+  await expect(page.locator('.dashboard-resources')).toBeVisible(); await expect.poll(dashboards).toBe(1);
   await page.getByRole('navigation', {name: '工作区导航'}).getByRole('button', {name: '任务列表', exact: true}).click();
   await expect.poll(states).toBe(3); await expect(page.locator('.task-table tbody tr').first()).toContainText(firstTask.split('\n')[0]);
   await page.clock.runFor(200); expect(states()).toBe(3);

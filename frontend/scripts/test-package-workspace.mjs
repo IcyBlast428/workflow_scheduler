@@ -10,6 +10,7 @@ await writeFile(mockPath, `export const requests=[],actions=[],controls={failure
 const compiled = compileScript(descriptor, {id:'release-regression'}).content
   .replace("import AiAnalysis from './AiAnalysis.vue';", 'const AiAnalysis = {};')
   .replace("'../api'", JSON.stringify(mockPath.href))
+  .replace("'../timebase.js'", "'../src/timebase.js'")
   .replace("'../composables/useRefreshLoop.js'", "'../src/composables/useRefreshLoop.js'")
   .replace("'../composables/useUnsavedChanges'", "'../src/composables/useUnsavedChanges.js'")
   .replace("import LoadingStatus from './LoadingStatus.vue';", 'const LoadingStatus = {};')
@@ -25,6 +26,8 @@ try {
     return ()=>null;
   }}));
   workspace.preview.value = {release:{version:'v1'}};
+  workspace.preview.value.preflight = {schedule_enabled:true,next_run_time:'2026-11-05 08:52:29.546499'};
+  assert.equal(workspace.scheduleImpact.value, '下次计划执行时间为 2026-11-05 08:52:29');
   const oldFile = workspace.inspectFile('old.py');
   const newFile = workspace.inspectFile('new.py');
   requests[1].resolve({diff:'+new'}); await newFile;

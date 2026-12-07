@@ -127,18 +127,20 @@ test('phone task list shows a full task before scrolling and reveals operational
   expect(firstTaskBounds.y + firstTaskBounds.height).toBeLessThan(844);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await expect(page.getByLabel('任务状态', { exact: true })).toBeVisible();
-  await expect(page.getByText('匹配任务')).toBeVisible();
+  await expect(page.getByLabel('任务列表摘要')).toHaveCount(0);
   await expect(page.getByLabel('标签', { exact: true })).toBeHidden();
   await page.getByRole('button', { name: '更多筛选', exact: true }).click();
   await expect(page.getByLabel('标签', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '更多筛选', exact: true }).click();
-  const services = page.locator('.task-services');
-  await expect(services.locator('summary')).toContainText('执行接收正常');
-  await expect(page.getByLabel('执行维护模式')).toBeHidden();
-  await services.locator('summary').click();
-  await expect(page.getByLabel('执行维护模式')).toBeVisible();
-  await services.locator('summary').click();
-  await expect(page.getByLabel('执行维护模式')).toBeHidden();
+  const services = page.locator('.topbar').getByLabel('执行维护模式');
+  const trigger = services.getByRole('button', {name:'维护操作', exact:true});
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  const controls = services.locator('.maintenance-panel');
+  await expect(controls).toContainText('执行接收正常');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await services.getByRole('button', {name:'收起维护', exact:true}).click();
+  await expect(controls).toBeHidden();
   const settings = page.locator('.list-settings');
   await expect(page.getByRole('switch', { name: '任务列表密度 · 紧凑模式' })).toBeHidden();
   await settings.locator(':scope > summary').click();
@@ -149,12 +151,10 @@ test('phone task list shows a full task before scrolling and reveals operational
   maintenance = true;
   gitlabError = '示例检查失败';
   await page.reload();
-  await expect(page.getByText('维护模式：暂停启动新执行')).toBeVisible();
-  const gitlab = page.getByRole('region', { name: 'GitLab 任务变更', exact: true });
-  await expect(gitlab.getByText('检查异常')).toBeVisible();
-  await gitlab.getByRole('button', { name: '查看连接与检查状态', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'GitLab 连接与检查状态', exact: true });
-  await expect(dialog.getByRole('alert')).toHaveText(gitlabError);
+  await expect(services.getByRole('status')).toHaveText('维护模式：暂停启动新执行');
+  await expect(page.getByRole('button', { name: '查看连接与检查状态', exact: true })).toHaveCount(0);
+  await page.goto('/#gitlab');
+  await expect(page.getByRole('region', { name: '待审查任务', exact: true }).getByRole('alert')).toContainText(gitlabError);
 });
 
 test('account drafts are protected when leaving the page or replacing the account', async ({ page }) => {
@@ -318,7 +318,7 @@ test('recent matrix keeps 25 slots, newest results at the bottom and vertical na
  await page.setViewportSize({width:1440,height:1200});
  const records=Array.from({length:2},(_,i)=>({key:'r'+i,pid:'task-a',run_id:(''+i).repeat(32),status:i?'failed':'success',time:'2026-11-06 10:00:00'}));
  const longName='多层目录中的每日业务数据同步任务';
- await page.route('**/api/taskinfo/matrix-recent*',route=>route.fulfill({json:{code:20000,data:{limit:25,tasks:[{pid:'task-a',name:longName,group:'第一组',records},{pid:'task-b',name:'输出报告',group:'第一组',records:[]},{pid:'task-c',name:'不同组任务',group:'第二组',records}]}}}));await login(page,'matrix');
+ await page.route('**/api/taskinfo/matrix-recent*',route=>route.fulfill({json:{code:20000,data:{limit:25,tasks:[{pid:'task-a',name:longName,group:'第一组',records},{pid:'task-b',name:'输出报告',group:'第一组',records:[]},{pid:'task-c',name:'不同组任务',group:'第二组',records}]}}}));await login(page,'matrix?tab=recent');
  const tasks=page.locator('.recent-task'),cells=tasks.first().locator('.recent-cell'),scroll=page.locator('.recent-scroll');
  await expect(tasks).toHaveCount(3);await expect(cells).toHaveCount(25);
  await expect(page.locator('.recent-ranks>span')).toHaveText(Array.from({length:25},(_,i)=>String(25-i)));
@@ -343,8 +343,25 @@ test('recent matrix keeps 25 slots, newest results at the bottom and vertical na
 test('schedule explains ownership and shows edited values before saving',async({page})=>{
  await login(page);await slow(page).getByRole('button',{name:'更多',exact:true}).click();await page.locator('.action-menu').getByRole('button',{name:'配置',exact:true}).click();const dialog=page.locator('.schedule-modal');await expect(dialog.locator('.configuration-guide')).toContainText('依赖环境');await expect(dialog.locator('#main-file')).not.toBeVisible();await dialog.locator('#task-name').fill('新的展示名称');await expect(dialog.getByLabel('保存前变更摘要')).toContainText('新的展示名称');await expect(dialog.getByLabel('保存前变更摘要')).toContainText('任务名称');await dialog.locator('.entry-override summary').click();await expect(dialog.locator('#main-file')).toBeVisible();await page.screenshot({path:'test-results/ui-schedule-review.png',fullPage:true});
 });
-test('healthy dashboard stays compact and chart expands on demand',async({page})=>{
- await page.route('**/api/taskinfo/attention',route=>route.fulfill({json:{code:20000,data:{scheduler:{healthy:true},database:'GaussDB',issues:[]}}}));await login(page,'dashboard');const card=page.locator('.attention-panel');await expect(card).toHaveClass(/is-clear/);await expect(card.locator('.panel-body')).not.toBeVisible();expect((await page.locator('.cpu-timeline').boundingBox()).height).toBe(320);await page.getByRole('button',{name:'展开图表',exact:true}).click();expect((await page.locator('.cpu-timeline').boundingBox()).height).toBeGreaterThanOrEqual(420);await card.getByRole('button',{name:'查看状态',exact:true}).click();await expect(card.locator('.panel-body')).toBeVisible();
+test('overview shows current resource usage and task counters on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/taskinfo/dashboard*', route => route.fulfill({ json: {
+    code: 20000,
+    data: {
+      summary: { total: 9, pending: 2, failed_jobs: 1, invalid: 0 },
+      cpu_timeline: { current: 37.25, current_memory: 51.6 },
+    },
+  } }));
+  await page.route('**/api/taskinfo/attention', route => route.fulfill({ json: {
+    code: 20000, data: { scheduler: { healthy: true }, issues: [] },
+  } }));
+  await login(page, 'dashboard');
+  const resources = page.getByRole('region', { name: '资源使用' });
+  await expect(resources.locator('dt')).toHaveText(['CPU', '内存']);
+  await expect(resources.locator('dd')).toHaveText(['37.3%', '51.6%']);
+  await expect(page.locator('.dashboard-summary .metric-card strong')).toHaveText(['9', '2', '1', '0']);
+  await expect(page.getByRole('button', { name: '展开图表', exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 test('viewer workbench on mobile exposes only permitted groups and no overflow',async({page})=>{
  await page.setViewportSize({width:390,height:844});await login(page,'tasks','browser-viewer');await slow(page).locator('.task-name-link').click();const dialog=page.locator('.task-workbench');await expect(dialog.getByRole('navigation',{name:'任务工作区'}).getByRole('button')).toHaveText(['概览','执行']);await dialog.getByRole('navigation',{name:'任务工作区'}).getByRole('button',{name:'执行',exact:true}).click();await expect(dialog.getByRole('tab',{name:'执行记录',exact:true})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);const bounds=await dialog.boundingBox();expect(bounds.y).toBeGreaterThanOrEqual(0);expect(bounds.y+bounds.height).toBeLessThanOrEqual(844);await page.screenshot({path:'test-results/ui-viewer-mobile.png'});

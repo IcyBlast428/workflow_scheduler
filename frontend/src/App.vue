@@ -1,5 +1,4 @@
 <template>
-  <CursorLight />
   <div v-if="assetFailure" class="asset-recovery" role="alert">
     <strong>页面资源加载失败，可能已发布新版本</strong>
     <p>请刷新以获取当前版本。若有未保存的修改，请先保存或复制；刷新前也会提醒确认。</p>
@@ -26,43 +25,14 @@
   <main
     v-else-if="!token || !workspaceReady"
     class="login-screen"
-    :style="{ '--login-radius': `${LOGIN_CORNER_RADIUS}px` }"
   >
-    <LoginBackdrop @scene-change="loginVisual = $event" />
-    <LiquidGlassPanel :snapshot="loginVisual">
+    <section class="login-panel">
       <div class="login-brief">
         <div class="login-brand-row">
           <BrandLogo /><span>WORKFLOW SCHEDULER</span>
         </div>
         <h1>定时任务调度</h1>
         <p>使用已分配的账户登录，系统会根据账户权限进入相应工作区。</p>
-        <div class="login-workflow" aria-hidden="true">
-
-          <div class="login-workflow-step">
-            <span
-              ><svg viewBox="0 0 24 24" fill="none">
-                <rect x="4" y="4" width="6" height="6" rx="1.5" />
-                <rect x="14" y="4" width="6" height="6" rx="1.5" />
-                <rect x="9" y="14" width="6" height="6" rx="1.5" />
-                <path d="M7 10v2h10v-2M12 12v2" /></svg></span
-            ><strong>编排</strong><small>组织任务</small>
-          </div>
-          <div class="login-workflow-step">
-            <span
-              ><svg viewBox="0 0 24 24" fill="none">
-                <circle cx="12" cy="12" r="8" />
-                <path d="M12 7v5l-3 2" /></svg></span
-            ><strong>调度</strong><small>按时触发</small>
-          </div>
-          <div class="login-workflow-step">
-            <span
-              ><svg viewBox="0 0 24 24" fill="none">
-                <path d="m7 12 3 3 7-7" />
-                <rect x="4" y="4" width="16" height="16" rx="4" /></svg></span
-            ><strong>执行</strong><small>记录结果</small>
-          </div>
-        </div>
-
       </div>
       <form class="login-form" @submit.prevent="handleLogin">
         <div class="login-form-head">
@@ -70,6 +40,7 @@
             <h2>登录工作区</h2>
             <p class="hint">管理员和普通用户使用同一个登录入口。</p>
           </div>
+          <ThemeToggle :light="lightTheme" @toggle="toggleTheme" />
         </div>
         <div v-if="backendStatus.error" class="inline-alert danger">
           <strong>后端未连接</strong>
@@ -120,7 +91,7 @@
         </button>
 
       </form>
-    </LiquidGlassPanel>
+    </section>
   </main>
 
   <div v-else class="app-shell" :class="{ 'nav-expanded': navExpanded }">
@@ -156,7 +127,6 @@
       </button>
       <nav id="workspace-navigation" class="nav" aria-label="工作区导航">
         <button
-          v-glass
           v-for="item in visibleNavItems"
           :key="item.id"
           class="nav-button"
@@ -202,17 +172,16 @@
       <header class="topbar">
         <div class="page-title">
           <strong>{{ activeNav.label }}</strong>
-          <span>{{ canManage ? activeNav.description : user.roles.includes('maintainer') ? '任务维护工作区 · 按授权操作' : '用户工作区 · 只读查看任务' }}</span>
+          <span v-if="activeNav.description || !canManage">{{ canManage ? activeNav.description : user.roles.includes('maintainer') ? '任务维护工作区 · 按授权操作' : '用户工作区 · 只读查看任务' }}</span>
         </div>
-        <div v-if="canManage && (!backendStatus.reachable || Object.values(backendStatus.components || {}).some(item => item.status === 'unavailable'))" class="top-actions">
-          <button class="btn warning" @click="switchView('systemLogs')">查看平台事件</button>
+        <div v-if="canManage && (view === 'tasks' || hasBackendWarning)" class="top-actions">
+          <button v-if="hasBackendWarning" class="btn warning" @click="switchView('systemLogs')">查看平台事件</button>
+          <MaintenanceControl v-if="view === 'tasks'" :confirm="requestConfirm" compact />
         </div>
+        <ThemeToggle class="topbar-theme-toggle" :light="lightTheme" @toggle="toggleTheme" />
       </header>
 
-      <section
-        class="content"
-        :class="{ 'dashboard-content': view === 'dashboard', 'task-content-with-footer': view === 'tasks' && canPublish }"
-      >
+      <section class="content">
         <div v-if="showGitlabReminder && view !== 'gitlab'" class="inline-alert content-alert gitlab-reminder" role="status">
           <strong>GitLab 有新的代码更新</strong>
           <span>待合并 {{ gitlabSummary.pending_merge }} 项，待部署 / 发布 {{ gitlabSummary.pending_release }} 项。</span>
@@ -260,12 +229,9 @@
             <template #logs>
               <ExecutionLogsView
                 :task-logs="taskLogs" :matrix-log-range="matrixLogRange"
-                :user-key="user.name"
-                @range="setLogRange" @search="searchTaskLogs" @reset="resetTaskLogFilters"
-                @expand-dates="expandTaskLogDates"
+                @search="searchTaskLogs" @reset="resetTaskLogFilters"
                 @open="openTaskLog" @page="setTaskLogPage" @page-size="setTaskLogPageSize"
-                @updates="loadTaskLogs(true)" @tasks="switchView('tasks')"
-                @clear-filter="clearTaskLogFilter"
+                @updates="loadTaskLogs(true)"
               />
             </template>
           </ExecutionMatrixWorkspace>
@@ -274,7 +240,6 @@
         <template v-else-if="view === 'tasks'">
           <TaskWorkspaceView
             :tasks="tasks" :user-key="user.name"
-            :confirm="requestConfirm"
             :selected-tasks="selectedTasks"
             :favorites="favorites"
             :only-favorites="onlyFavorites"
@@ -284,14 +249,12 @@
             :can-operate="canOperate"
             :can-publish="canPublish"
             @release="openPackages"
-            @gitlab="switchView('gitlab')"
             @search="searchTasks()"
             @reset="resetTaskFilters"
             @page="setTaskPage"
             @page-size="setTaskPageSize"
             @batch="batchTaskAction"
             @clear-selection="selectedTasks = []"
-            @packages="openPackages('')"
             @favorite="toggleFavorite"
             @select="toggleSelected"
             @detail="detailPid = $event"
@@ -307,7 +270,9 @@
 
         <template v-else-if="view === 'packages' && canManage"
           ><TaskExamples /></template>
-        <template v-else-if="view === 'gitlab' && canManage"><GitlabUpdates @state="acceptGitlabState" @tasks="switchView('tasks')" /></template>
+        <template v-else-if="view === 'gitlab' && canPublish">
+          <GitlabUpdates :can-configure="canManage" @state="acceptGitlabState" @release="openPackages" />
+        </template>
         <template v-else-if="['admin','connections','repository'].includes(view) && canManage"
           ><AdminPanel :confirm="requestConfirm"
         /></template>
@@ -373,7 +338,6 @@
     <div
       v-for="toast in toasts"
       :key="toast.id"
-      v-glass
       class="toast glass-surface glass-floating"
       :class="toast.type"
     >
@@ -385,6 +349,7 @@
   <ConfirmDialog :model-value="confirmState" @resolve="resolveConfirm" />
   <TaskReleaseDialog v-if="packagePid && (canManage || user.roles.includes('maintainer'))" :pid="packagePid" :allow-operations="canManage" :confirm="requestConfirm" @execution="openExecution" @close="packagePid = ''" @changed="refreshPackageTasks" />
   <TaskDetailDialog
+    v-if="detailPid"
     :pid="detailPid"
     :confirm="requestConfirm"
     :can-manage="canManage"
@@ -426,6 +391,7 @@
 
 <script setup>
 import ServiceStatus from './components/ServiceStatus.vue';
+import ThemeToggle from './components/ThemeToggle.vue';
 import DashboardView from './views/DashboardView.vue';
 import TaskWorkspaceView from './views/TaskWorkspaceView.vue';
 import ExecutionLogsView from './views/ExecutionLogsView.vue';
@@ -444,17 +410,12 @@ import {
   onUnmounted,
   reactive,
   ref,
-  shallowRef,
   watch,
 } from 'vue';
 import ModalShell from './components/ModalShell.vue';
 import { readPreference, writePreference } from './workspacePreferences';
 import { readRoute, routeHash } from './routeLocation';
 import BrandLogo from './components/BrandLogo.vue';
-import CursorLight from './components/CursorLight.vue';
-import LoginBackdrop from './components/LoginBackdrop.vue';
-import LiquidGlassPanel from './components/LiquidGlassPanel.vue';
-import { LOGIN_CORNER_RADIUS } from './loginBackdropScene';
 import { useGitlabUpdates } from './composables/useGitlabUpdates';
 import UserMenu from './components/UserMenu.vue';
 import { api, clearToken, getToken, setToken } from './api';
@@ -465,16 +426,17 @@ import { useTaskActions } from './composables/useTaskActions.js';
 import ConfirmDialog from './components/ConfirmDialog.vue';
 import ScheduleDialog from './components/ScheduleDialog.vue';
 import { useTaskWorkspace } from './composables/useTaskWorkspace';
-import { recentLogDates, useLogWorkspace } from './composables/useLogWorkspace';
+import { useLogWorkspace } from './composables/useLogWorkspace';
+import { recentDates } from './timebase';
 import { useDashboardWorkspace } from './composables/useDashboardWorkspace';
 import MaintenanceControl from './components/MaintenanceControl.vue';
-import TaskDetailDialog from './components/TaskDetailDialog.vue';
 import ExecutionDialog from './components/ExecutionDialog.vue';
 const AdminPanel = defineAsyncComponent(
   () => import('./components/AdminPanel.vue'),
 );
 const GitlabUpdates = defineAsyncComponent(() => import('./components/GitlabUpdates.vue'));
 const TaskExamples = defineAsyncComponent(() => import('./components/TaskExamples.vue'));
+const TaskDetailDialog = defineAsyncComponent(() => import('./components/TaskDetailDialog.vue'));
 const TaskReleaseDialog = defineAsyncComponent(() => import('./components/TaskReleaseDialog.vue'));
 const ExecutionMatrixWorkspace = defineAsyncComponent(
   () => import('./components/ExecutionMatrixWorkspace.vue'),
@@ -489,7 +451,16 @@ async function refreshPageAssets() {
   window.location.replace(target.href);
 }
 
-const loginVisual = shallowRef(null);
+const lightTheme = ref(document.documentElement.dataset.theme === 'light');
+
+function toggleTheme() {
+  lightTheme.value = !lightTheme.value;
+  const theme = lightTheme.value ? 'light' : 'dark';
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.style.colorScheme = theme;
+  try { localStorage.setItem('workflow_scheduler_theme', theme); } catch { /* Storage is optional. */ }
+}
+
 const navHint = ref(null);
 const navExpanded = ref(Boolean(readPreference('wfs:nav-expanded', true)));
 watch(navExpanded, (value) => writePreference('wfs:nav-expanded', value));
@@ -507,9 +478,10 @@ const ready = ref(false);
 const token = ref(getToken());
 const workspaceReady = ref(false);
 const refreshToken = computed(() => workspaceReady.value ? token.value : '');
-const view = ref(readRoute(window.location.hash).view);
 let acceptedHash = window.location.hash;
-const matrixTab = ref(readRoute(window.location.hash).params.get('tab') || 'recent');
+const initialRoute = readRoute(acceptedHash);
+const view = ref(initialRoute.view);
+const matrixTab = ref(initialRoute.params.get('tab') || 'logs');
 const packagePid = ref('');
 const mobileNavOpen = ref(false);
 const loginLoading = ref(false);
@@ -525,6 +497,8 @@ const {
   markBackendHealthy,
   checkBackend: probeBackend,
 } = useBackendStatus();
+const hasBackendWarning = computed(() => !backendStatus.reachable ||
+  Object.values(backendStatus.components || {}).some(item => item.status === 'unavailable'));
 
 const loginForm = reactive({
   username: '',
@@ -540,16 +514,21 @@ const user = reactive({
   taskAccess:{capabilities:[]},
 });
 const canManage = computed(() => user.roles.includes('admin'));
-const canPublish = computed(() => canManage.value || user.taskAccess.capabilities.includes('publish'));
+const canPublish = computed(() => canManage.value ||
+  (user.roles.includes('maintainer') && user.taskAccess.capabilities.includes('publish')));
 const gitlabEnabled = computed(() => Boolean(token.value) && canManage.value);
 const { summary: gitlabSummary, showReminder: showGitlabReminder, accept: acceptGitlabState, dismiss: dismissGitlabReminder } = useGitlabUpdates(gitlabEnabled);
 const unreadUpdates = computed(() => gitlabSummary.value?.unread ? gitlabSummary.value.count : 0);
 const canOperate = computed(() => canManage.value || user.roles.includes('maintainer'));
 const visibleNavItems = computed(() =>
-  navItems.filter(
-    (item) => canManage.value ? ['dashboard','tasks','matrix','gitlab'].includes(item.id) : ['tasks', 'matrix'].includes(item.id),
-  ),
+  navItems.filter(item => ['tasks', 'matrix'].includes(item.id) ||
+    (item.id === 'dashboard' && canManage.value) || (item.id === 'gitlab' && canPublish.value)),
 );
+
+function canOpenView(target) {
+  return canManage.value || ['tasks', 'matrix', 'taskLogs'].includes(target) ||
+    (target === 'gitlab' && canPublish.value);
+}
 
 const {
   tasks,
@@ -585,14 +564,10 @@ const { dashboard, loadDashboard } =
 const {
   taskLogs,
   applyTaskLogRoute,
-  expandTaskLogDates,
-  clearTaskLogFilter,
   systemLogs,
   matrixLogRange,
   loadTaskLogs,
-  loadTaskIds,
   resetTaskLogFilters,
-  setLogRange,
   searchTaskLogs,
   setTaskLogPage,
   setTaskLogPageSize,
@@ -613,7 +588,7 @@ const { stopLiveEvents } = useLiveUpdates({
   handleRequestFailure,
 });
 const {refreshActiveView} = useWorkspaceRefresh({token: refreshToken, view, loadDashboard, loadTasks, loadGroups,
-  loadTaskLogs, loadTaskIds, loadSystemLogs, loadSystemIds, checkBackend, backendStatus, pushToast});
+  loadTaskLogs, loadSystemLogs, loadSystemIds, checkBackend, backendStatus, pushToast});
 let logDetailSerial = 0;
 
 const modal = reactive({
@@ -737,8 +712,7 @@ async function loadUser() {
     setToken(data.csrf_token);
     token.value = data.csrf_token;
   }
-  if (!canManage.value && !['tasks', 'matrix', 'taskLogs'].includes(view.value))
-    switchView('tasks');
+  if (!canOpenView(view.value)) await switchView('tasks');
   const prefix = canManage.value ? '/admin/' : '/viewer/';
   window.history.replaceState(null, '', prefix + window.location.hash);
 }
@@ -786,16 +760,17 @@ async function handleLogout() {
 }
 
 async function switchView(nextView) {
-  const queueTab=nextView==='queue';
-  if(queueTab)nextView='matrix';
-  if(nextView!==view.value && !await confirmUnsaved(requestConfirm))return;
-  if (token.value && !canManage.value && !['tasks', 'matrix', 'taskLogs'].includes(nextView)) nextView = 'tasks';
+  if (token.value && !canOpenView(nextView === 'queue' ? 'matrix' : nextView)) nextView = 'tasks';
+  const hash = nextView === 'queue' ? routeHash('matrix', { tab: 'queue' }) : routeHash(nextView);
+  const route = readRoute(hash);
+  if (route.view !== view.value && !await confirmUnsaved(requestConfirm)) return;
   const changedTaskScope = setTaskOverview('');
-  view.value = nextView;
-  acceptedHash = queueTab ? '#matrix?tab=queue' : routeHash(nextView);
+  view.value = route.view;
+  matrixTab.value = route.params.get('tab') || 'logs';
+  acceptedHash = hash;
   window.location.hash = acceptedHash;
   mobileNavOpen.value = false;
-  if (changedTaskScope && nextView === 'tasks') loadTasks();
+  if (changedTaskScope && route.view === 'tasks') loadTasks();
 }
 
 function openPackages(pid) {
@@ -860,7 +835,7 @@ async function openTaskLog(row) {
 async function applyRoute(event) {
   const hash = window.location.hash;
   const route = readRoute(hash);
-  if (token.value && user.roles.length && !canManage.value && !['tasks', 'matrix', 'taskLogs'].includes(route.view)) {
+  if (token.value && user.roles.length && !canOpenView(route.view)) {
     switchView('tasks');
     return;
   }
@@ -872,16 +847,13 @@ async function applyRoute(event) {
   if (hash !== window.location.hash) return;
   acceptedHash = hash;
   view.value = route.view;
-  matrixTab.value = route.params.get('tab') || 'recent';
+  matrixTab.value = route.params.get('tab') || 'logs';
   if (!token.value) return;
   detailPid.value = route.run ? '' : route.pid;
   executionRunId.value = route.run;
   const changedTaskScope = setTaskOverview(route.view === 'tasks' ? route.params.get('overview') : '');
   if (changedTaskScope && route.view === 'tasks') loadTasks();
-  if (route.view === 'taskLogs') {
-    applyTaskLogRoute(route.params);
-    if (!taskLogs.ids.length) loadTaskIds();
-  }
+  if (route.view === 'taskLogs') applyTaskLogRoute(route.params);
 }
 function syncRoute() {
   const current = readRoute(window.location.hash);
@@ -937,7 +909,7 @@ function openMatrixRecord(record) {
   return openTaskLog({id:record.pid,logid:record.run_id,datetime:record.query_end || record.end_time});
 }
 function openTaskHistory(record) {
-  const dates=recentLogDates();
+  const dates=recentDates();
   const end=record.end_time?.slice(0,10) || dates.end;
   window.location.hash=routeHash('taskLogs',{taskid:record.pid,scope:'all',start:end<dates.start?end:dates.start,end:end<dates.start?end:dates.end});
 }
@@ -980,11 +952,12 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.nav-unread { position: absolute; inset-block-start: 3px; inset-inline-end: 4px; padding: 1px 5px; border-radius: 10px; background: var(--brand); color: var(--input-bg); font-size: 11px; }
-.task-content-with-footer {
-  display: flex;
-  flex-direction: column;
-  padding-block-end: 0;
+.nav-unread { position: absolute; inset-block-start: 3px; inset-inline-end: 4px; padding: 1px 5px; border-radius: 10px; background: var(--brand-fill); color: var(--on-brand); font-size: 11px; }
+.topbar > .page-title { margin-inline-end: auto; }
+@media (max-width: 980px) {
+  .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .topbar > .topbar-theme-toggle { grid-column: 2; grid-row: 1; }
+  .topbar > .top-actions { grid-column: 1 / -1; grid-row: 2; justify-content: flex-end; }
 }
-.asset-recovery{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:1200;width:min(560px,calc(100vw - 32px));box-sizing:border-box;padding:20px;border:1px solid var(--warning,#d4af65);border-radius:12px;background:var(--panel,#171717);color:var(--ink,#fff);box-shadow:0 12px 40px #0008;display:grid;gap:12px}.asset-recovery p{margin:0;line-height:1.6}.asset-recovery .btn{justify-self:start}
+.asset-recovery{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:1200;width:min(560px,calc(100vw - 32px));box-sizing:border-box;padding:20px;border:1px solid var(--warning,#d4af65);border-radius:12px;background:var(--panel,#171717);color:var(--ink,#fff);box-shadow:var(--shadow);display:grid;gap:12px}.asset-recovery p{margin:0;line-height:1.6}.asset-recovery .btn{justify-self:start}
 </style>

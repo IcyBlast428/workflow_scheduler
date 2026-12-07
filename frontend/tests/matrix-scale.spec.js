@@ -28,7 +28,7 @@ test('150-task matrix scrolls to the last task and buffers deltas until the read
     }
     await route.fulfill({json:{code:20000, data}});
   });
-  await page.goto('/#matrix');
+  await page.goto('/#matrix?tab=recent');
   await page.getByLabel('用户名',{exact:true}).fill('admin');
   await page.getByLabel('密码',{exact:true}).fill('browser-test-password');
   await page.getByRole('button',{name:'登录',exact:true}).click();

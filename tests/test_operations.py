@@ -220,6 +220,13 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(viewer.get('/api/taskinfo/owners?pid=testJob__test_job1').status_code,403)
         self.assertEqual(viewer.get('/api/admin/users').status_code,403)
         self.assertEqual(viewer.post('/api/taskinfo/editTask',headers=headers).status_code,403)
+        from app.bootstrap import permissions
+        with patch.object(permissions, 'user_record', wraps=permissions.user_record) as read_account:
+            profile = viewer.get('/api/user/info')
+        self.assertEqual(profile.status_code, 200)
+        self.assertEqual(profile.json['data']['name'], 'accept-viewer')
+        self.assertEqual(profile.json['data']['roles'], ['viewer'])
+        read_account.assert_called_once_with('accept-viewer')
         operator, operator_headers = self.client('accept-operator')
         self.assertEqual(operator.put('/api/taskinfo/schedule',json={},headers=operator_headers).status_code,403)
         self.assertEqual(operator.post('/api/taskinfo/groups',headers=operator_headers).status_code,200)

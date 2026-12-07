@@ -221,9 +221,6 @@ export const api = {
   systemLogs(params) {
     return request('/api/taskinfo/systemLogs', { method: 'POST', params });
   },
-  taskIds() {
-    return request('/api/taskinfo/taskids', { method: 'POST' });
-  },
   groups() {
     return request('/api/taskinfo/groups', { method: 'POST' });
   },

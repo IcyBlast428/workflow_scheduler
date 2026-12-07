@@ -7,9 +7,13 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from scripts.frontend_assets import verify_bundle
+
 # GitHub automation belongs in the source repository, not the runtime release.
 SOURCE_DIRS = {'app', 'frontend', 'scripts', 'deploy', 'docs', 'schema', 'examples', 'tests'}
 SOURCE_FILES = {'README.md', 'START-HERE.md', 'DATABASE.md', 'deploy.sh', 'run.py',
@@ -68,17 +72,11 @@ def collect(root=ROOT):
         if path.suffix in ('.sh', '.service', '.py', '.md', '.ini', '.sql', '.example'):
             blob = blob.replace(b'\r\n', b'\n')
         payload[name] = blob
-    for required in ('START-HERE.md', 'deploy.sh', 'scripts/deploy.py', 'schema/gauss.sql',
-                     'app/dist/index.html', 'app/dist/.vite/manifest.json', 'app/dist/unsupported-browser.html',
+    for required in ('START-HERE.md', 'deploy.sh', 'scripts/deploy.py', 'scripts/frontend_assets.py', 'schema/gauss.sql',
                      'scripts/serve.py', 'wfs.service', 'requirements-linux-py312.lock'):
         if required not in payload:
             raise ValueError('Missing required file: ' + required)
-    # Catch a mismatched HTML/manifest/chunk bundle before handing off the ZIP.
-    manifest = json.loads(payload['app/dist/.vite/manifest.json'])
-    for item in manifest.values():
-        for name in [item['file'], *item.get('css', []), *item.get('assets', [])]:
-            if 'app/dist/' + name not in payload:
-                raise ValueError('Missing built frontend asset: ' + name)
+    verify_bundle(lambda name: payload['app/dist/' + name], lambda name: 'app/dist/' + name in payload)
     return payload, sanitized
 
 

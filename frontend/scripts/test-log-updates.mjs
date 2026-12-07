@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import {readFile,writeFile,unlink} from 'node:fs/promises';
-import {effectScope,ref,reactive} from 'vue';
+import {createRenderer,ref,reactive} from 'vue';
+import {recentDates} from '../src/timebase.js';
 const files=['api','logs','live'].map(name=>new URL(`.log-updates-${process.pid}-${name}.mjs`,import.meta.url));
 const [mock,logModule,liveModule]=files;
-const scope=effectScope(),timers=new Map();let id=0;
+const timers=new Map();let id=0,app;
+const renderer = createRenderer({
+ insert() {}, remove() {}, createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
+ setText() {}, setElementText() {}, parentNode: () => null, nextSibling: () => null, patchProp() {},
+});
 globalThis.setTimeout=fn=>{timers.set(++id,fn);return id;};globalThis.clearTimeout=id=>timers.delete(id);
 globalThis.window={addEventListener(){},removeEventListener(){}};
 globalThis.document={visibilityState:'visible',hidden:false,addEventListener(){},removeEventListener(){}};
@@ -11,14 +16,19 @@ const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
 try{
  await writeFile(mock,`export const logs=[],events=[];export const api={taskLogs:params=>new Promise((resolve,reject)=>logs.push({params,resolve,reject})),events:()=>new Promise(resolve=>events.push({resolve}))};`);
  await writeFile(logModule,(await readFile(new URL('../src/composables/useLogWorkspace.js',import.meta.url),'utf8')).replace("'../api.js'",JSON.stringify(mock.href)).replace("'../timebase.js'",JSON.stringify(new URL('../src/timebase.js',import.meta.url).href)));
- await writeFile(liveModule,(await readFile(new URL('../src/composables/useLiveUpdates.js',import.meta.url),'utf8')).replace("'../api.js'",JSON.stringify(mock.href)).replace("'./useLogWorkspace.js'",JSON.stringify(logModule.href)).replace("'./useRefreshLoop.js'",JSON.stringify(new URL('../src/composables/useRefreshLoop.js',import.meta.url).href)));
+ await writeFile(liveModule,(await readFile(new URL('../src/composables/useLiveUpdates.js',import.meta.url),'utf8')).replace("'../api.js'",JSON.stringify(mock.href)).replace("'../timebase.js'",JSON.stringify(new URL('../src/timebase.js',import.meta.url).href)).replace("'./useRefreshLoop.js'",JSON.stringify(new URL('../src/composables/useRefreshLoop.js',import.meta.url).href)));
  const {logs,events}=await import(mock.href),{useLogWorkspace}=await import(logModule.href),{useLiveUpdates}=await import(liveModule.href);
  const options={markBackendHealthy(){},handleRequestFailure(){},syncRoute(){}};
- const workspace=scope.run(()=>useLogWorkspace(options));
- const live=scope.run(()=>useLiveUpdates({...options,token:ref('token'),view:ref('taskLogs'),tasks:reactive({items:[]}),taskLogs:workspace.taskLogs,loadTasks:async()=>{},loadTaskLogs:workspace.loadTaskLogs}));
+ let workspace;
+ app=renderer.createApp({setup() {
+  workspace=useLogWorkspace(options);
+  useLiveUpdates({...options,token:ref('token'),view:ref('taskLogs'),tasks:reactive({items:[]}),taskLogs:workspace.taskLogs,loadTasks:async()=>{},loadTaskLogs:workspace.loadTaskLogs});
+  return () => null;
+ }});
+ app.mount({});
  const row=id=>({logid:id,id:'task',datetime:id});
  const result=rows=>({data:rows,total:rows.length,next_cursor:'next',has_more:true});
- live.startLiveEvents();await flush();
+ await flush();
  events[0].resolve({logs:{revision:1},tasks:[]});await flush();
  assert.equal(logs.length,0,'A marker before initial loading must not populate rows ahead of the foreground request');
  const initial=workspace.loadTaskLogs();
@@ -56,7 +66,7 @@ try{
  const search=workspace.searchTaskLogs();
  assert.equal(logs[6].params.taskname,'未提交的筛选');
  assert.equal(logs[6].params.cursor,'');
- assert.equal(workspace.taskLogs.rows.length,0,'An in-flight query must not present old rows under new chips');
+ assert.equal(workspace.taskLogs.rows.length,0,'An in-flight query must not present rows from the previous filters');
  assert.equal(workspace.taskLogs.hasDraft,false);
  logs[6].resolve(result([]));await search;
 
@@ -70,14 +80,40 @@ try{
  const applyArchive=workspace.applyTaskLogRoute(archive);
  assert.equal(workspace.taskLogs.hasDraft,false,'A changed route restores the corresponding form');
  assert.equal(logs[7].params.scope,'archive');
+ assert.deepEqual(logs[7].params.datetimeval,['2026-11-12','2026-11-18']);
  logs[7].resolve(result([]));await applyArchive;
- assert.equal(workspace.taskLogs.canExpandDates,true);
 
- const expand=workspace.expandTaskLogDates();
- assert.equal(logs[8].params.scope,'archive');
- assert.deepEqual(logs[8].params.datetimeval,['2026-08-18','2026-11-18']);
- assert.equal(workspace.taskLogs.canExpandDates,false);
- logs[8].resolve(result([]));await expand;
+ const snapshotCount=events.length;
+ const currentArchive=workspace.applyTaskLogRoute(new URLSearchParams({scope:'archive'}));
+ logs.at(-1).resolve(result([]));await currentArchive;
+ tick();await flush();
+ assert.equal(events.length,snapshotCount,'Archive queries skip live reads even when the date range ends today');
 
- console.log('Execution logs keep drafts separate from displayed filters, pagination, refreshes and archive recovery.');
-}finally{scope.stop();await Promise.all(files.map(file=>unlink(file).catch(()=>{})));}
+ const historical=workspace.applyTaskLogRoute(new URLSearchParams({scope:'online',start:'2000-01-01',end:'2000-01-05'}));
+ logs.at(-1).resolve(result([]));await historical;
+ tick();await flush();
+ assert.equal(events.length,snapshotCount,'An ended online range has no live reads');
+
+ const today=recentDates().end;
+ const matrixRange=['2000-01-05T00:00:00.000001','2000-01-05T00:05:00.000002'];
+ const exact=workspace.applyTaskLogRoute(new URLSearchParams({end:today,taskid:'task-123',from:matrixRange[0],to:matrixRange[1]}));
+ assert.deepEqual(logs.at(-1).params.datetimeval,matrixRange,'Matrix links keep their precise time range');
+ assert.equal(logs.at(-1).params.taskid,'task-123');
+ logs.at(-1).resolve(result([]));await exact;
+ tick();await flush();
+ assert.equal(events.length,snapshotCount,'An ended matrix interval takes precedence over the date picker');
+
+ const future=workspace.applyTaskLogRoute(new URLSearchParams({scope:'all',end:'2099-12-31'}));
+ logs.at(-1).resolve(result([]));await future;
+ tick();await flush();
+ assert.equal(events.length,snapshotCount,'A future date starts making requests only after it becomes current');
+
+ const current=workspace.applyTaskLogRoute(new URLSearchParams({scope:'all'}));
+ logs.at(-1).resolve(result([row('current')]));await current;await flush();
+ assert.equal(events.length,snapshotCount+1,'Returning to a current range resumes snapshot polling');
+ const returning=events.at(-1);
+ returning.resolve({logs:{revision:3},tasks:[]});await flush();
+ logs.at(-1).resolve(result([row('current')]));await flush();
+
+ console.log('Execution logs preserve applied filters and pagination, and poll only for live ranges.');
+}finally{app?.unmount();await Promise.all(files.map(file=>unlink(file).catch(()=>{})));}

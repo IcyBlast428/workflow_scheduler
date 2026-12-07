@@ -1,6 +1,6 @@
 <template>
   <ModalShell :embedded="embedded" :open="Boolean(pid)" label="任务代码版本" panel-class="task-release-modal" @close="close">
-    <header class="modal-head release-top"><div><h3>{{ record?.task_name || candidate?.task_name || pid }}</h3><p class="hint">当前版本 <strong>{{ short(record?.active_version) }}</strong> → 所选版本 <strong>{{ short(preview?.release.version) }}</strong></p></div><div class="filter-actions">
+    <header class="modal-head release-top"><div><h3>{{ record?.task_name || candidate?.task_name || pid }}</h3><p class="hint">当前版本 <strong>{{ short(record?.active_version) }}</strong><template v-if="preview"> → 所选 <strong>{{ short(preview.release.version) }}</strong></template></p></div><div class="filter-actions">
       <button v-if="canPrepare" class="btn primary" :disabled="busy || !entry" @click="prepare">识别并安装依赖</button>
       <button v-else-if="canPublish && !blockedChecks.length" class="btn primary" :disabled="busy" @click="publish">{{ preview.release.published_at ? '回滚到此版本' : '发布此版本' }}</button>
       <span v-else-if="preview?.release.status === 'preparing'" class="tag warning">{{ preview.release.prepare_stage || '正在准备依赖…' }}</span>
@@ -10,54 +10,70 @@
     <div class="modal-body release-body">
       <LoadingStatus :active="loading || busy" :label="busyLabel || '正在读取任务版本…'" />
       <div v-if="error" class="inline-alert danger" role="alert">{{ error }}</div><p v-if="message" class="inline-alert success" role="status">{{ message }}</p>
-      <section v-if="preview" ref="checklist" tabindex="-1" class="surface-card release-check-summary" aria-label="发布检查摘要">
-        <h4>发布检查摘要</h4><div class="release-check-groups">
-          <div v-for="group in checkGroups" :key="group.key" :class="['release-check-group',group.key]"><strong>{{ group.label }} · {{ group.items.length }}</strong><ul v-if="group.items.length"><li v-for="item in group.items" :key="item.label"><span>{{ item.label }}：{{ item.message }}</span><button v-if="item.target && group.key!=='passed'" class="btn" @click="jump(item.target==='entry'?entryField:item.target==='trial'?trialSettings:gatesPanel)">{{ item.action }}</button></li></ul><p v-else class="hint">无</p></div>
+      <section v-if="checkGroups.length" ref="checklist" tabindex="-1" class="surface-card release-check-summary" aria-label="发布检查摘要">
+        <h4>发布检查摘要</h4>
+        <div class="release-check-groups">
+          <component v-for="group in checkGroups" :is="group.key === 'passed' ? 'details' : 'div'" :key="group.key" :class="['release-check-group', group.key]">
+            <summary v-if="group.key === 'passed'">{{ group.label }} {{ group.items.length }} 项</summary>
+            <strong v-else>{{ group.label }} {{ group.items.length }} 项</strong>
+            <ul><li v-for="item in group.items" :key="item.label"><span>{{ item.label }}：{{ item.message }}</span><button v-if="item.target && group.key!=='passed'" class="btn" @click="jump(item.target==='entry'?entryField:item.target==='trial'?trialSettings:gatesPanel)">{{ item.action }}</button></li></ul>
+          </component>
         </div>
-        <p class="hint">{{ scheduleImpact }}。已排队或运行中的执行继续使用原版本。</p>
       </section>
-      <section v-if="candidate" class="surface-card release-candidate" :class="candidate.kind"><span class="tag" :class="candidate.kind === 'delete' ? 'danger' : candidate.kind === 'new' ? 'success' : 'warning'">{{ {new:'新任务待发布',update:'有更新待发布',delete:'GitLab 已删除',recover:'原任务待恢复关联'}[candidate.kind] }}</span><p class="mono">{{ candidate.path }} @ {{ candidate.sha.slice(0, 8) }}</p><p v-if="candidate.error" class="danger-text">{{ candidate.error }}</p><p v-if="candidate.kind === 'delete'" class="hint">确认后停止后续调度，任务移入回收站。历史版本、运行日志和输出文件保留；已排队或运行的实例继续完成。</p><div v-if="!['delete','recover'].includes(candidate.kind)" class="gitlab-task-configuration">
+      <section v-if="candidate" class="surface-card release-candidate" :class="candidate.kind"><span class="tag" :class="candidate.kind === 'delete' ? 'danger' : candidate.kind === 'new' ? 'success' : 'warning'">{{ {new:'新任务待发布',update:'有更新待发布',delete:'GitLab 已删除',recover:'原任务待恢复关联'}[candidate.kind] }}</span><p class="mono">{{ candidate.path }} @ {{ short(candidate.sha) }}</p><p v-if="candidate.error" class="danger-text">{{ candidate.error }}</p><p v-if="candidate.kind === 'delete'" class="hint">停止后续调度并移入回收站。</p><div v-if="!['delete','recover'].includes(candidate.kind)" class="gitlab-task-configuration">
         <label>任务标识（自动生成）<input class="input mono" :value="candidate.pid" readonly /></label>
-        <p class="hint">任务标识由平台生成且不可修改。无需 .wfs-task.json；名称与入口在此配置。</p><p v-if="candidate.kind==='update'" class="hint">已有调度配置中的名称与入口优先；如需调整，请到任务配置页修改。</p>
         <label>发布任务名称<input class="input" v-model.trim="taskName" maxlength="200" :disabled="busy" /></label>
         <label>发布 Python 入口<select class="select" v-model="sourceEntry" :disabled="busy"><option value="" disabled>请选择 Python 入口</option><option v-for="file in candidate.main_file_options" :key="file" :value="file">{{ file }}</option></select></label>
-      </div><p v-if="candidate.recovery" class="hint">保留原任务编号 {{ candidate.recovery.pid }}、调度配置及历史记录。恢复后先重新获取代码并检查依赖，再发布和启用调度。</p><div class="filter-actions"><button v-if="candidate.kind === 'recover'" class="btn primary" :disabled="busy || candidate.blocked" @click="recoverIdentity">确认恢复原任务</button><button v-else-if="candidate.kind === 'delete'" class="btn danger" :disabled="busy || candidate.blocked" @click="remove">确认删除任务</button><button v-else class="btn primary" :disabled="busy || candidate.blocked || !taskName || !sourceEntry" @click="stage">{{ preview?.release.git_source?.sha === candidate.sha ? '重新获取 GitLab 版本' : '获取 GitLab 版本并查看差异' }}</button></div></section>
-      <div v-if="record" class="release-overview"><span class="tag info">{{ record.deleted_at ? '回收站' : record.active_version ? '当前版本 ' + short(record.active_version) : '尚未发布' }}</span><span class="hint">{{ record.group_name }} / {{ record.folder_name }}</span><button v-if="record.deleted_at" class="btn" :disabled="busy" @click="restore">恢复任务（暂停）</button></div>
+        <p v-if="candidate.kind === 'update'" class="hint">名称和入口以调度配置为准。</p>
+      </div><p v-if="candidate.recovery" class="hint">原任务 {{ candidate.recovery.pid }} · 恢复后需重新发布</p><div class="filter-actions"><button v-if="candidate.kind === 'recover'" class="btn primary" :disabled="busy || candidate.blocked" @click="recoverIdentity">确认恢复原任务</button><button v-else-if="candidate.kind === 'delete'" class="btn danger" :disabled="busy || candidate.blocked" @click="remove">确认删除任务</button><button v-else class="btn primary" :disabled="busy || candidate.blocked || !taskName || !sourceEntry" @click="stage">{{ preview?.release.git_source?.sha === candidate.sha ? '重新获取 GitLab 版本' : '获取 GitLab 版本并查看差异' }}</button></div></section>
+      <div v-if="record" class="release-overview"><span v-if="record.deleted_at || !record.active_version" class="tag info">{{ record.deleted_at ? '回收站' : '尚未发布' }}</span><span class="hint">{{ record.group_name }} / {{ record.folder_name }}</span><button v-if="record.deleted_at" class="btn" :disabled="busy" @click="restore">恢复任务（暂停）</button></div>
       <section v-if="versions.length" class="release-history" aria-label="代码版本历史"><button v-for="version in versions" :key="version.version" class="btn" :class="preview?.release.version === version.version ? 'primary' : ''" :disabled="busy" @click="selectVersion(version.version)">{{ short(version.version) }} · {{ label(version.status) }}</button></section>
       <section v-if="preview" class="surface-card release-preview" aria-label="发布版本预览">
-        <h3>版本 {{ short(preview.release.version) }}</h3><p class="hint">新增 {{ counts.added }} · 修改 {{ counts.modified }} · 删除 {{ counts.deleted }} 个文件</p>
-        <p v-if="preview.release.task_name">发布任务名称：{{ preview.release.task_name }}</p><p v-if="preview.release.git_source" class="mono">GitLab 提交 {{ preview.release.git_source.sha }}</p><p class="hint">{{ preview.release.message || '先核对文件差异，再检查依赖并确认发布。' }}</p>
+        <div class="release-overview">
+          <span>文件变更 · 新增 {{ counts.added }} · 修改 {{ counts.modified }} · 删除 {{ counts.deleted }}</span>
+          <span v-if="preview.release.git_source" class="hint mono" :title="preview.release.git_source.sha">GitLab {{ short(preview.release.git_source.sha) }}</span>
+        </div>
+        <p v-if="preview.release.task_name && preview.release.task_name !== (record?.task_name || candidate?.task_name)">发布任务名称 {{ preview.release.task_name }}</p>
+        <p v-if="preview.release.message" class="hint">{{ preview.release.message }}</p>
         <div ref="entryField" tabindex="-1" class="form-row"><label for="release-entry">Python 入口</label><select id="release-entry" v-model="entry" class="select" :disabled="busy || !['staged','failed'].includes(preview.release.status)"><option v-for="file in preview.release.manifest.filter(f => f.path.endsWith('.py'))" :key="file.path" :value="file.path">{{ file.path }}</option></select></div>
         <section class="release-dependencies" aria-label="任务依赖">
           <h4>运行依赖</h4>
           <p>{{ dependencySource }}：{{ preview.release.requirements?.join('，') || '未识别到第三方依赖' }}</p>
-          <p class="hint">无需上传 requirements.txt；平台识别代码及引用的公共模块依赖。启用 Nexus 后可在线安装并锁定版本，已提供的依赖清单优先使用。检查期间不会运行任务。</p>
           <details v-if="preview.release.dependency_report?.modules?.length" class="disclosure"><summary>查看识别依据</summary><ul><li v-for="item in preview.release.dependency_report.modules" :key="item.module"><code>{{ item.module }}</code> → {{ item.package }}<span class="hint"> · {{ item.sources.join('、') }}</span></li></ul></details>
           <p v-for="warning in preview.release.dependency_report?.warnings || []" :key="warning" class="hint">{{ warning }}</p>
           <details v-if="canPrepare" class="disclosure"><summary>补充或调整依赖（可选）</summary><div class="disclosure-body">
             <label class="release-reason" for="release-dependencies">本版本完整依赖清单<textarea id="release-dependencies" v-model="dependencyText" class="input mono" rows="5" :disabled="busy" placeholder="requests&#10;pandas&#10;例如：openpyxl>=3.1" /></label>
-            <p class="hint">每行一个包名，可指定版本。动态导入、可选功能或包名不同的情况可在此补充；点击“识别并安装依赖”后保存。只影响本版本，无需修改 GitLab 代码。</p>
+            <p class="hint">每行一个包，可指定版本。安装时保存到本版本。</p>
           </div></details>
           <button v-if="canRebuild" class="btn" :disabled="busy" @click="rebuild">用原代码重新准备依赖</button>
-          <p v-if="canRebuild" class="hint">执行时缺包可使用此入口。新建候选版本，检查通过并发布后生效。</p>
           <details v-if="preview.release.installed_dependencies?.length" class="disclosure"><summary>已安装并锁定 {{ preview.release.installed_dependencies.length }} 个包</summary><p class="mono">{{ preview.release.installed_dependencies.map(item=>`${item.name}==${item.version}`).join('，') }}</p></details>
         </section>
-        <section v-if="preview.preflight" class="release-checklist" aria-label="发布前检查">
-          <h4>发布前检查</h4>
-          <p>当前 {{ short(preview.preflight.current_version) }} → 候选 {{ short(preview.preflight.candidate_version) }}</p>
-          <p>入口 {{ preview.preflight.entry }} · {{ preview.preflight.entry_present ? '文件存在' : '缺少入口，不能发布' }}</p>
-          <p>依赖{{ preview.preflight.dependencies_changed ? '有变更，请重点核对' : '未变更' }} · 环境{{ preview.preflight.environment_ready ? '检查通过' : '待检查' }}</p>
-          <p>公共 SDK：{{ preview.preflight.shared_sdk_changed ? '有版本变化，请核对兼容性' : '未检测到版本变化' }}</p><p class="hint mono">候选 SDK {{ preview.preflight.shared_sdk_candidate || '历史版本未记录' }}</p>
-          <p>活动实例 {{ preview.preflight.active_instances }} · 调度{{ preview.preflight.schedule_enabled ? '保持启用' : '保持暂停 / 未配置' }}</p>
-          <p class="hint">检查通过代表语法和依赖可用，业务逻辑仍需验证。发布不替换已排队或运行中的版本。</p>
+        <details v-if="preview.preflight" class="disclosure" aria-label="发布前检查">
+          <summary>检查详情</summary>
+          <div class="disclosure-body release-checklist">
+            <p>入口 {{ preview.preflight.entry }} · {{ preview.preflight.entry_present ? '文件存在' : '缺少入口' }}</p>
+            <p>依赖{{ preview.preflight.dependencies_changed ? '有变更' : '未变更' }} · 环境{{ preview.preflight.environment_ready ? '检查通过' : '待检查' }}</p>
+            <p :title="preview.preflight.shared_sdk_candidate">公共 SDK {{ short(preview.preflight.shared_sdk_candidate) }}{{ preview.preflight.shared_sdk_changed ? ' · 有变更，请检查兼容性' : '' }}</p>
+            <p>活动实例 {{ preview.preflight.active_instances }} · {{ scheduleImpact }}</p>
+          </div>
+        </details>
+        <section v-if="preview.gates" ref="gatesPanel" tabindex="-1" class="surface-card release-gates">
+          <h4>发布门禁 · {{ preview.gates.environment }}</h4>
+          <p>{{ preview.gates.window_open ? '发布窗口开放' : '当前窗口外' }} · 试运行{{ preview.gates.require_trial ? '必需' : '可选' }} · {{ preview.gates.trial.passed ? '已有成功记录' : '尚无成功记录' }}</p>
+          <div class="filter-actions">
+            <button class="btn" :disabled="busy" @click="work('正在刷新发布检查…',()=>inspect(preview.release.version))">刷新发布检查</button>
+            <button v-if="allowOperations && ['ready','applied'].includes(preview.release.status)" class="btn" :disabled="busy" @click="trial">使用测试连接试运行此版本</button>
+          </div>
         </section>
-        <section v-if="preview.gates" ref="gatesPanel" tabindex="-1" class="surface-card release-gates"><h4>发布门禁 · {{ preview.gates.environment }}</h4><button class="btn" :disabled="busy" @click="work('正在刷新发布检查…',()=>inspect(preview.release.version))">刷新发布检查</button><p>发布窗口：{{ preview.gates.window_open ? '允许发布' : '当前窗口外' }}</p><p>试运行：{{ preview.gates.trial.passed ? '已有成功记录' : '尚无成功记录' }}{{ preview.gates.require_trial ? '（发布必需）' : '（可选）' }}</p><button v-if="allowOperations && ['ready','applied'].includes(preview.release.status)" class="btn" :disabled="busy" @click="trial">使用测试连接试运行此版本</button><p class="hint">试运行不会自动发布。请在任务的运行策略中配置测试连接，查看执行结果后再决定是否上线。</p></section>
-        <label class="release-reason">本次发布说明<input v-model="publishReason" class="input" maxlength="500" placeholder="说明本次变更与验证结果"></label>
-        <p class="hint">版本创建：{{ preview.release.actor }} · {{ preview.release.created_at }}<template v-if="preview.release.published_at">；最近发布：{{ preview.release.published_by || '历史记录' }} · {{ preview.release.published_at }} · {{ preview.release.publish_reason || '未填写说明' }}</template></p>
+        <label v-if="canPublish || record?.deleted_at" class="release-reason">发布说明<input v-model="publishReason" class="input" maxlength="500" placeholder="变更与验证结果"></label>
+        <div class="hint release-metadata">
+          <span>创建 {{ preview.release.actor }} · <time>{{ displayDateTime(preview.release.created_at) }}</time></span>
+          <span v-if="preview.release.published_at">发布 {{ preview.release.published_by || '历史记录' }} · <time>{{ displayDateTime(preview.release.published_at) }}</time><template v-if="preview.release.publish_reason"> · {{ preview.release.publish_reason }}</template></span>
+        </div>
         <AiAnalysis :key="pid + ':' + preview.release.version + ':' + (record?.active_version || '')" kind="release"
           title="AI 解读本次变更" :context="{pid,version:preview.release.version}" />
         <label class="checkbox-row"><input v-model="changedOnly" type="checkbox">仅显示变更文件</label>
-        <div class="release-diff"><div class="release-files" aria-label="发布文件清单"><button v-for="file in files" :key="file.path" class="btn" :class="path === file.path ? 'primary' : ''" @click="inspectFile(file.path)">{{ {added:'新增',modified:'修改',deleted:'删除'}[file.kind] || '未修改' }} {{ file.path }}</button></div><div class="release-code"><p class="mono">{{ path || '选择文件查看差异' }}</p><LoadingStatus :active="diffLoading" label="正在读取差异…" /><pre class="log-pre" tabindex="0">{{ diff || '从左侧选择文件。' }}</pre></div></div>
+        <div class="release-diff"><div class="release-files" aria-label="发布文件清单"><button v-for="file in files" :key="file.path" class="btn" :class="path === file.path ? 'primary' : ''" @click="inspectFile(file.path)">{{ {added:'新增',modified:'修改',deleted:'删除'}[file.kind] || '未修改' }} {{ file.path }}</button></div><div class="release-code"><p v-if="path" class="mono">{{ path }}</p><LoadingStatus :active="diffLoading" label="正在读取差异…" /><pre class="log-pre" tabindex="0">{{ diff || (path ? '' : '选择文件查看差异。') }}</pre></div></div>
       </section>
       <details v-if="allowOperations && record && !record.deleted_at" ref="trialSettings" class="disclosure"><summary>试运行设置与执行请求</summary><div class="disclosure-body"><TaskOperations :pid="pid" :published="Boolean(record.active_version)" :confirm="confirm" @execution="$emit('execution',$event)" /></div></details>
       <p v-if="!loading && !candidate && !versions.length" class="hint">没有可用代码版本。请配置 GitLab 并完成检查。</p>
@@ -68,6 +84,7 @@
 import { computed, ref, watch, onBeforeUnmount, defineAsyncComponent } from 'vue';
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
 import { api } from '../api';
+import { displayDateTime } from '../timebase.js';
 import {confirmUnsaved,useUnsavedChanges} from '../composables/useUnsavedChanges';
 import ModalShell from './ModalShell.vue';
 import AiAnalysis from './AiAnalysis.vue';
@@ -107,11 +124,11 @@ const checks=computed(()=>{
 });
 const allowTrialSettings=computed(()=>props.allowOperations && record.value && !record.value.deleted_at);
 const blockedChecks=computed(()=>checks.value.filter(item=>item.state==='blocked'));
-const checkGroups=computed(()=>[['blocked','阻止发布'],['pending','待完成'],['passed','已通过']].map(([key,label])=>({key,label,items:checks.value.filter(item=>item.state===key)})));
+const checkGroups=computed(()=>[['blocked','阻止发布'],['pending','待完成'],['passed','已通过']].map(([key,label])=>({key,label,items:checks.value.filter(item=>item.state===key)})).filter(group=>group.items.length));
 const scheduleImpact = computed(() => {
   const plan = preview.value?.preflight;
   if (!plan?.schedule_enabled) return '自动调度保持暂停或未配置';
-  if (plan.next_run_time) return `下次计划执行时间为 ${plan.next_run_time}`;
+  if (plan.next_run_time) return `下次计划执行时间为 ${displayDateTime(plan.next_run_time)}`;
   return '自动调度保持启用，暂无下次执行时间';
 });
 async function close() { if (!busy.value && await confirmUnsaved(props.confirm)) emit('close'); }
@@ -197,13 +214,14 @@ onBeforeUnmount(() => { alive = false; generation++; });
 .release-check-group { border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
 .release-check-group.blocked > strong { color: var(--danger); }
 .release-check-group.pending > strong { color: var(--warning); }
-.release-check-group.passed > strong { color: var(--success); }
+.release-check-group.passed > summary { color: var(--success); cursor: pointer; font-weight: 700; }
 .release-check-group ul { padding-left: 16px; margin: 0; }
 .release-check-group li { overflow-wrap: anywhere; margin-top: 8px; }
 .release-check-group .btn { display: flex; margin-top: 5px; }
-.task-release-modal{width:min(1200px,96vw)!important}.release-body{display:grid;gap:20px;overflow-wrap:anywhere}.release-body .surface-card{min-width:0}.release-candidate>p{margin:14px 0;overflow-wrap:anywhere}.release-candidate.delete{border-color:#a05858}.release-overview,.release-history{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.release-history{max-height:150px;overflow:auto}.release-diff{display:grid;grid-template-columns:minmax(170px,30%) minmax(0,1fr);gap:20px}.release-files{display:grid;gap:8px;align-content:start;max-height:500px;overflow:auto}.release-files .btn{text-align:left;overflow-wrap:anywhere;white-space:normal}.release-code{min-width:0}.release-code>p{margin-bottom:12px;overflow-wrap:anywhere}.release-code pre{min-height:220px;max-height:480px;white-space:pre;overflow:auto;font-size:12px}@media(max-width:720px){.release-diff{grid-template-columns:1fr}.release-files{max-height:200px}}
+.task-release-modal{width:min(1200px,96vw)!important}.release-body{display:grid;gap:20px;overflow-wrap:anywhere}.release-body .surface-card{min-width:0}.release-candidate>p{margin:14px 0;overflow-wrap:anywhere}.release-candidate.delete{border-color:var(--danger)}.release-overview,.release-history{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.release-history{max-height:150px;overflow:auto}.release-diff{display:grid;grid-template-columns:minmax(170px,30%) minmax(0,1fr);gap:20px}.release-files{display:grid;gap:8px;align-content:start;max-height:500px;overflow:auto}.release-files .btn{text-align:left;overflow-wrap:anywhere;white-space:normal}.release-code{min-width:0}.release-code>p{margin-bottom:12px;overflow-wrap:anywhere}.release-code pre{min-height:220px;max-height:480px;white-space:pre;overflow:auto;font-size:12px}@media(max-width:720px){.release-diff{grid-template-columns:1fr}.release-files{max-height:200px}}
 .release-preview { display: grid; gap: 16px; align-content: start; }
-.release-preview > h3, .release-preview > p { margin: 0; }
+.release-preview > p { margin: 0; }
+.release-metadata { display: flex; flex-wrap: wrap; column-gap: 20px; row-gap: 4px; }
 .release-reason { display: grid; gap: 8px; min-width: 0; }
 .release-dependencies { display:grid; gap:12px; min-width:0; padding:16px; border:1px solid var(--line); border-radius:10px; }
 .release-dependencies > h4,.release-dependencies > p { margin:0; }

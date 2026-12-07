@@ -12,6 +12,15 @@ for (const timezone of ['UTC','America/New_York','Asia/Shanghai']) {
 const hash=routeHash('taskLogs',{pid:'group__one',taskname:'日报 & 汇总',start:'2026-10-04'});
 assert.equal(readRoute(hash).params.get('taskname'),'日报 & 汇总');
 assert.equal(readRoute(hash).pid,'group__one');
+assert.equal(readRoute(routeHash('matrix')).view,'taskLogs');
+assert.equal(readRoute('#matrix?tab=logs').view,'taskLogs');
+assert.equal(readRoute('#matrix?tab=unknown').view,'taskLogs');
+assert.equal(readRoute('#matrix?taskid=batch&scope=archive').params.get('scope'),'archive');
+for (const tab of ['recent','timeline','queue']) {
+  const route=readRoute(routeHash('matrix',{tab}));
+  assert.equal(route.view,'matrix');
+  assert.equal(route.params.get('tab'),tab);
+}
 assert.equal(readRoute('#unknown?pid=../../etc').pid,'');
 assert.equal(readRoute('#tasks?run=invalid').run,'');
 const data={server_time:'2026-10-04 10:20:00',tasks:[{pid:'one',name:'one'}],active:[],records:[

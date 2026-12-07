@@ -24,10 +24,10 @@ test('short and narrow task dialogs keep publication and source controls reachab
   for (const viewport of [{width: 320, height: 568}, {width: 844, height: 390}]) {
     await page.setViewportSize(viewport);
     await detailTab(page, '代码版本');
-    const reason = dialog.getByLabel('本次发布说明', {exact: true});
-    await expect(reason).toBeVisible();
+    const entry = dialog.getByLabel('Python 入口', {exact: true});
+    await expect(entry).toBeVisible();
     expect((await dialog.locator('.detail-panels').boundingBox()).height).toBeGreaterThan(200);
-    await expectWithinBody(reason, body);
+    await expectWithinBody(entry, body);
     const close = await dialog.locator(':scope > .modal-head').getByTitle('关闭').boundingBox();
     expect(close.y).toBeGreaterThanOrEqual(0);
     expect(close.y + close.height).toBeLessThanOrEqual(viewport.height);
@@ -69,6 +69,15 @@ test('schedule editing stays in the task header when switching groups', async ({
 
 test('release gates, release notes and long SDK hashes retain space at mobile width', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
+  const candidateVersion = 'c'.repeat(32);
+  const sdkHash = 'e'.repeat(64);
+  await page.route('**/api/taskinfo/packages/preview?*', async route => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    Object.assign(payload.data.release, {version: candidateVersion, status: 'ready', published_at: ''});
+    Object.assign(payload.data.preflight, {candidate_version: candidateVersion, shared_sdk_candidate: sdkHash});
+    await route.fulfill({response, json: payload});
+  });
   await openTask(page);
   await detailTab(page, '代码版本');
   const preview = page.locator('.release-preview');
@@ -83,8 +92,12 @@ test('release gates, release notes and long SDK hashes retain space at mobile wi
   });
   expect(spacing.section).toBeGreaterThanOrEqual(12);
   expect(spacing.field).toBeGreaterThanOrEqual(6);
-  const sdk = preview.locator('.release-checklist .mono');
-  await expect(sdk).toContainText('候选 SDK');
+  const sdk = preview.locator('.release-checklist').getByText(/^公共 SDK/);
+  await expect(sdk).toBeHidden();
+  await preview.getByText('检查详情', {exact: true}).click();
+  await expect(sdk).toBeVisible();
+  await expect(sdk).toHaveAttribute('title', sdkHash);
+  await expect(sdk).toContainText('公共 SDK eeeeeeee');
   expect(await sdk.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
 });
 

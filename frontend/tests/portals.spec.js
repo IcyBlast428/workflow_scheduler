@@ -35,12 +35,19 @@ for (const username of ['browser-viewer','browser-operator']) {
 test('the same login page detects an ordinary account even at an administrator URL', async ({page}) => {
   await page.goto('/admin/#dashboard');
   await expect(page.getByRole('heading',{name:'登录工作区',exact:true})).toBeVisible();
-  await expect(page.locator('.login-tagline, .login-workflow-line')).toHaveCount(0);
   await expect(page.getByRole('link', {name:'管理员入口 →'})).toHaveCount(0);
   await page.screenshot({path:'../data/unified-login.jpg',fullPage:true});
+  await page.setViewportSize({width:390,height:844});
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await login(page, 'browser-viewer', '/admin/#dashboard');
   await expect(page.locator('.app-shell')).toBeVisible();
   await expect(page).toHaveURL(/\/viewer\/#tasks/);
+  const theme = page.getByRole('button', {name:'亮色主题',exact:true});
+  await expect(theme).toHaveAttribute('aria-pressed', 'false');
+  await theme.click();
+  await expect(theme).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect((await page.request.get('/api/admin/database-connections')).status()).toBe(403);
 });
 

@@ -1,7 +1,7 @@
 import { watch, onScopeDispose } from 'vue';
 import {useRefreshLoop} from './useRefreshLoop.js';
 import { api } from '../api.js';
-import { recentLogDates } from './useLogWorkspace.js';
+import { businessDate } from '../timebase.js';
 export function useLiveUpdates({
   token,
   view,
@@ -12,44 +12,49 @@ export function useLiveUpdates({
   markBackendHealthy,
   handleRequestFailure,
 }) {
-  let livePollInFlight = false,
-    liveRefreshInFlight = false,
+  let liveRefreshInFlight = false,
     liveTaskSignature = '',
     liveLogSignature = '',
     logsDirty = false,
     tasksDirty = false,
     epoch = 0,
     stopped = false;
+
+  function canPoll(includeFuture = false) {
+    if (!token.value) return false;
+    if (view.value === 'tasks') return true;
+    if (view.value !== 'taskLogs') return false;
+    const today = businessDate();
+    const end = taskLogs.liveEndDate;
+    return includeFuture ? end >= today : end === today;
+  }
+
   async function pollLiveEvents() {
-    if (
-      !token.value ||
-      livePollInFlight ||
-      ['dashboard', 'matrix', 'admin', 'packages', 'connections'].includes(view.value) ||
-      document.visibilityState === 'hidden'
-    ) {
-      return;
-    }
-    livePollInFlight = true;
+    if (!canPoll() || document.visibilityState === 'hidden') return;
     const generation = epoch;
     try {
       const payload = await api.events();
-      if (stopped || generation !== epoch) return;
+      if (stopped || generation !== epoch || !canPoll()) return;
       return await handleLiveSnapshot(payload);
     } catch (error) {
-      if (stopped || generation !== epoch) return;
+      if (stopped || generation !== epoch || !canPoll()) return;
       await handleRequestFailure(error);
       return false;
-    } finally {
-      if (generation === epoch) livePollInFlight = false;
     }
   }
 
-  const polling=useRefreshLoop({load:pollLiveEvents,enabled:()=>Boolean(token.value && ['tasks','taskLogs'].includes(view.value)),key:()=>view.value,onResume:()=>{if(view.value==='tasks')tasksDirty=true;if(view.value==='taskLogs')logsDirty=true;}});
-  function startLiveEvents(){polling.start(true);}
-
+  const polling = useRefreshLoop({
+    load: pollLiveEvents,
+    // Keep a local timer for a future end date so it can start fetching on that day.
+    enabled: () => canPoll(true),
+    key: () => view.value === 'taskLogs' ? taskLogs.liveEndDate : view.value,
+    onResume() {
+      if (view.value === 'tasks') tasksDirty = true;
+      if (view.value === 'taskLogs') logsDirty = true;
+    },
+  });
   function stopLiveEvents() {
     epoch++;
-    livePollInFlight = false;
     polling.stop();
     liveTaskSignature = '';
     liveLogSignature = '';
@@ -92,8 +97,7 @@ export function useLiveUpdates({
         logsDirty &&
         taskLogs.loaded &&
         !taskLogs.loading &&
-        taskLogs.params.scope !== 'archive' &&
-        taskLogs.params.endDate === recentLogDates().end
+        taskLogs.liveEndDate === businessDate()
       ) {
         logsDirty=false;
         jobs.push(loadTaskLogs(false, { silent: true, buffer: true }));
@@ -127,5 +131,5 @@ export function useLiveUpdates({
     stopped = true;
     stopLiveEvents();
   });
-  return { startLiveEvents, stopLiveEvents };
+  return { stopLiveEvents };
 }

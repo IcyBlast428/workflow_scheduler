@@ -26,13 +26,13 @@
       <div class="matrix-notice" v-for="warning in data.warnings" :key="warning">{{ warning }}</div>
       <MatrixHeatmap v-if="displayMode === '2d'" :data="visibleData" @task="$emit('task',$event)" @select="selectedPid=$event.pid; selectedKey=$event.key || ''" />
       <div v-show="displayMode === '3d'" class="matrix-surface">
-        <div v-glass class="matrix-legend glass-surface glass-floating"><span v-for="item in legend" :key="item[0]"><i :class="item[0]"></i>{{ item[1] }}</span></div>
+        <div class="matrix-legend glass-surface glass-floating"><span v-for="item in legend" :key="item[0]"><i :class="item[0]"></i>{{ item[1] }}</span></div>
         <canvas ref="canvas" aria-label="任务执行三维视图，可通过下方任务选择框查看任务及执行记录"></canvas>
         <div v-if="!data.tasks.length" class="matrix-empty">还没有可显示的任务</div>
         <div v-else-if="!data.records.length && !data.active.length" class="matrix-empty matrix-empty-small">当天暂无执行记录</div>
-        <div v-if="selectedTask" v-glass class="matrix-selection glass-surface glass-floating"><strong>{{ selectedTask.name }}</strong><span>{{ selectedTask.group }}<template v-if="selectedRecord"> · {{ statusName(selectedRecord.status) }} · {{ selectedRecord.time.slice(11,19) }}</template></span></div>
-        <div v-glass class="matrix-surface-note glass-surface glass-floating">时间由左向右：当日 00:00 → 当前 → 未来 2 小时内的计划</div>
-        <div v-glass class="matrix-camera-bar glass-surface glass-floating"><span>按住 Alt：左键旋转 · 右键向右放大、向左缩小 · 中键平移</span><button class="btn" @click="scene?.restore()" @keydown="scene?.keyboard($event)" title="键盘：Alt + 方向键旋转，Alt + 加减号缩放">恢复全景</button></div>
+        <div v-if="selectedTask" class="matrix-selection glass-surface glass-floating"><strong>{{ selectedTask.name }}</strong><span>{{ selectedTask.group }}<template v-if="selectedRecord"> · {{ statusName(selectedRecord.status) }} · {{ selectedRecord.time.slice(11,19) }}</template></span></div>
+        <div class="matrix-surface-note glass-surface glass-floating">时间由左向右：当日 00:00 → 当前 → 未来 2 小时内的计划</div>
+        <div class="matrix-camera-bar glass-surface glass-floating"><span>按住 Alt：左键旋转 · 右键向右放大、向左缩小 · 中键平移</span><button class="btn" @click="scene?.restore()" @keydown="scene?.keyboard($event)" title="键盘：Alt + 方向键旋转，Alt + 加减号缩放">恢复全景</button></div>
       </div>
       <div class="matrix-details">
         <section class="matrix-card"><h3>任务定位</h3>
@@ -127,8 +127,54 @@ onBeforeUnmount(()=>{disposed=true;++serial;window.removeEventListener('wfs:matr
 </script>
 
 <style scoped>
-.matrix-page{display:grid;gap:16px}.matrix-toolbar,.matrix-filters,.matrix-summary,.matrix-camera-bar,.matrix-legend{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.matrix-toolbar,.matrix-camera-bar{justify-content:space-between}.matrix-toolbar h2{margin:0;font-size:22px}.matrix-toolbar p,.matrix-card p{color:var(--muted);font-size:13px;line-height:1.65;overflow-wrap:anywhere}.matrix-toolbar p{margin:7px 0 0}.matrix-filters label{display:flex;gap:8px;align-items:center}.matrix-summary{font-size:13px;color:var(--muted)}.matrix-summary strong{color:var(--ink);font-size:19px}.matrix-summary span:last-child{margin-left:auto}.matrix-notice{padding:12px 16px;border:1px solid var(--line);background:var(--panel);border-radius:10px;font-size:13px;color:var(--muted)}.matrix-surface{position:relative;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--panel);background-image:radial-gradient(var(--line) .7px,transparent .7px);background-size:22px 22px}.matrix-surface canvas{display:block;width:100%;height:clamp(450px,62vh,780px);touch-action:none}.matrix-legend{position:absolute;z-index:1;left:20px;top:16px;font-size:12px;pointer-events:none}.matrix-legend span{display:flex;gap:7px;align-items:center}.matrix-legend i,.matrix-record-list i{display:inline-block;width:10px;height:10px;border-radius:2px;flex-shrink:0}.success{background:#25b778}.running{background:#eabf32}.failed{background:#e45364}.pending{border:1px solid #8393a9;background:transparent}.queued{background:#8a99ac}.cancelled,.unknown{background:#9da9b7}.matrix-surface-note{position:absolute;bottom:13px;left:20px;font-size:11px;color:var(--muted);pointer-events:none}.matrix-camera-bar{font-size:12px;color:var(--muted)}.matrix-details{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.matrix-card{padding:20px;background:var(--panel);border:1px solid var(--line);border-radius:14px;min-width:0}.matrix-card h3{font-size:15px;margin:0 0 14px}.matrix-card small{color:var(--muted);font-weight:normal}.matrix-select-label{display:grid;gap:7px;font-size:12px;color:var(--muted)}.matrix-select-label select{width:100%;min-width:0}.matrix-focus{display:flex;align-items:center;gap:7px;margin-top:14px;font-size:12px}.matrix-record-list{max-height:225px;overflow:auto}.matrix-record-list button{display:flex;gap:9px;align-items:center;justify-content:flex-start;width:100%;padding:10px 7px;background:transparent;border:0;border-bottom:1px solid var(--line);color:var(--ink);text-align:left;cursor:pointer;font-size:12px}.matrix-record-list button.chosen{background:var(--bg);outline:1px solid var(--brand);outline-offset:-1px}.matrix-record-list button span:last-child{margin-left:auto}.matrix-status{padding:3px 8px;border-radius:4px;color:#172a28;font-size:12px}.matrix-empty{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:12px;background:var(--panel);color:var(--muted);pointer-events:none}.matrix-empty-small{top:auto;bottom:40px;transform:translateX(-50%);font-size:12px;white-space:nowrap}@media(max-width:900px){.matrix-details{grid-template-columns:1fr}.matrix-summary span:last-child{margin-left:0}.matrix-surface canvas{height:460px}.matrix-legend{gap:10px;left:12px;top:12px;right:12px}.matrix-surface-note{left:12px;font-size:10px}.matrix-camera-bar{gap:8px}.matrix-camera-bar span{line-height:1.8}}
-.unknown{background:#a397c1}
+.matrix-page{display:grid;gap:16px}.matrix-toolbar,.matrix-filters,.matrix-summary,.matrix-camera-bar,.matrix-legend{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.matrix-toolbar,.matrix-camera-bar{justify-content:space-between}.matrix-toolbar h2{margin:0;font-size:22px}.matrix-toolbar p,.matrix-card p{color:var(--muted);font-size:13px;line-height:1.65;overflow-wrap:anywhere}.matrix-toolbar p{margin:7px 0 0}.matrix-filters label{display:flex;gap:8px;align-items:center}.matrix-summary{font-size:13px;color:var(--muted)}.matrix-summary strong{color:var(--ink);font-size:19px}.matrix-summary span:last-child{margin-left:auto}.matrix-notice{padding:12px 16px;border:1px solid var(--line);background:var(--panel);border-radius:10px;font-size:13px;color:var(--muted)}.matrix-surface{position:relative;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--panel);background-image:radial-gradient(var(--line) .7px,transparent .7px);background-size:22px 22px}.matrix-surface canvas{display:block;width:100%;height:clamp(450px,62vh,780px);touch-action:none}.matrix-legend{position:absolute;z-index:1;left:20px;top:16px;font-size:12px;pointer-events:none}.matrix-legend span{display:flex;gap:7px;align-items:center}.matrix-legend i,.matrix-record-list i{display:inline-block;width:10px;height:10px;border-radius:2px;flex-shrink:0}.matrix-surface-note{position:absolute;bottom:13px;left:20px;font-size:11px;color:var(--muted);pointer-events:none}.matrix-camera-bar{font-size:12px;color:var(--muted)}.matrix-details{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.matrix-card{padding:20px;background:var(--panel);border:1px solid var(--line);border-radius:14px;min-width:0}.matrix-card h3{font-size:15px;margin:0 0 14px}.matrix-card small{color:var(--muted);font-weight:normal}.matrix-select-label{display:grid;gap:7px;font-size:12px;color:var(--muted)}.matrix-select-label select{width:100%;min-width:0}.matrix-focus{display:flex;align-items:center;gap:7px;margin-top:14px;font-size:12px}.matrix-record-list{max-height:225px;overflow:auto}.matrix-record-list button{display:flex;gap:9px;align-items:center;justify-content:flex-start;width:100%;padding:10px 7px;background:transparent;border:0;border-bottom:1px solid var(--line);color:var(--ink);text-align:left;cursor:pointer;font-size:12px}.matrix-record-list button.chosen{background:var(--bg);outline:1px solid var(--brand);outline-offset:-1px}.matrix-record-list button span:last-child{margin-left:auto}.matrix-status{padding:3px 8px;border-radius:4px;color:var(--matrix-badge-ink);font-size:12px}.matrix-empty{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:12px;background:var(--panel);color:var(--muted);pointer-events:none}.matrix-empty-small{top:auto;bottom:40px;transform:translateX(-50%);font-size:12px;white-space:nowrap}@media(max-width:900px){.matrix-details{grid-template-columns:1fr}.matrix-summary span:last-child{margin-left:0}.matrix-surface canvas{height:460px}.matrix-legend{gap:10px;left:12px;top:12px;right:12px}.matrix-surface-note{left:12px;font-size:10px}.matrix-camera-bar{gap:8px}.matrix-camera-bar span{line-height:1.8}}
+.matrix-page {
+  --matrix-grid: #70849b;
+  --matrix-label: #202d3d;
+  --matrix-symbol: var(--ink);
+  --matrix-badge-ink: #172a28;
+  --matrix-success: #40cf88;
+  --matrix-failed: #f16d78;
+  --matrix-running: #f6cf54;
+  --matrix-pending: #9cacbf;
+  --matrix-queued: #bdc8d6;
+  --matrix-cancelled: #91a1b7;
+  --matrix-timed_out: #e45364;
+  --matrix-interrupted: #ae8ad8;
+  --matrix-skipped: #8897aa;
+  --matrix-missed: #a397c1;
+  --matrix-unknown: #a397c1;
+}
+:global(:root[data-theme='light'] .matrix-page) {
+  --matrix-grid: #8a8276;
+  --matrix-label: var(--panel-soft);
+  --matrix-symbol: #fff;
+  --matrix-badge-ink: #fff;
+  --matrix-success: #21764d;
+  --matrix-failed: #ab3246;
+  --matrix-running: #94600d;
+  --matrix-pending: #5c6979;
+  --matrix-queued: #576b7f;
+  --matrix-cancelled: #53665d;
+  --matrix-timed_out: #a92f45;
+  --matrix-interrupted: #7247a4;
+  --matrix-skipped: #5f7084;
+  --matrix-missed: #675481;
+  --matrix-unknown: #675481;
+}
+.success { --matrix-marker: var(--matrix-success); }
+.failed { --matrix-marker: var(--matrix-failed); }
+.running { --matrix-marker: var(--matrix-running); }
+.queued { --matrix-marker: var(--matrix-queued); }
+.cancelled { --matrix-marker: var(--matrix-cancelled); }
+.timed_out { --matrix-marker: var(--matrix-timed_out); }
+.interrupted { --matrix-marker: var(--matrix-interrupted); }
+.skipped { --matrix-marker: var(--matrix-skipped); }
+.missed { --matrix-marker: var(--matrix-missed); }
+.matrix-legend i, .matrix-record-list i, .matrix-status {
+  background: var(--matrix-marker, var(--matrix-unknown));
+}
+.pending { --matrix-marker: transparent; border: 1px solid var(--matrix-pending); }
 .matrix-toolbar {
   position: relative;
   padding: var(--panel-padding);

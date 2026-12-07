@@ -85,7 +85,7 @@ test('other administrators only view Nacos-backed connections and Nacos settings
   await expect(settings.getByLabel('Nacos 密码')).toHaveValue('');expect(remoteRequests).toBe(0);
 });
 
-test('Nacos settings keep tab drafts, preserve blank passwords, and fit narrow screens',async({page})=>{
+test('Nacos settings keep tab drafts, preserve blank passwords, and fit narrow screens',async({page},testInfo)=>{
   let stored={...nacosProfile},posted;
   await page.route('**/api/admin/nacos',route=>respond(route,{profile:stored,configured:true,can_edit:true,editor_username:'admin'}));
   await page.route('**/api/admin/nacos/save',route=>{posted=route.request().postDataJSON();const {password,...safe}=posted;stored={...safe,revision:2,password_set:true};return respond(route,{profile:stored,ready:true});});
@@ -94,15 +94,20 @@ test('Nacos settings keep tab drafts, preserve blank passwords, and fit narrow s
   await page.getByRole('button',{name:/业务数据库 ·/}).click();await page.getByRole('button',{name:'Nacos 连接',exact:true}).click();
   await expect(settings.getByLabel('Nacos 服务地址')).toHaveValue('http://new-nacos.internal:8848/nacos');
   await settings.getByText('TLS 与读取设置',{exact:true}).click();
-  for(const width of [1440,390,320]){await page.setViewportSize({width,height:900});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({animations:'disabled',path:`/tmp/wfs-nacos-${width}-${await page.locator('.nacos-settings:visible').count()?'settings':'platform'}.png`,fullPage:true});}
+  for (const width of [1440,390,320]) {
+    await page.setViewportSize({width,height:900});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await page.evaluate(()=>window.scrollTo(0,0));
+    await page.screenshot({animations:'disabled',path:testInfo.outputPath(`wfs-nacos-${width}-settings.png`),fullPage:true});
+  }
   await settings.getByRole('button',{name:'保存 Nacos 设置'}).click();await page.locator('.confirm-modal').getByRole('button',{name:'保存设置',exact:true}).click();
   await expect(settings.getByRole('status')).toContainText('已加密保存');
   expect(posted.password).toBe('');expect(posted.url).toBe('http://new-nacos.internal:8848/nacos');
   await expect(settings.getByLabel('Nacos 密码')).toHaveValue('');
-  await page.screenshot({path:'/tmp/wfs-nacos-settings-mobile.png',fullPage:true});
+  await page.screenshot({path:testInfo.outputPath('wfs-nacos-settings-mobile.png'),fullPage:true});
 });
 
-test('platform Nacos save makes remote publication and restart boundary explicit',async({page})=>{
+test('platform Nacos save makes remote publication and restart boundary explicit',async({page},testInfo)=>{
   let stored={...platformProfile},posted;
   await page.route('**/api/admin/platform-database',route=>respond(route,{can_edit:true,editor_username:'admin',active:platformProfile,saved:stored,restart_required:stored.revision>0,drivers:['DWS'],diagnostics:{processes:[],metrics:{}}}));
   await page.route('**/api/admin/platform-database/save',route=>{posted=route.request().postDataJSON();const {password,...safe}=posted;stored={...safe,revision:1,password_set:true};return respond(route,{profile:stored,ready:true,nacos_synced:true,restart_required:true});});
@@ -112,7 +117,12 @@ test('platform Nacos save makes remote publication and restart boundary explicit
   await pane.getByRole('button',{name:'读取 Nacos 配置',exact:true}).click();
   await expect(pane.getByLabel('平台数据库地址')).toHaveValue('loaded-db.internal');
   await pane.getByText('字段映射与密码编码',{exact:true}).click();
-  for(const width of [1440,390,320]){await page.setViewportSize({width,height:900});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({animations:'disabled',path:`/tmp/wfs-nacos-${width}-${await page.locator('.nacos-settings:visible').count()?'settings':'platform'}.png`,fullPage:true});}
+  for (const width of [1440,390,320]) {
+    await page.setViewportSize({width,height:900});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await page.evaluate(()=>window.scrollTo(0,0));
+    await page.screenshot({animations:'disabled',path:testInfo.outputPath(`wfs-nacos-${width}-platform.png`),fullPage:true});
+  }
   await pane.getByRole('button',{name:'测试并保存待重启配置'}).click();
   await expect(page.locator('.confirm-modal')).toContainText('其他消费者也会读到修改');
   await page.locator('.confirm-modal').getByRole('button',{name:'测试并保存',exact:true}).click();

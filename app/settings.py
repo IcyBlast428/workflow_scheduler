@@ -1,15 +1,9 @@
 import datetime
 import os
 from datetime import timedelta
-from app.bootstrap.timebase import business_now
-
 
 from app.bootstrap import helpers
-from app.bootstrap.global_vars import BASE_DIR
-
-
-
-
+from app.bootstrap.timebase import business_now
 
 class Config:
     APP_NAME = helpers.load_config('basic', 'app_name', '定时任务调度')
@@ -74,15 +68,6 @@ def _load_runtime_value(section, key, env_name=None, default=None):
 def _load_runtime_bool(section, key, env_name=None, default=False):
     raw_value = _load_runtime_value(section, key, env_name, str(default).lower())
     return str(raw_value).strip().lower() in {'1', 'true', 'yes', 'on'}
-
-
-def _resolve_project_path(path_value):
-    project_root = str(BASE_DIR.parent)
-    if not path_value:
-        return project_root
-    if os.path.isabs(path_value):
-        return path_value
-    return os.path.abspath(os.path.join(project_root, path_value))
 
 
 AUTH_ADMIN_USERNAME = os.environ.get('WFS_ADMIN_USERNAME', 'admin')

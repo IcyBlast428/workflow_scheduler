@@ -5,7 +5,7 @@ async function openMatrix(page){
  await page.route('**/api/taskinfo/matrix-recent*',route=>route.fulfill({json:ok({limit:25,tasks:[{
   pid:'prefetch-task',name:'详情复用测试',group:'测试组',records:[{key:'latest',pid:'prefetch-task',run_id:runId,status:'success',end_time:'2026-11-15 12:00:00',time:'2026-11-15 12:00:00'}]
  }]})}));
- await page.goto('/#matrix');
+ await page.goto('/#matrix?tab=recent');
  await page.getByLabel('用户名',{exact:true}).fill('admin');await page.getByLabel('密码',{exact:true}).fill('browser-test-password');
  await page.getByRole('button',{name:'登录',exact:true}).click();
  const latest=page.locator('.recent-task').first().locator('.recent-cell').last();await expect(latest).toBeEnabled();return latest;

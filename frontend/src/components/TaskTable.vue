@@ -256,7 +256,7 @@ function gridScheduleState(row) {
 </script>
 <style scoped>
 :global(html:has(.task-table-wrap)) { scrollbar-gutter: stable; }
-.gitlab-row-update{background:#d4a54b0a}.gitlab-row-delete{background:#d45c5c0b}.gitlab-row-update .task-name-cell{box-shadow:inset 3px 0 #c5a164}.gitlab-row-delete .task-name-cell{box-shadow:inset 3px 0 #bc6969}.task-change-badge{margin-top:8px;cursor:pointer;text-align:left;white-space:normal;font:inherit;font-size:12px;border:1px solid currentColor}
+.gitlab-row-update{background:var(--brand-soft)}.gitlab-row-delete{background:var(--danger-soft)}.gitlab-row-update .task-name-cell{box-shadow:inset 3px 0 var(--brand)}.gitlab-row-delete .task-name-cell{box-shadow:inset 3px 0 var(--danger)}.task-change-badge{margin-top:8px;cursor:pointer;text-align:left;white-space:normal;font:inherit;font-size:12px;border:1px solid currentColor}
 .task-table.hide-group .col-group,.task-table.hide-group tr>:nth-child(2),.task-table.hide-pending .col-pending,.task-table.hide-pending tr>:nth-child(4),.task-table.hide-failed .col-failed,.task-table.hide-failed tr>:nth-child(6){display:none}
 .task-table.hide-group.hide-pending.hide-failed { min-width: 720px; }
 .task-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -294,7 +294,7 @@ function gridScheduleState(row) {
   padding: 10px 12px;
 }
 .task-grid-item {
-  --task-card-bg: #232326;
+  --task-card-bg: var(--task-tile-bg);
   --task-card-border: var(--line-strong);
   --task-schedule-accent: transparent;
   display: grid;
@@ -316,12 +316,12 @@ function gridScheduleState(row) {
 .task-grid-item[data-schedule-tone="danger"] { --task-schedule-accent: var(--danger); }
 .task-grid-item[data-schedule-tone="info"] { --task-schedule-accent: var(--line-strong); }
 .task-grid-item[data-result="success"] {
-  --task-card-bg: #192721;
-  --task-card-border: #42664f;
+  --task-card-bg: var(--task-tile-success-bg);
+  --task-card-border: var(--task-tile-success-edge);
 }
 .task-grid-item[data-result="danger"] {
-  --task-card-bg: #301f22;
-  --task-card-border: #815057;
+  --task-card-bg: var(--task-tile-danger-bg);
+  --task-card-border: var(--task-tile-danger-edge);
 }
 .task-grid-time { color: var(--muted); font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; }
 .task-grid-time > time { display: block; }

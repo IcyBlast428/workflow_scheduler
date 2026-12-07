@@ -18,21 +18,16 @@ try {
     export const matrixRequests=[];
     export const api={operationalPolicy:request,notificationQueue:()=>request('notifications'),backupStatus:()=>request('backup'),recentExecutionMatrix:async limit=>{matrixRequests.push(limit);return {limit,tasks:[]};},gitlabState:()=>request('gitlab-state'),gitlabTasks:()=>request('gitlab-tasks')};
   `);
-  const modalPath = await moduleFile('modal', `
-    export default { props: ['open', 'label', 'panelClass'], emits: ['close'], setup(props, { slots }) {
-      return () => props.open ? slots.default() : null;
-    } };
-  `);
   async function component(name) {
     const { descriptor } = parse(await readFile(new URL(`../src/components/${name}.vue`, import.meta.url), 'utf8'));
     const script = compileScript(descriptor, { id: name });
     const source = script.content
       .replace("import AiAnalysis from './AiAnalysis.vue';", 'const AiAnalysis = {render:()=>null};')
       .replace("'../api'", JSON.stringify(mockPath.href))
-      .replace("'./ModalShell.vue'", JSON.stringify(modalPath.href))
       .replace("'../composables/useRefreshLoop.js'", "'../src/composables/useRefreshLoop.js'")
       .replace("'../workspacePreferences.js'", "'../src/workspacePreferences.js'")
       .replace("'../executionLabels'", "'../src/executionLabels.js'")
+      .replace("'../timebase.js'", "'../src/timebase.js'")
       .replace("'../composables/useUnsavedChanges'", "'../src/composables/useUnsavedChanges.js'");
     const scriptPath = await moduleFile(name, source);
     const template = compileTemplate({ source: descriptor.template.content, filename: `${name}.vue`, id: name,
@@ -42,48 +37,6 @@ try {
     const result = (await import(scriptPath.href)).default;
     result.render = (await import(templatePath.href)).render;
     return result;
-  }
-  const Changes = await component('GitlabTaskChanges');
-  // No TaskTable is mounted: every kind must still have a visible, actionable card.
-  for (const [kind, label, action] of [
-    ['new', '新任务 · 待发布', '审查并发布'],
-    ['update', '原任务 · 待更新', '审查并发布'],
-    ['delete', '原任务 · 待确认删除', '查看删除变更'],
-    ['recover', '原任务 · 待恢复关联', '恢复原任务'],
-  ]) {
-    const context = {};
-    const html = await renderToString(createSSRApp({ ...Changes, setup(props, context) {
-      const state = Changes.setup(props, context);
-      state.state.value = { enabled: true, complete: true, items: [{ id: kind, pid: 'original', kind,
-        task_name: '原目录任务', group_name: 'group', folder_name: 'original', sha: 'abcdef123456', file_count: 1 }] };
-      state.loaded.value = true;
-      assert.equal(state.open.value, false);
-      state.open.value = true;
-      return state;
-    } }), context);
-    assert.ok(html.includes('1 项待处理'), kind);
-    assert.ok(!html.includes('原目录任务'), kind);
-    const dialog = context.teleports.body;
-    assert.ok(dialog.includes(label), kind);
-    assert.ok(dialog.includes('<h4>原目录任务</h4>'), kind);
-    assert.ok(dialog.includes(action), kind);
-    const collapsedContext = {};
-    const collapsed = await renderToString(createSSRApp({ ...Changes, setup(props, context) {
-      const state = Changes.setup(props, context);
-      state.state.value = { enabled: true, items: [{ id: kind, kind, sha: 'abc', task_name: '任务' }] };
-      state.loaded.value = true;
-      state.open.value = true;
-      state.open.value = false;
-      // Polling updates the footer without reopening the dialog.
-      state.state.value = { ...state.state.value, items: [...state.state.value.items] };
-      state.error.value = '连接暂不可用';
-      assert.equal(state.open.value, false);
-      return state;
-    } }), collapsedContext);
-    assert.ok(collapsed.includes('aria-haspopup="dialog"'), kind);
-    assert.ok(collapsed.includes('查看连接与检查状态'), kind);
-    assert.ok(collapsed.includes('检查异常'), kind);
-    assert.ok(!collapsedContext.teleports.body.includes('changes-content'), kind);
   }
   const Workbench = await component('OperationalWorkbench');
   const { requests } = await import(mockPath.href);
@@ -145,29 +98,53 @@ try {
   await settle();
   assert.equal(storage.state.backup.value.backup.path, 'archive.zip');
   const Updates = await component('GitlabUpdates');
+  const taskItems = [
+    { id: 'new', pid: 'new', kind: 'new', task_name: '新任务' },
+    { id: 'update', pid: 'update', kind: 'update', task_name: '已有任务' },
+    { id: 'delete', pid: 'delete', kind: 'delete', task_name: '删除任务' },
+    { id: 'recover', pid: 'recover', kind: 'recover', task_name: '恢复任务' },
+  ];
   let updates;
   const updateHtml = await renderToString(createSSRApp({ ...Updates, async setup(props, context) {
     updates = Updates.setup(props, context);
     const refresh = updates.refresh();
     assert.deepEqual(requests.map(r => r.kind), ['gitlab-state', 'gitlab-tasks']);
-    requests.shift().resolve({ enabled: true, pending_merge: 0, pending_release: 0, count: 0, items: [], warnings: ['未设置平台部署基线'], checked_at: 1 });
-    requests.shift().resolve({ enabled: true, complete: true, items: [{ kind: 'new', pid: 'original' }] });
+    requests.shift().resolve({ enabled: true, pending_merge: 0, pending_release: 0, count: 0, items: [], warnings: ['未设置平台部署基线'], checked_at: 1.123456789 });
+    requests.shift().resolve({ enabled: true, complete: true, items: taskItems });
     await refresh;
     return updates;
   } }));
-  assert.ok(updateHtml.includes('已部署版本差异 0'));
-  assert.ok(updateHtml.includes('任务待处理 1'));
-  assert.ok(updateHtml.includes('前往任务列表'));
-  assert.ok(updateHtml.includes('暂无可比较的版本差异'));
-  assert.ok(updateHtml.includes('新任务请到任务列表审查发布'));
-  assert.ok(!updateHtml.includes('当前没有可展示的更新'));
+  assert.ok(updateHtml.includes('版本差异 0'));
+  assert.ok(updateHtml.includes('待审查任务'));
+  assert.ok(updateHtml.includes('暂无版本差异'));
+  assert.match(updateHtml, /1970-01-01 08:00:01(?![.\d])/);
+  assert.ok(!updateHtml.includes('前往任务列表'));
+  for (const [name, label, action] of [
+    ['新任务', '待发布', '审查并发布'],
+    ['已有任务', '待更新', '审查并发布'],
+    ['删除任务', '待删除', '查看删除变更'],
+    ['恢复任务', '待恢复', '恢复原任务'],
+  ]) {
+    const row = updateHtml.split('class="gitlab-task-row"').find(item => item.includes(`<h4>${name}</h4>`));
+    assert.ok(row.includes(label) && row.includes(action), name);
+  }
   const failedTasks = updates.refresh();
   requests.shift().resolve({ ...updates.state.value, checked_at: 2 });
   requests.shift().reject(new Error('任务扫描读取失败'));
   await failedTasks;
   assert.equal(updates.state.value.checked_at, 2);
-  assert.equal(updates.taskSummaryLabel.value, '任务检查异常');
   assert.equal(updates.taskError.value, '任务扫描读取失败');
+  const scopedHtml = await renderToString(createSSRApp({ ...Updates, async setup(props, context) {
+    const scoped = Updates.setup(props, context);
+    const refresh = scoped.refresh();
+    assert.deepEqual(requests.map(r => r.kind), ['gitlab-tasks']);
+    requests.shift().resolve({ enabled: true, complete: true, items: taskItems });
+    await refresh;
+    return scoped;
+  } }, { canConfigure: false }));
+  assert.ok(scopedHtml.includes('仅管理员可恢复'));
+  assert.ok(!scopedHtml.includes('恢复原任务'));
+  assert.ok(!scopedHtml.includes('立即检查'));
   const Recent = await component('RecentExecutionMatrix');
   const { matrixRequests } = await import(mockPath.href);
   const originalGlobals = Object.fromEntries(['window', 'document', 'localStorage'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -222,8 +199,8 @@ try {
       else delete globalThis[key];
     }
   }
-  console.log('GitLab stays in its footer until the dialog is opened; recent-result counts default to 10 and persist per account with safe storage fallback.');
-  console.log('All GitLab change kinds render without task rows; admin sections load independently and tolerate missing branches.');
+  console.log('Code Updates shows all task change kinds and respects scoped access; admin sections load independently.');
+  console.log('Recent-result counts default to 10 and persist per account with safe storage fallback.');
 } finally {
   await Promise.all(temporary.map(path => unlink(path)));
 }

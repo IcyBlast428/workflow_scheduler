@@ -1,8 +1,18 @@
 <template>
-  <LoadingStatus v-if="dashboard.loading && !dashboard.loaded" class="dashboard-loading" :active="dashboard.loading" label="正在更新总览…" />
-  <div v-if="dashboard.error" class="error-state">{{ dashboard.error }}</div>
-  <template v-if="!dashboard.error || dashboard.loaded">
-    <div class="dashboard-status-strip">
+  <div class="dashboard-overview">
+    <LoadingStatus v-if="dashboard.loading && !dashboard.loaded" :active="dashboard.loading" label="正在读取总览…" />
+    <div v-if="dashboard.error" class="error-state" role="alert">{{ dashboard.error }}</div>
+    <template v-if="!dashboard.error || dashboard.loaded">
+      <DashboardSummary :loaded="dashboard.loaded" :summary="dashboard.summary" @tasks="$emit('tasks', $event)" />
+      <section class="surface-card dashboard-resources" aria-labelledby="dashboard-resources-heading">
+        <h2 id="dashboard-resources-heading">资源使用</h2>
+        <dl>
+          <div><dt>CPU</dt><dd>{{ percent(dashboard.cpu_timeline.current) }}</dd></div>
+          <div><dt>内存</dt><dd>{{ percent(dashboard.cpu_timeline.current_memory) }}</dd></div>
+        </dl>
+        <span v-if="dashboard.cpu_timeline.warning" class="tag warning" role="status">资源采样异常</span>
+      </section>
+    </template>
     <RuntimeOverview
       :can-manage="canManage"
       @detail="$emit('detail', $event)"
@@ -10,68 +20,43 @@
       @admin="$emit('admin')"
       @queue="$emit('queue')"
     />
-    <QueueOverview v-if="canManage" @queue="$emit('queue')" /></div>
-    <DashboardSummary
-      :loaded="dashboard.loaded"
-      :summary="dashboard.summary"
-      :failures="dashboard.failure_rank"
-      @tasks="$emit('tasks', $event)"
-      @detail="$emit('detail', $event)"
-    />
-    <section class="panel cpu-panel" :class="{'chart-expanded':chartExpanded}">
-      <div class="panel-head cpu-panel-head">
-        <div>
-          <h2>机器 CPU / 内存与任务运行段</h2>
-          <p>
-            最近
-            {{ dashboard.cpu_timeline.retention_hours || 6 }}
-            小时采样，任务运行段叠加在资源曲线上。
-          </p>
-        </div>
-        <div class="cpu-head-actions"><button class="btn" :aria-expanded="chartExpanded" @click="chartExpanded=!chartExpanded">{{ chartExpanded ? '收起图表' : '展开图表' }}</button>
-          <span class="tag info">CPU {{ cpuCurrentText }}</span>
-          <span class="tag warning">内存 {{ memoryCurrentText }}</span>
-          <span v-if="dashboard.cpu_timeline.warning" class="tag warning"
-            >采样异常</span
-          >
-        </div>
-      </div>
-      <CpuTimelineChart
-        :samples="dashboard.cpu_timeline.samples"
-        :markers="dashboard.cpu_timeline.markers"
-        :retention-hours="dashboard.cpu_timeline.retention_hours || 6"
-      />
-    </section>
-  </template>
+  </div>
 </template>
+
 <script setup>
-import { computed, ref } from 'vue';
-import QueueOverview from '../components/QueueOverview.vue';
-import RuntimeOverview from '../components/RuntimeOverview.vue';
 import DashboardSummary from '../components/DashboardSummary.vue';
-import CpuTimelineChart from '../components/CpuTimelineChart.vue';
 import LoadingStatus from '../components/LoadingStatus.vue';
-const props = defineProps({
+import RuntimeOverview from '../components/RuntimeOverview.vue';
+
+defineProps({
   dashboard: { type: Object, required: true },
   canManage: Boolean,
 });
 defineEmits(['detail', 'execution', 'admin', 'tasks', 'queue']);
-const chartExpanded=ref(false);
-const percent = (value) =>
-  value == null || !Number.isFinite(Number(value))
-    ? '--'
-    : Number(value).toFixed(1) + '%';
-const cpuCurrentText = computed(() =>
-  percent(props.dashboard.cpu_timeline.current),
-);
-const memoryCurrentText = computed(() =>
-  percent(props.dashboard.cpu_timeline.current_memory),
-);
+
+function percent(value) {
+  return value == null || !Number.isFinite(Number(value)) ? '—' : `${Number(value).toFixed(1)}%`;
+}
 </script>
+
 <style scoped>
-.dashboard-loading { position: absolute; top: 0; right: 22px; width: 160px; z-index: 1; pointer-events: none; }
-.dashboard-status-strip{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px;align-items:stretch}
-.dashboard-status-strip>:deep(section){flex:1 1 440px;min-width:0;margin:0}
-.dashboard-status-strip>:deep(.attention-panel:not(.is-clear)){flex-basis:100%}
-.dashboard-status-strip>:deep(.queue-overview){padding:10px 16px}
+.dashboard-overview { display: grid; gap: 12px; }
+.dashboard-resources {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  padding: 12px var(--panel-padding);
+}
+.dashboard-resources h2 { font-size: 14px; margin: 0; }
+.dashboard-resources dl, .dashboard-resources dl div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+}
+.dashboard-resources dl { column-gap: 20px; }
+.dashboard-resources dt { color: var(--muted); font-size: 13px; }
+.dashboard-resources dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 </style>

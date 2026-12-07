@@ -12,7 +12,7 @@ from app.bootstrap.core import aps_start, call_task_once, kill_process
 from app.bootstrap.database import GaussDB
 from app.bootstrap.global_vars import TASK_DIR, error_msg, ignores, runnings, success_msg
 from app.bootstrap.schedule_config import load_schedule, preview_schedule, resolve_task_spec, save_schedule, set_schedule_enabled
-from app.bootstrap.system_metrics import cpu_monitor_snapshot, recent_task_starts
+from app.bootstrap.system_metrics import cpu_monitor_current, cpu_monitor_snapshot, recent_task_starts
 from app.bootstrap.task_loader import discover_task_specs
 from app.extensions import scheduler
 from app.bootstrap.execution_state import FAILURE_SQL, is_failure
@@ -125,15 +125,6 @@ def _proxy_scheduler_resource(resource_path):
         return error_msg('scheduler control returned non-json response')
     return (payload, response.status_code)
 
-def _scheduler_json(resource_path, params=None, timeout=10):
-    url = urljoin(WFS_SCHEDULER_CONTROL_URL.rstrip('/') + '/', resource_path.lstrip('/'))
-    headers = _internal_auth_headers()
-    response = requests.get(url, headers=headers, params=params or {}, timeout=timeout)
-    response.raise_for_status()
-    payload = response.json()
-    if payload.get('code') != 20000:
-        raise RuntimeError(payload.get('message') or 'scheduler returned error')
-    return payload.get('data') or {}
 _failure_totals_cache = {}
 _failure_totals_expiry = 0
 _failure_totals_lock = threading.Lock()
@@ -310,11 +301,15 @@ def _log_content(value):
 def _latest_log_marker():
     try:
         with GaussDB() as db:
-            rows = db.execute_query_sql('SELECT end_time,id FROM wfs_run_history ORDER BY end_time DESC,id DESC LIMIT 1', return_json=False)
-            if not rows:
-                return {'latest_end_time': '', 'count': 0}
-            count = db.execute_query_sql('SELECT COUNT(*) FROM wfs_run_history WHERE end_time=?', params=(rows[0][0],))[0][0]
-        return {'latest_end_time': str(rows[0][0] or ''), 'latest_id': rows[0][1], 'count': int(count)}
+            rows = db.execute_query_sql('''
+                SELECT end_time, MAX(id), COUNT(*) FROM wfs_run_history
+                WHERE end_time = (SELECT MAX(end_time) FROM wfs_run_history)
+                GROUP BY end_time
+                ''')
+        if not rows:
+            return {'latest_end_time': '', 'count': 0}
+        end_time, run_id, count = rows[0]
+        return {'latest_end_time': str(end_time or ''), 'latest_id': run_id, 'count': int(count)}
     except Exception as exc:
         return {'latest_end_time': '', 'count': 0, 'error': str(exc)}
 
@@ -383,6 +378,16 @@ class Dashboard(Resource):
                 counters['pending'] += 1
             if is_failure((job_stats.get(pid) or {}).get('last_status')):
                 counters['failed_jobs'] += 1
+        if request.args.get('compact') == 'true':
+            if shared is None:
+                current = cpu_monitor_current()
+            else:
+                current = shared.get('resource_usage')
+                if current is None:
+                    # Older schedulers publish runtime state without the current sample.
+                    metrics = cpu_monitor_snapshot(hours=0)
+                    current = {key: metrics[key] for key in ('current', 'current_memory', 'warning')}
+            return success_msg({'summary': counters, 'cpu_timeline': current})
         recent = _load_recent_run_stats()
         cpu_metrics = cpu_monitor_snapshot(hours=CPU_TIMELINE_HOURS, after=request.args.get('after', '')[:19])
         data = {'summary': counters, 'failure_rank': recent['failure_rank'], 'recent_runs': recent['recent_runs'], 'cpu_timeline': {'samples': cpu_metrics['samples'], 'cursor': cpu_metrics['cursor'], 'incremental': cpu_metrics['incremental'], 'markers': _load_task_start_markers(CPU_TIMELINE_HOURS, shared['task_starts'] if shared is not None else None), 'current': cpu_metrics['current'], 'current_memory': cpu_metrics['current_memory'], 'sample_interval_seconds': cpu_metrics['sample_interval_seconds'], 'retention_hours': cpu_metrics['retention_hours'], 'warning': cpu_metrics['warning']}}

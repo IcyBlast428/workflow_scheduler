@@ -125,7 +125,7 @@ test('history policy persists bounds and makes same-database archival explicit',
   await expect(pane.getByRole('status')).toContainText('已保存');
 });
 
-test('connection and storage forms fit desktop and narrow screens',async({page})=>{
+test('connection and storage forms fit desktop and narrow screens',async({page},testInfo)=>{
   await login(page);
   for(const width of [1440,390,320]){
     await page.setViewportSize({width,height:1000});
@@ -133,10 +133,10 @@ test('connection and storage forms fit desktop and narrow screens',async({page})
     const pane=page.locator('.platform-database');
     await expect(pane.getByRole('button',{name:'测试平台连接'})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-    if(width===1440)await page.screenshot({path:'/tmp/wfs-platform-database-desktop.png',fullPage:true});
+    if(width===1440)await page.screenshot({path:testInfo.outputPath('wfs-platform-database-desktop.png'),fullPage:true});
     await page.getByRole('button',{name:/业务数据库 ·/}).click();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-    if(width===320)await page.screenshot({path:'/tmp/wfs-business-database-mobile.png',fullPage:true});
+    if(width===320)await page.screenshot({path:testInfo.outputPath('wfs-business-database-mobile.png'),fullPage:true});
   }
   await page.getByRole('button',{name:'审计与存储',exact:true}).click();
   await page.getByRole('button',{name:'存储清理与备份',exact:true}).click();

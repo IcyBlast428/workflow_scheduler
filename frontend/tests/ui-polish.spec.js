@@ -37,38 +37,43 @@ test('task filters remain compact and maintenance controls can be expanded', asy
   await login(page);
   await expect(page.locator('.page-title strong')).toHaveText('任务列表');
   await expect(page.locator('.panel-head h2').filter({hasText:'任务列表'})).toHaveCount(0);
-  const panel=page.getByLabel('执行维护模式');
+  await expect(page.getByLabel('任务列表摘要')).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'任务示例', exact:true})).toHaveCount(0);
+  const panel=page.locator('.topbar').getByLabel('执行维护模式');
+  const trigger = panel.getByRole('button', {name:'维护操作', exact:true});
+  await expect(trigger).toBeVisible();
+  expect((await trigger.boundingBox()).x).toBeGreaterThan((await page.locator('.page-title').boundingBox()).x);
   await expect(panel.getByRole('button',{name:'进入维护',exact:true})).not.toBeVisible();
-  await panel.getByRole('button',{name:'维护操作',exact:true}).click();
-  await expect(panel.getByRole('button',{name:'进入维护',exact:true})).toBeVisible();
-  await panel.getByRole('button',{name:'收起维护',exact:true}).click();
+  await trigger.click();
+  const enter = panel.getByRole('button',{name:'进入维护',exact:true});
+  await expect(enter).toBeVisible();
+  await enter.press('Escape');
+  await expect(enter).toBeHidden();
+  await expect(trigger).toBeFocused();
   await expect(page.locator('.task-table')).toBeVisible();
   expect((await page.locator('.task-table').boundingBox()).y).toBeLessThan(450);
   await page.screenshot({path:'test-results/ui-polish-task-list.png',fullPage:true});
 });
 
-test('overview omits recent executions and keeps failures actionable', async ({ page }) => {
-  let failures = [];
-  await page.route('**/api/taskinfo/dashboard*', async route => {
-    const response = await route.fetch();
-    const body = await response.json();
-    body.data.failure_rank = failures;
-    body.data.recent_runs = [{ id: 'acceptance__slow', name: '测试执行', state: 0, end_time: '2026-11-05 08:52:24' }];
-    await route.fulfill({ json: body });
+test('overview supports recording an issue resolution and opening the affected task', async ({ page }) => {
+  const issue = {key:'config-acceptance__slow', pid:'acceptance__slow', title:'配置未生效', message:'请核对配置。'};
+  let resolution;
+  await page.route('**/api/taskinfo/attention', route => route.fulfill({json:{code:20000,data:{
+    scheduler:{healthy:true}, issues:[{...issue,resolution}],
+  }}}));
+  await page.route('**/api/admin/operational/issue', route => {
+    expect(route.request().postDataJSON()).toEqual({key:issue.key,note:'配置已核对'});
+    resolution = {note:'配置已核对',actor:'admin'};
+    return route.fulfill({json:{code:20000,data:{}}});
   });
+  await page.setViewportSize({width:390,height:844});
   await login(page, 'dashboard');
-  await expect(page.locator('.dashboard-summary .metric-card').first()).toBeEnabled();
-  await expect(page.getByRole('heading', { name: '最近执行记录' })).toHaveCount(0);
-  await expect(page.getByText('测试执行', { exact: true })).toHaveCount(0);
-  const failureHeading = page.getByRole('heading', { name: '过去 24 小时失败统计' });
-  await expect(failureHeading).toHaveCount(0);
-  await expect(page.locator('.cpu-panel')).toBeVisible();
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  failures = [{ id: 'acceptance__slow', name: '需要处理的任务', count: 2 }];
-  await page.reload();
-  await expect(failureHeading).toBeVisible();
-  await expect(page.getByText('测试执行', { exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: '需要处理的任务 2 次' }).click();
+  const attention = page.locator('.attention-panel');
+  await expect(attention).toContainText(issue.title);
+  await attention.getByRole('button', {name:'记录处理结果',exact:true}).click();
+  await attention.getByLabel('异常处理说明').fill('配置已核对');
+  await attention.getByRole('button', {name:'保存处理结果',exact:true}).click();
+  await expect(attention).toContainText('配置已核对');
+  await attention.getByRole('button', {name:'查看任务',exact:true}).click();
   await expect(page.getByRole('dialog', { name: /任务详情/ })).toBeVisible();
 });
