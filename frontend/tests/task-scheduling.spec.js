@@ -87,6 +87,8 @@ test('task row styling and daily paired times survive saving and reopening', asy
   await expect
     .poll(async () => [...new Set(await times.allTextContents())].sort())
     .toEqual(['05:05:00', '06:55:00']);
+  const preview = dialog.getByRole('region', { name: '未来执行时间' });
+  expect(await preview.locator('.preview-times').evaluate(list => getComputedStyle(list).overflowY)).toBe('visible');
   // Changing an existing array entry must refresh the preview as well.
   await dialog.getByLabel('时间点 2', { exact: true }).fill('07:25');
   await expect

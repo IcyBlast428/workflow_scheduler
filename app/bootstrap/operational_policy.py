@@ -1,7 +1,5 @@
 """Versioned operational policy. No credentials belong in these documents."""
-import datetime as dt
 import json
-import math
 import re
 from app.bootstrap import admission
 from app.bootstrap.timebase import business_now

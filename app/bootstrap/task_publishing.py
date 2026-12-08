@@ -2,12 +2,10 @@
 from contextlib import contextmanager
 import copy
 import json
-import os
 from pathlib import Path
 import re
 from urllib.parse import urlsplit, urlunsplit
 import uuid
-from app.bootstrap.global_vars import DATA_DIR
 DEFAULT_INDEX = 'http://nexus.immp.icbc/repository/pypi-hosted/simple/'
 LANGUAGES = {'python', 'sql', 'bash', 'json', 'plaintext'}
 

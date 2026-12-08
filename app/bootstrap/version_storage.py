@@ -15,7 +15,7 @@ def snapshot(keep=20, full_references=None, scan_seconds=3, max_entries=100000):
         releases = db.execute_query_sql('SELECT payload FROM wfs_task_releases ORDER BY created_at DESC LIMIT 10001')
         runs = db.execute_query_sql('SELECT payload FROM wfs_executions LIMIT 10001') if full_references is None else []
     protected = set(full_references or ())
-    from app.bootstrap import admission, execution_requests
+    from app.bootstrap import admission
     requests_complete=True
     with admission.store() as local:
         sql="SELECT pid,payload FROM work_requests WHERE status IN ('pending','dispatching','unknown')"

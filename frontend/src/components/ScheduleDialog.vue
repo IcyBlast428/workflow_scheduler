@@ -3,16 +3,13 @@
     :open="open"
     :label="`任务配置：${task?.name || task?.id || '-'}`"
     panel-class="schedule-modal"
-    backdrop-class=""
+    drawer
     @close="requestClose"
   >
     <header class="modal-head">
       <div>
         <h3>任务配置：{{ task?.name || task?.id || '-' }}</h3>
-        <p class="modal-subtitle">
-          {{ task?.id }} · {{ task?.group_name || '-' }} /
-          {{ task?.folder_name || '-' }} · Asia/Shanghai（UTC+8）
-        </p>
+        <p class="modal-subtitle">北京时间（UTC+8）</p>
       </div>
       <button
         class="btn icon-only"
@@ -28,6 +25,7 @@
       <LoadingStatus
         :active="loading || saving"
         :label="saving ? '正在保存配置…' : '正在读取配置…'"
+        compact
       />
       <div v-if="error" class="inline-alert danger">
         <strong>{{ schedule ? '配置保存失败' : '配置加载失败' }}</strong>
@@ -51,7 +49,6 @@
         :inert="loading"
       >
         <div class="schedule-layout">
-          <div class="configuration-guide"><strong>配置分工</strong><p>发布：管理代码、默认入口和依赖环境。此页：维护执行时间、名称与资源上限。重试、补跑等在任务详情 → 配置 → 运行策略中管理。</p></div>
           <ScheduleTaskSettings
             :key="task?.id"
             :form="form"
@@ -63,7 +60,7 @@
             @load-owners="loadOwners"
           />
           <ScheduleTimingEditor :form="form">
-            <SchedulePreview :preview="preview" :preview-loading="previewLoading" :preview-error="previewError" :source="schedule.source" />
+            <SchedulePreview :preview="preview" :preview-loading="previewLoading" :preview-error="previewError" />
           </ScheduleTimingEditor>
           <section v-if="changes.length" class="schedule-change-review" aria-label="保存前变更摘要"><strong>本次将修改 {{ changes.length }} 项</strong><p class="hint">保存后由调度器应用新配置；请结合上方未来执行时间核对。</p><dl><div v-for="change in changes" :key="change.key"><dt>{{ change.label }}</dt><dd><span class="muted">{{ change.before }}</span><span aria-label="改为"> → </span><strong>{{ change.after }}</strong></dd></div></dl></section>
           <p v-else class="hint">{{ firstConfiguration ? '可以保存当前默认配置。' : '尚未修改配置。' }}</p>
@@ -247,6 +244,6 @@ function submit() {
 </script>
 
 <style scoped>
-.configuration-guide,.schedule-change-review{border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;background:var(--panel-soft)}.configuration-guide p{margin:8px 0 0;color:var(--muted);font-size:13px;line-height:1.7}.schedule-change-review dl{display:grid;gap:8px;margin:12px 0 0}.schedule-change-review dl>div{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px}.schedule-change-review dd{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}.schedule-change-review dt{color:var(--muted-strong)}
+.schedule-change-review{border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;background:var(--panel-soft)}.schedule-change-review dl{display:grid;gap:8px;margin:12px 0 0}.schedule-change-review dl>div{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px}.schedule-change-review dd{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}.schedule-change-review dt{color:var(--muted-strong)}
 @media(max-width:600px){.schedule-change-review dl>div{grid-template-columns:1fr;gap:4px}}
 </style>

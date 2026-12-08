@@ -3,25 +3,23 @@ from app.bootstrap.timebase import business_now
 import datetime as dt
 import hashlib
 from flask import session
-from werkzeug.security import check_password_hash
 from app.bootstrap.database import GaussDB
 from app.settings import AUTH_ADMIN_PASSWORD_HASH, AUTH_ADMIN_USERNAME
 ROLES = {'viewer', 'operator', 'admin', 'maintainer'}
-READ_POSTS = {'/api/user/logout', '/api/taskinfo/taskLogs', '/api/taskinfo/taskLogDetail', '/api/taskinfo/systemLogs', '/api/taskinfo/taskids', '/api/taskinfo/groups', '/api/taskinfo/systemids', '/api/taskinfo/logview', '/api/taskinfo/schedule'}
-VIEWER_GETS = {'/api/user/info', '/api/taskinfo/state', '/api/taskinfo/events', '/api/taskinfo/detail', '/api/taskinfo/matrix', '/api/taskinfo/runs', '/api/taskinfo/run', '/api/taskinfo/run-download', '/api/taskinfo/schedule'}
-VIEWER_GETS.add('/api/taskinfo/tags')
-VIEWER_GETS.add('/api/taskinfo/description')
-VIEWER_GETS.add('/api/taskinfo/matrix-recent')
-VIEWER_GETS.update({'/api/taskinfo/artifacts', '/api/taskinfo/artifact-download'})
-VIEWER_POSTS = {'/api/user/logout', '/api/taskinfo/taskLogs', '/api/taskinfo/taskLogDetail', '/api/taskinfo/taskids', '/api/taskinfo/groups', '/api/taskinfo/logview'}
 # The analysis routes enforce the source's own capability and job ownership.
-VIEWER_GETS.add('/api/ai/job')
-VIEWER_POSTS.add('/api/ai/jobs')
-READ_POSTS.add('/api/ai/jobs')
-VIEWER_POSTS.add('/api/ai/result')
-READ_POSTS.add('/api/ai/result')
-VIEWER_POSTS.add('/api/taskinfo/run-log-search')
-READ_POSTS.add('/api/taskinfo/run-log-search')
+VIEWER_GETS = {
+    '/api/user/info', '/api/taskinfo/state', '/api/taskinfo/events', '/api/taskinfo/detail',
+    '/api/taskinfo/matrix', '/api/taskinfo/runs', '/api/taskinfo/run', '/api/taskinfo/schedule',
+    '/api/taskinfo/tags', '/api/taskinfo/description', '/api/taskinfo/matrix-recent',
+    '/api/taskinfo/artifacts', '/api/taskinfo/artifact-download',
+    '/api/ai/job', '/api/ai/review-files', '/api/ai/status',
+}
+VIEWER_POSTS = {
+    '/api/user/logout', '/api/taskinfo/taskLogs', '/api/taskinfo/taskLogDetail',
+    '/api/taskinfo/taskids', '/api/taskinfo/groups', '/api/taskinfo/logview',
+    '/api/ai/jobs', '/api/ai/result',
+}
+READ_POSTS = VIEWER_POSTS | {'/api/taskinfo/systemLogs', '/api/taskinfo/systemids', '/api/taskinfo/schedule'}
 
 def user_record(username):
     # 内置管理员由服务环境定义，不依赖用户表中的同名记录；页面不能覆盖其身份。

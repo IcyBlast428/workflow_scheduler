@@ -313,11 +313,6 @@
       </div>
     </header>
     <div class="modal-body">
-      <dl v-if="modal.record" class="task-metadata" aria-label="任务信息">
-        <div v-if="modal.record.id"><dt>任务 ID</dt><dd class="mono">{{ modal.record.id }}</dd></div>
-        <div v-if="modal.record.group_name"><dt>组名</dt><dd>{{ modal.record.group_name }}</dd></div>
-        <div v-if="modal.record.folder_name"><dt>任务目录</dt><dd class="mono">{{ modal.record.folder_name }}</dd></div>
-      </dl>
       <pre class="log-pre" :class="{ nowrap: !modal.wrap }">{{
         modal.content
       }}</pre>
@@ -353,24 +348,16 @@
     :pid="detailPid"
     :confirm="requestConfirm"
     :can-manage="canManage"
-    :replay-pending="replayPending"
-    @replay="replayExecution"
     @close="detailPid = ''"
-    @schedule="openScheduleDialog"
-    @execution="openExecution"
     @confirm-restore="confirmRestore"
-    @packages="openPackages"
   />
   <ExecutionDialog
-    :run-id="executionRunId"
-    :initial-execution="executionInitial"
-    :can-operate="canOperate"
-    :retrying="retryingExecution"
-    :can-replay="canManage"
-    :replay-pending="replayPending"
-    @replay="replayExecution"
-    @retry="retryExecution"
-    @close="executionRunId = ''"
+    :run-id="drawerRunId"
+    :history-record="executionHistory"
+    @close="closeExecution"
+    @run-loaded="linkExecutionHistory"
+    @history-loaded="markBackendHealthy"
+    @history-error="handleRequestFailure($event, { toastTitle: '日志读取失败' })"
   />
   <ScheduleDialog
     :open="scheduleDialog.open"
@@ -403,7 +390,6 @@ import { useWorkspaceRefresh } from './composables/useWorkspaceRefresh.js';
 
 import {
   defineAsyncComponent,
-  nextTick,
   onErrorCaptured,
   computed,
   onMounted,
@@ -487,7 +473,11 @@ const mobileNavOpen = ref(false);
 const loginLoading = ref(false);
 const detailPid = ref('');
 const executionRunId = ref('');
-const executionInitial = ref(null);
+const executionHistory = ref(null);
+const drawerRunId = computed(() => {
+  const id = executionHistory.value?.logid;
+  return executionRunId.value || (/^[a-f0-9]{32}$/.test(id) ? id : '');
+});
 const toasts = ref([]);
 const { confirmState, requestConfirm, resolveConfirm } = useConfirm();
 
@@ -596,11 +586,10 @@ const modal = reactive({
   title: '',
   content: '',
   wrap: true,
-  record: null,
 });
 
 const {scheduleDialog,openScheduleDialog,closeScheduleDialog,previewSchedule,saveSchedule}=useScheduleWorkspace({view,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,loadTasks,loadDashboard});
-const {pendingActions,retryingExecution,replayPending,editTask,handleCallTask,pauseTask,retryExecution,replayExecution,confirmRestore}=useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,openExecution});
+const {pendingActions,editTask,handleCallTask,pauseTask,confirmRestore}=useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,openExecution});
 
 const activeNav = computed(
   () => navItems.find((item) => item.id === (['queue','taskLogs'].includes(view.value)?'matrix':['connections','repository'].includes(view.value)?'admin':view.value)) || navItems[0],
@@ -660,10 +649,9 @@ async function retryBootstrap() {
   }
 }
 
-function showModal(title, content, record = null) {
+function showModal(title, content) {
   modal.title = title;
   modal.content = formatModalContent(content);
-  modal.record = record;
   modal.wrap = true;
   modal.open = true;
 }
@@ -701,7 +689,7 @@ async function copyModalContent() {
 
 async function loadUser() {
   const data = await api.userInfo();
-  markBackendHealthy('后端连接正常');
+  markBackendHealthy();
   user.project = data.project || '定时任务调度';
   user.name = data.name || 'Admin';
   user.avatar = data.avatar || '/static/img/head.gif';
@@ -725,7 +713,7 @@ async function handleLogin() {
     const data = await api.login({ ...loginForm });
     loginForm.password = '';
     user.roles = data.role ? [data.role] : [];
-    markBackendHealthy('后端连接正常');
+    markBackendHealthy();
     setToken(data.csrf_token);
     token.value = data.csrf_token;
     await loadUser();
@@ -752,7 +740,7 @@ async function handleLogout() {
   user.roles = [];
     packagePid.value = '';
   detailPid.value = '';
-  executionRunId.value = '';
+  closeExecution();
   scheduleDialog.open = false;
   scheduleDialog.data = null;
   closeModal();
@@ -788,7 +776,7 @@ async function openLatestLog(row) {
   try {
     const content = await api.detailLog({ id: row.id });
     if (serial !== logDetailSerial || !modal.open) return;
-    markBackendHealthy('后端连接正常');
+    markBackendHealthy();
     modal.content = formatModalContent(content || '本次执行没有日志输出。');
   } catch (error) {
     if (serial !== logDetailSerial || !modal.open) return;
@@ -797,39 +785,8 @@ async function openLatestLog(row) {
   }
 }
 
-async function openTaskLog(row) {
-  const origin = document.activeElement;
-  const serial = ++logDetailSerial;
-  showModal(`任务日志：${row.id}`, '正在加载日志...', row);
-  try {
-    if (/^[a-f0-9]{32}$/.test(row.logid)) {
-      try {
-        const initial = await api.execution(row.logid, 'tail');
-        if (serial !== logDetailSerial || !modal.open) return;
-        closeModal();
-        await nextTick();
-        origin?.focus({ preventScroll: true });
-        openExecution(row.logid, initial);
-        return;
-      } catch (error) {
-        if (!['HTTP_400', 'HTTP_404'].includes(error.code)) throw error;
-        // Archived and legacy history may only retain the database log.
-      }
-    }
-    if (serial !== logDetailSerial || !modal.open) return;
-    const content = await api.taskLogDetail({
-      id: row.logid,
-      end_time: row.datetime,
-      pid: row.id,
-    });
-    markBackendHealthy('后端连接正常');
-    if (serial !== logDetailSerial || !modal.open) return;
-    modal.content = formatModalContent(content);
-  } catch (error) {
-    if (serial !== logDetailSerial || !modal.open) return;
-    await handleRequestFailure(error, { toastTitle: '日志读取失败' });
-    modal.content = error.message || ' ';
-  }
+function openTaskLog(row) {
+  openExecution('', row);
 }
 
 async function applyRoute(event) {
@@ -850,6 +807,7 @@ async function applyRoute(event) {
   matrixTab.value = route.params.get('tab') || 'logs';
   if (!token.value) return;
   detailPid.value = route.run ? '' : route.pid;
+  if (executionHistory.value?.logid !== route.run) executionHistory.value = null;
   executionRunId.value = route.run;
   const changedTaskScope = setTaskOverview(route.view === 'tasks' ? route.params.get('overview') : '');
   if (changedTaskScope && route.view === 'tasks') loadTasks();
@@ -880,14 +838,18 @@ function logRouteValues() {
 }
 window.addEventListener('hashchange', applyRoute);
 watch([detailPid, executionRunId], syncRoute);
-watch(executionRunId, runId => {
-  if (executionInitial.value?.runId !== runId) executionInitial.value = null;
-});
 
-function openExecution(runId, initial = null) {
+function openExecution(runId, history = null) {
   detailPid.value = '';
-  executionInitial.value = initial ? { runId, data: initial } : null;
+  executionHistory.value = history;
   executionRunId.value = runId;
+}
+function linkExecutionHistory(runId) {
+  if (executionHistory.value?.logid === runId) executionRunId.value = runId;
+}
+function closeExecution() {
+  executionRunId.value = '';
+  executionHistory.value = null;
 }
 async function openActiveExecution(row) {
   try {
@@ -906,7 +868,7 @@ function selectExecutionTab(tab) {
   if(hash!==window.location.hash)window.location.hash=hash;
 }
 function openMatrixRecord(record) {
-  return openTaskLog({id:record.pid,logid:record.run_id,datetime:record.query_end || record.end_time});
+  openTaskLog({id:record.pid,name:record.name,logid:record.run_id,datetime:record.query_end || record.end_time});
 }
 function openTaskHistory(record) {
   const dates=recentDates();

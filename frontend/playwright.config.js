@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   testIgnore: ['gitlab-updates.spec.js', 'gitlab-tasks.spec.js'],
+  grepInvert: /@isolated/,
   workers: 1,
   timeout: 45000,
   expect: { timeout: 15000 },

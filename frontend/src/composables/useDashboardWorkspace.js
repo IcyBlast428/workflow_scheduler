@@ -36,7 +36,7 @@ export function useDashboardWorkspace({
       const data = await api.dashboard({compact: true});
       if (current !== serial) return;
       dashboard.loaded = true;
-      markBackendHealthy('后端连接正常');
+      markBackendHealthy();
       dashboard.summary = data.summary || {};
       dashboard.cpu_timeline = data.cpu_timeline || {};
       return true;

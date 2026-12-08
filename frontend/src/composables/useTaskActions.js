@@ -1,9 +1,8 @@
-import {reactive,ref} from 'vue';
+import {reactive} from 'vue';
 import {api} from '../api.js';
 import {canTrigger,callTaskTitle} from '../executionLabels.js';
 export function useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,openExecution}) {
-  const pendingActions=reactive({}),retryingExecution=ref(false);
-  const replayPending = ref(false);
+  const pendingActions=reactive({});
 
   async function editTask(row, state) {
     if (pendingActions[row.id]) return;
@@ -29,7 +28,7 @@ export function useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackend
         id: row.id,
         state,
       });
-      markBackendHealthy('后端连接正常');
+      markBackendHealthy();
       pushToast('success', '操作成功', message);
       await loadTasks();
     } catch (error) {
@@ -44,15 +43,12 @@ export function useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackend
       pushToast('error', '无法触发任务', callTaskTitle(row));
       return;
     }
-    return submitManualTask(row.id);
-  }
-
-  async function submitManualTask(pid) {
+    const pid = row.id;
     if (pendingActions[pid]) return;
     pendingActions[pid] = true;
     try {
       const message = await api.callTask({ pid });
-      markBackendHealthy('后端连接正常');
+      markBackendHealthy();
       pushToast('success', message.replayed ? '已找到原执行' : '任务已排队', message.message || message);
       if (message.run_id) openExecution(message.run_id);
       if (view.value === 'tasks') await loadTasks();
@@ -80,25 +76,6 @@ export function useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackend
     return editTask(row, 'pause');
   }
 
-  async function retryExecution(record) {
-    if (retryingExecution.value) return;
-    const confirmed = await requestConfirm({
-      title: '再次执行任务',
-      message: `按当前发布版本和默认参数手动执行 ${record.pid}。若上次手动请求尚未确认，将先核对原请求。`,
-      details: [
-        '请先确认上次执行是否已写入业务数据；系统不会自动重试或补跑重启前的执行。',
-      ],
-      confirmText: '再执行一次',
-      danger: true,
-    });
-    if (!confirmed) return;
-    retryingExecution.value = true;
-    try {
-      await submitManualTask(record.pid);
-    } finally {
-      retryingExecution.value = false;
-    }
-  }
   async function confirmRestore(payload) {
     const confirmed = await requestConfirm({
       title: '恢复调度配置',
@@ -126,38 +103,5 @@ export function useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackend
     }
   }
 
-  async function replayExecution(runId) {
-    if (replayPending.value) return;
-    replayPending.value = true;
-    try {
-      const history = await api.replayPreview(runId);
-      const details = [
-        `业务日期：${history.business_date || '原执行未指定'}`,
-        `代码版本：${history.version}`,
-        `入口：${history.entry}`,
-        `参数：${JSON.stringify(history.parameters)}`,
-      ];
-      if (history.test_connections) {
-        const mappings = Object.entries(history.test_connections).map(([original, test]) => `${original} → ${test}`);
-        details.push(`测试连接：${mappings.join('、') || '无映射'}`);
-      } else {
-        details.push('使用任务现行的业务连接授权。');
-      }
-      if (!await requestConfirm({
-        title: '按历史参数重跑',
-        message: `将任务 ${history.pid} 送入执行队列。请核对上次运行已产生的业务数据。`,
-        details, confirmText: '确认重跑', danger: true,
-      })) return;
-      const result = await api.submitExecutionRequest(history.pid, {
-        kind: 'replay', context: { run_id: runId },
-      });
-      pushToast('success', '历史重跑已入队', `可在执行队列查看请求 ${result.id}。`);
-    } catch (error) {
-      await handleRequestFailure(error, { toastTitle: '历史重跑失败' });
-    } finally {
-      replayPending.value = false;
-    }
-  }
-
-  return {pendingActions,retryingExecution,replayPending,editTask,handleCallTask,pauseTask,retryExecution,replayExecution,confirmRestore};
+  return {pendingActions,editTask,handleCallTask,pauseTask,confirmRestore};
 }

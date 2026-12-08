@@ -3,12 +3,13 @@ from flask import Blueprint, g, request
 
 from app.api.operations import _forward
 from app.bootstrap import ai_evidence, ai_provider
-from app.bootstrap.ai_jobs import analyses, BusyError
+from app.bootstrap.ai_jobs import analyses, BusyError, ModelCooldown, model_destination
 from app.bootstrap.global_vars import error_msg, success_msg
+from app.bootstrap.snapshot_cache import cached
 
 blueprint = Blueprint('ai_analysis', __name__)
 FIELDS = {
-    'failure': {'run_id'}, 'description': {'pid'}, 'optimization': {'pid'}, 'release': {'pid', 'version'},
+    'failure': {'run_id'}, 'description': {'pid'}, 'optimization': {'pid', 'file'}, 'release': {'pid', 'version'},
     'matrix': {'limit', 'category'}, 'docs': {'question'},
 }
 
@@ -29,11 +30,11 @@ def submit():
     if not isinstance(kind, str) or kind not in FIELDS or body.keys() - FIELDS[kind] - {'kind'}:
         return error_msg('不支持的分析类型或参数。'), 400
     form = {key: value for key, value in body.items() if key != 'kind'}
-    if any(type(v) not in (str, int) or len(str(v)) > 500 for v in form.values()):
+    if any(type(v) not in (str, int) or len(str(v)) > (512 if key == 'file' else 500) for key, v in form.items()):
         return error_msg('分析参数格式或长度不正确。'), 400
     try:
         ai_evidence.authorize(kind, form, g.identity)
-        profile = ai_provider.active_profile()
+        profile = ai_provider.active_profile(allow_disabled=lookup_only)
         if profile is None:
             if lookup_only:
                 return success_msg({'status': 'missing'})
@@ -47,15 +48,47 @@ def submit():
             evidence = ai_evidence.build_evidence(kind, form, g.identity)
         result = analyses.submit(kind, form, evidence, profile, g.identity['username'], lookup_only=lookup_only)
         if (lookup_only and result['status'] == 'missing' and profile.get('precompute')
-                and kind == 'optimization' and evidence and evidence[0].get('source_version')):
+                and kind == 'optimization' and 'file' not in form and evidence and evidence[0].get('source_version')):
             result['retry_after'] = 30
         return success_msg(result), (200 if lookup_only or result['status'] == 'done' else 202)
     except ai_evidence.EvidenceError as exc:
         return error_msg(str(exc)), exc.status
+    except ModelCooldown as exc:
+        headers = {'Retry-After': str(exc.retry_after)} if exc.retry_after else {}
+        return error_msg(str(exc)), 503, headers
     except ai_provider.ProviderError as exc:
         return error_msg(str(exc)), 503
     except BusyError as exc:
         return error_msg(str(exc)), 429
+
+
+@blueprint.get('/api/ai/review-files')
+def review_files():
+    forwarded = _forward()
+    if forwarded is not None:
+        return forwarded
+    try:
+        files = ai_evidence.optimization_files({'pid': request.args.get('pid')}, g.identity)
+    except ai_evidence.EvidenceError as exc:
+        return error_msg(str(exc)), exc.status
+    return success_msg(files), 200, {'Cache-Control': 'no-store'}
+
+
+@blueprint.get('/api/ai/status')
+def model_status():
+    forwarded = _forward()
+    if forwarded is not None:
+        return forwarded
+    try:
+        profile = ai_provider.active_profile()
+    except ai_provider.ProviderError:
+        return success_msg({'status': 'unavailable'}), 200, {'Cache-Control': 'no-store'}
+    result = analyses.model_status(profile) if profile else {'status': 'disabled'}
+    if result['status'] == 'ready' and request.args.get('verify') == '1':
+        if not cached(('ai-connectivity', model_destination(profile)), 8,
+                      lambda: ai_provider.model_reachable(profile), mutable=False, revision=profile['revision']):
+            result = {'status': 'unavailable', 'retry_after': 8}
+    return success_msg(result), 200, {'Cache-Control': 'no-store'}
 
 
 @blueprint.get('/api/ai/job')
@@ -69,7 +102,11 @@ def status():
     kind, form, result = entry
     try:
         # Capabilities may be revoked after a successful submission.
-        ai_evidence.authorize(kind, form, g.identity)
+        if kind == 'generation_test':
+            if g.identity['role'] != 'admin':
+                return error_msg('仅管理员可查看模型测试结果。'), 403
+        else:
+            ai_evidence.authorize(kind, form, g.identity)
     except ai_evidence.EvidenceError as exc:
         return error_msg(str(exc)), exc.status
     return success_msg(result)

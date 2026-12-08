@@ -64,9 +64,11 @@ test('GitLab task discovery, publication, marked updates and confirmed deletion'
   const row = page.locator('.task-table tbody tr').filter({hasText:taskId});
   await expect(row).toContainText('平台报表任务');
   await expect(row).toContainText('未配置');
-  await expect(row.getByRole('button', {name:'配置调度',exact:true})).toBeVisible();
+  await expect(row.getByRole('button', {name:'配置调度',exact:true})).toHaveCount(0);
   await row.getByRole('button', {name:'更多',exact:true}).click();
-  await page.getByLabel('任务更多操作').getByRole('button', {name:'手动执行',exact:true}).click();
+  await expect(page.getByLabel('任务更多操作').getByRole('button', {name:'配置',exact:true})).toBeVisible();
+  await row.getByRole('button', {name:'更多',exact:true}).click();
+  await row.getByRole('button', {name:'手动执行',exact:true}).click();
   await expect(page.locator('.execution-output')).toContainText('GITLAB_V1');
   await page.locator('.execution-modal').getByTitle('关闭').click();
   const headers = {'X-CSRF-Token': await page.evaluate(() => sessionStorage.getItem('wfs_csrf_token'))};

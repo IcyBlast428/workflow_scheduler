@@ -108,6 +108,8 @@ def save(fingerprint, result):
         row = {key: result[key] for key in ('id', 'status', 'answer', 'model')}
         if result.get('review') is not None:
             row['review'] = result['review']
+        if result.get('highlights'):
+            row['highlights'] = result['highlights']
         if result.get('timing'):
             row['timing'] = result['timing']
         row.update(saved_at=result.get('saved_at') or time.time(), fingerprint=fingerprint)

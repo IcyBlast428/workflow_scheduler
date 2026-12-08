@@ -1,10 +1,10 @@
 import secrets
 import time
-from flask import request, make_response, session, g
+from flask import request, session, g
 
 from app.bootstrap.global_vars import error_msg
 from app.bootstrap.auth_sessions import is_session_active
-from app.bootstrap.permissions import identity, allowed
+from app.bootstrap.permissions import READ_POSTS, identity, allowed
 from app.bootstrap.operations import audit
 from app.browser_support import reject_unsupported_browser
 
@@ -15,6 +15,7 @@ PUBLIC_API_PATHS = {
     '/api/user/ready',
     '/api/integrations/gitlab/webhook',
 }
+WRITE_METHODS = {'POST', 'PUT', 'PATCH', 'DELETE'}
 
 
 def init_middleware(app):
@@ -50,7 +51,7 @@ def init_middleware(app):
             if not allowed(request.path, request.method, g.identity['role']):
                 return error_msg('当前账户没有此操作权限。'), 403
             # 角色权限与 CSRF 分别约束“谁能做”和“请求是否来自当前会话”，两者都要检查。
-            if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
+            if request.method in WRITE_METHODS:
                 supplied = request.headers.get('X-CSRF-Token', '')
                 expected = session.get('csrf_token', '')
                 if not supplied or not expected or not secrets.compare_digest(supplied, expected):
@@ -61,28 +62,30 @@ def init_middleware(app):
     @app.after_request
     def af_request(resp):
         """补充缓存/安全响应头，并审计有副作用的请求；不把请求正文整体写入日志。"""
-        resp = make_response(resp)
         if request.path.startswith('/api'):
             from app.bootstrap.runtime_metrics import record
             endpoint = request.url_rule.rule if request.url_rule else '/api/unknown'
-            record('api:'+endpoint,1000*(time.monotonic()-getattr(g,'request_started',time.monotonic())))
-        if request.path.startswith('/api'):
+            record('api:' + endpoint, 1000 * (time.monotonic() - getattr(g, 'request_started', time.monotonic())))
             resp.headers['Cache-Control'] = 'no-store'
             # 转发给调度服务的写操作由实际处理方审计，避免 Web 再记一次。
-            if request.method in {'POST','PUT','PATCH','DELETE'} and request.path not in PUBLIC_API_PATHS and request.path != '/api/user/logout' and getattr(g, 'identity', None) and not getattr(g, 'audit_forwarded', False):
+            if (request.method in WRITE_METHODS
+                    and request.path not in PUBLIC_API_PATHS
+                    and request.path != '/api/user/logout'
+                    and getattr(g, 'identity', None)
+                    and not getattr(g, 'audit_forwarded', False)
+                    and (request.method != 'POST' or request.path not in READ_POSTS)):
                 payload = resp.get_json(silent=True) or {}
                 body = request.get_json(silent=True) or {}
                 payload = payload if isinstance(payload, dict) else {}
                 body = body if isinstance(body, dict) else {}
                 target = request.args.get('id') or request.args.get('pid') or body.get('pid') or body.get('username') or body.get('id') or ''
-                from app.bootstrap.permissions import READ_POSTS
-                if request.path not in READ_POSTS or request.method != 'POST':
-                    audit(g.identity['username'], request.path, target, 'success' if payload.get('code') == 20000 else 'failed', payload.get('message',''))
-                    from app.bootstrap.runtime_snapshot import publish
-                    try:
-                        publish()
-                    except Exception:
-                        app.logger.exception('runtime read model refresh deferred')
+                audit(g.identity['username'], request.path, target,
+                      'success' if payload.get('code') == 20000 else 'failed', payload.get('message', ''))
+                from app.bootstrap.runtime_snapshot import publish
+                try:
+                    publish()
+                except Exception:
+                    app.logger.exception('runtime read model refresh deferred')
         if request.path.startswith('/static/') and resp.status_code >= 400:
             resp.headers['Cache-Control'] = 'no-store'
         resp.vary.add('User-Agent')

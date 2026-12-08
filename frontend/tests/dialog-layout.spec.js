@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {detailTab} from './navigation-helpers.js';
+import {detailTab, openTaskDetailMore} from './navigation-helpers.js';
 
 async function openTask(page) {
   await page.goto('/#tasks');
@@ -8,7 +8,6 @@ async function openTask(page) {
   await page.getByRole('button', {name: '登录', exact: true}).click();
   await page.locator('.task-table tbody tr').filter({hasText: 'acceptance__slow'}).locator('.task-name-link').click();
   await expect(page.locator('.task-metadata')).toBeVisible();
-  await expect(page.getByRole('button', {name: '刷新详情', exact: true})).toBeEnabled();
 }
 
 async function expectWithinBody(control, body) {
@@ -23,7 +22,7 @@ test('short and narrow task dialogs keep publication and source controls reachab
   const dialog = page.locator('.task-workbench'), body = dialog.locator('.task-detail-body');
   for (const viewport of [{width: 320, height: 568}, {width: 844, height: 390}]) {
     await page.setViewportSize(viewport);
-    await detailTab(page, '代码版本');
+    await detailTab(page, '版本历史');
     const entry = dialog.getByLabel('Python 入口', {exact: true});
     await expect(entry).toBeVisible();
     expect((await dialog.locator('.detail-panels').boundingBox()).height).toBeGreaterThan(200);
@@ -38,32 +37,46 @@ test('short and narrow task dialogs keep publication and source controls reachab
   }
 });
 
-test('schedule editing stays in the task header when switching groups', async ({page}) => {
+test('schedule editing opens from the task row menu and keeps the right drawer layout', async ({page}) => {
   await openTask(page);
+  const row = page.locator('.task-table tbody tr').filter({hasText: 'acceptance__slow'});
+  const more = row.getByRole('button', {name: '更多', exact: true});
   const dialog = page.locator('.task-workbench');
   const summary = dialog.getByLabel('任务运行摘要');
-  const groups = dialog.getByRole('navigation', {name: '任务工作区'});
-  const edit = dialog.getByRole('button', {name: '编辑调度', exact: true});
-  const header = dialog.locator(':scope > .modal-head');
+  const toolbar = dialog.locator('.detail-toolbar');
   for (const viewport of [{width: 1440, height: 900}, {width: 320, height: 568}]) {
     await page.setViewportSize(viewport);
-    await detailTab(page, '调度时间');
-    await expect(header.getByRole('button', {name: '编辑调度', exact: true})).toBeVisible();
-    const initial = await edit.boundingBox();
+    await detailTab(page, '说明与配置');
     const summaryTop = (await summary.boundingBox()).y;
-    const groupsTop = (await groups.boundingBox()).y;
-    await detailTab(page, '代码版本');
-    await expect(groups.getByRole('button', {name: '发布', exact: true})).toHaveAttribute('aria-pressed', 'true');
-    await expect(edit).toHaveCount(1);
-    expect(await edit.boundingBox()).toEqual(initial);
+    const toolbarTop = (await toolbar.boundingBox()).y;
+    await detailTab(page, '版本历史');
+    await expect(dialog.getByRole('region', {name: '版本历史', exact: true})).toBeVisible();
+    await expect(dialog.locator('.detail-more')).not.toHaveAttribute('open', '');
+    await expect(dialog.getByRole('button', {name: '编辑调度', exact: true})).toHaveCount(0);
     expect((await summary.boundingBox()).y).toBe(summaryTop);
-    expect((await groups.boundingBox()).y).toBe(groupsTop);
-    expect(initial.x + initial.width).toBeLessThan(viewport.width);
-    await edit.click();
+    expect((await toolbar.boundingBox()).y).toBe(toolbarTop);
+    await dialog.getByRole('button',{name:'关闭', exact:true}).click();
+    await more.click();
+    await page.getByLabel('任务更多操作').getByRole('button',{name:'配置',exact:true}).click();
     const schedule = page.getByRole('dialog', {name: /任务配置/});
-    await expect(schedule).toBeVisible();
+    await expect(schedule.getByLabel('任务名称', {exact: true})).toBeVisible();
+    const inset = viewport.width > 600 ? 12 : 0;
+    const backdrop = page.locator('.drawer-backdrop').filter({has: schedule});
+    await expect.poll(async () => {
+      const bounds = await schedule.boundingBox();
+      const available = await backdrop.boundingBox();
+      return Math.abs(bounds.x + bounds.width - (available.x + available.width - inset));
+    }).toBeLessThan(1);
+    const drawer = await schedule.boundingBox();
+    expect(drawer.y).toBe(inset);
+    expect(drawer.height).toBe(viewport.height - inset * 2);
+    const body = await schedule.locator('.schedule-body').boundingBox();
+    const firstSection = await schedule.locator('.schedule-overview').boundingBox();
+    expect(firstSection.y - body.y).toBeLessThan(24);
+    await expect(schedule.getByText('配置分工', {exact: true})).toHaveCount(0);
     await schedule.getByRole('button', {name: '取消', exact: true}).click();
-    await expect(edit).toBeFocused();
+    await expect(more).toBeFocused();
+    await row.locator('.task-name-link').click();
   }
 });
 
@@ -79,7 +92,7 @@ test('release gates, release notes and long SDK hashes retain space at mobile wi
     await route.fulfill({response, json: payload});
   });
   await openTask(page);
-  await detailTab(page, '代码版本');
+  await detailTab(page, '版本历史');
   const preview = page.locator('.release-preview');
   await expect(preview.locator('.release-gates')).toBeVisible();
   const spacing = await preview.evaluate(element => {
@@ -114,7 +127,8 @@ test('desktop task toolbar remains fixed during a delayed detail refresh', async
     await route.fulfill({response});
   });
   try {
-    await dialog.getByRole('button', {name: '刷新详情', exact: true}).click();
+    const more = await openTaskDetailMore(page);
+    await more.getByRole('button', {name: '刷新详情', exact: true}).click();
     await expect(dialog.getByRole('button', {name: '刷新中…', exact: true})).toBeDisabled();
     await expect(dialog.locator('.task-detail-body > .loading-status')).toHaveClass(/is-loading/);
     expect(await toolbar.boundingBox()).toEqual(initialToolbar);
@@ -130,7 +144,7 @@ test('desktop task toolbar remains fixed during a delayed detail refresh', async
 test('nested release trial settings fit inside a narrow task dialog', async ({page}) => {
   await page.setViewportSize({width: 320, height: 568});
   await openTask(page);
-  await detailTab(page, '代码版本');
+  await detailTab(page, '版本历史');
   const release = page.locator('.release-body');
   await release.locator('summary').filter({hasText: '试运行设置与执行请求'}).click();
   const operations = release.locator('.task-operations');

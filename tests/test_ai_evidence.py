@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from app.bootstrap import ai_evidence as ai
+from app.bootstrap.ai_prompts import messages
 
 
 ADMIN = {'role': 'admin', 'username': 'admin'}
@@ -30,6 +31,37 @@ class EvidenceTests(unittest.TestCase):
         excerpts = [r for r in sources if 'offset' in r]
         self.assertTrue(excerpts)
         self.assertIn(content.encode()[excerpts[0]['offset']-640:].decode().splitlines()[0], excerpts[0]['text'])
+
+    def test_failure_selection_maps_only_rendered_complete_lines_to_utf8_ranges(self):
+        first = '半行\r\n开始执行🙂\r\n'
+        location = '  File "main.py", line 8'
+        error = 'RuntimeError: 演示异常'
+        content = f'{first}{location}\r\n{error}\r\npassword=fake-secret\r\n'
+        start = 137
+        page = dict(record={'status': 'failed'}, log_size=start + len(content.encode()),
+                    start_offset=start, next_offset=start + len(content.encode()), log_unavailable=False, content=content)
+        with patch('app.bootstrap.operations.read_log', return_value=page):
+            evidence = ai.build_evidence('failure', {'run_id': RUN}, VIEWER)
+        prompt = messages('failure', {'run_id': RUN}, evidence)[1]['content']
+        self.assertNotIn('fake-secret', prompt)
+        self.assertNotIn('log_candidates', prompt)
+
+        answer, highlights = ai.failure_response('已定位。\n〔重点日志：[L4]，L3、L4,L999,L5,L1〕', evidence)
+        self.assertEqual(answer, '已定位。')
+        location_start = start + len(first.encode())
+        error_start = location_start + len((location + '\r\n').encode())
+        self.assertEqual(highlights, [{'start': location_start, 'end': location_start + len(location.encode())},
+                                      {'start': error_start, 'end': error_start + len(error.encode())}])
+
+    def test_failure_selection_cannot_mark_clipped_or_invalid_log_text(self):
+        for content in ('RuntimeError: ' + 'x' * 1400 + '\n', 'RuntimeError: \ufffd\n'):
+            with self.subTest(content_length=len(content)), patch('app.bootstrap.operations.read_log', return_value=dict(
+                    record={'status': 'failed'}, log_size=len(content.encode()), start_offset=0,
+                    log_unavailable=False, content=content)):
+                evidence = ai.build_evidence('failure', {'run_id': RUN}, VIEWER)
+                self.assertEqual(ai.failure_response('正文\n〔重点日志: L1〕', evidence), ('正文', []))
+                self.assertEqual(ai.failure_response('正文\n〔重点日志: L1', evidence), ('正文', []))
+                self.assertEqual(ai.failure_response('普通诊断正文', evidence), ('普通诊断正文', []))
 
     def test_access_matches_description_and_release_pages_before_reading_files(self):
         for kind in ('description', 'release', 'optimization'):
@@ -111,6 +143,40 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(match['file'], 'main.py')
         self.assertIn('cursor.execute', match['lines'][2 - match['start_line']])
         self.assertNotIn('private-sql', repr(rows))
+
+    def test_scoped_optimization_lists_and_reads_only_the_exact_selected_source(self):
+        from app.bootstrap import ai_optimization
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task = root / 'jobs' / 'scoped'
+            (task / 'lib').mkdir(parents=True)
+            (task / 'main.py').write_text('run_other()\n', encoding='utf-8')
+            (task / 'lib/Helper.py').write_text('process_batch()\n', encoding='utf-8')
+            (task / 'lib/secret.py').write_text('hidden_config()\n', encoding='utf-8')
+            (task / 'resource.json').write_text('{}\n', encoding='utf-8')
+            spec = dict(pid='scoped', main_file='main.py', task_dir=task, task_release='v1')
+            form = {'pid': 'scoped', 'file': 'lib/Helper.py'}
+            with patch('app.bootstrap.task_source.TASK_DIR', root), \
+                    patch('app.bootstrap.task_loader.discover_task_specs', return_value=[spec]), \
+                    patch.object(ai_optimization, 'read_source', wraps=ai_optimization.read_source) as read:
+                self.assertEqual(ai.optimization_files({'pid': 'scoped'}, ADMIN),
+                                 {'files': ['main.py', 'lib/Helper.py'], 'truncated': False})
+                self.assertEqual(ai.quick_lookup_evidence('optimization', form), [{'source_version': ['v1', 'main.py']}])
+                read.assert_not_called()
+                evidence = ai.build_evidence('optimization', form, ADMIN)
+                read.assert_called_once_with(spec, 'lib/Helper.py')
+                for path, status in [('lib/helper.py', 404), ('missing.py', 404), ('../main.py', 400),
+                                     ('/main.py', 400), ('lib/secret.py', 400), ('resource.json', 400)]:
+                    with self.subTest(path=path), self.assertRaises(ai.EvidenceError) as error:
+                        ai.build_evidence('optimization', {**form, 'file': path}, ADMIN)
+                    self.assertEqual(error.exception.status, status)
+                with self.assertRaises(ai.EvidenceError) as error:
+                    ai.optimization_files({'pid': 'scoped'}, VIEWER)
+                self.assertEqual(error.exception.status, 403)
+        self.assertEqual(evidence[0]['file'], 'lib/Helper.py')
+        self.assertEqual(evidence[0]['coverage']['files_total'], 1)
+        self.assertEqual(evidence[0]['coverage']['files_reviewed'], 1)
+        self.assertEqual([block['file'] for block in evidence[1:]], ['lib/Helper.py'])
 
     def test_matrix_respects_category_and_uses_only_recorded_signatures(self):
         def task(group, pid, run_id):

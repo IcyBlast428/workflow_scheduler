@@ -1,7 +1,5 @@
-# import pymysql
 import requests
 import datetime
-# import base64
 from app.common.database import NewDB
 from app.settings import FLASK_ENV, MPCM_ACCESS_TOKEN
 from urllib.parse import quote_plus

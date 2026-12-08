@@ -16,89 +16,15 @@ async function login(page,hash) {
   await page.getByRole('button',{name:'登录',exact:true}).click();
   await expect(page.locator('.app-shell')).toBeVisible();
 }
-async function checkLogSpacing(dialog) {
-  await expect(dialog.locator('.execution-output')).toHaveText(logText);
-  const geometry=await dialog.locator('.execution-log-panel').evaluate(panel=>{
-    const [navigation,search]=panel.querySelectorAll('.filter-actions');
-    const output=panel.querySelector('pre');
-    const n=navigation.getBoundingClientRect(),s=search.getBoundingClientRect(),o=output.getBoundingClientRect();
-    return {firstGap:s.top-n.bottom,secondGap:o.top-s.bottom,overflow:panel.scrollWidth-panel.clientWidth};
-  });
-  expect(geometry.firstGap).toBeGreaterThanOrEqual(10);
-  expect(geometry.secondGap).toBeGreaterThanOrEqual(10);
-  expect(geometry.overflow).toBeLessThanOrEqual(1);
-  const follow=dialog.locator('.execution-log-follow');
-  const alignment=await follow.evaluate(label=>{
-    const checkbox=label.querySelector('input').getBoundingClientRect();
-    const range=document.createRange();range.selectNode(label.lastChild);const text=range.getBoundingClientRect();
-    return {textHeight:text.height,centerDifference:Math.abs((checkbox.top+checkbox.bottom-text.top-text.bottom)/2)};
-  });
-  expect(alignment.textHeight).toBeLessThan(28);
-  expect(alignment.centerDifference).toBeLessThan(4);
+async function checkLogLayout(dialog) {
+  const panel=dialog.locator('.execution-log-panel');
+  await expect(panel.locator(':scope > *')).toHaveCount(1);
+  await expect(panel.locator('.execution-output')).toBeVisible();
+  await expect(panel.locator('.execution-output')).toHaveText(logText);
+  expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
 }
 
-test('whole-log search continues through empty windows, opens exact context and returns to the live tail',async({page})=>{
-  const query='查询耗时', before='上文\n', hit={before, text:query, after:' 180ms', offset:12007, context_offset:12000};
-  const requests=[];
-  await page.route('**/api/taskinfo/run-log-search',async route=>{
-    const body=route.request().postDataJSON();
-    requests.push(body);
-    const first=body.offset===0, found=body.offset===10000;
-    await route.fulfill({json:{code:20000,data:{
-      matches:found?[hit]:[], next_offset:first?10000:found?14000:15000, snapshot_size:15000,has_more:first||found
-    }}});
-  });
-  await page.route('**/api/taskinfo/run?**',route=>{
-    const history=new URL(route.request().url()).searchParams.get('offset')==='12000';
-    return route.fulfill({json:{code:20000,data:{
-      record:{pid:'acceptance__slow',task_name:'日志检索检查',status:'success'},
-      content:history?before+query+' 180ms\n更多上下文':'最新输出',start_offset:history?12000:14988,
-      next_offset:15000,log_size:15000,log_unavailable:false,has_more:false
-    }}});
-  });
-  await login(page,'matrix?tab=logs&run='+runId);
-  const dialog=page.locator('.execution-modal');
-  const field=dialog.getByLabel('搜索当前日志片段');
-  await expect(dialog.locator('.execution-output')).toHaveText('最新输出');
-  await field.fill(query);
-  await field.press('Enter');
-  const result=dialog.getByRole('button',{name:/字节 12007/});
-  await expect(result).toContainText(query);
-  expect(requests.map(r=>[r.run_id,r.offset,r.snapshot_size])).toEqual([[runId,0,null],[runId,10000,15000]]);
-  await dialog.getByRole('button',{name:'下一批匹配'}).click();
-  await expect(dialog.getByRole('status')).toContainText('共找到 1 处匹配');
-  await dialog.getByRole('button',{name:'上一批匹配'}).click();
-  await result.click();
-  await expect(dialog.locator('.execution-output mark')).toHaveText(query);
-  await expect(dialog.locator('.execution-output')).toContainText('更多上下文');
-  await dialog.getByRole('button',{name:'最新日志'}).click();
-  await expect(dialog.locator('.execution-output')).toHaveText('最新输出');
-});
-
-test('switching away from logs pauses a search and editing clears the old result',async({page})=>{
-  await mockExecution(page);
-  let release;
-  const wait=new Promise(resolve=>{release=resolve;});
-  await page.route('**/api/taskinfo/run-log-search',async route=>{
-    await wait;
-    await route.fulfill({json:{code:20000,data:{matches:[{offset:0,context_offset:0,before:'',text:'旧',after:''}],next_offset:3,snapshot_size:3,has_more:false}}}).catch(()=>{});
-  });
-  await login(page,'matrix?tab=logs&run='+runId);
-  const dialog=page.locator('.execution-modal'), field=dialog.getByLabel('搜索当前日志片段');
-  await field.fill('旧');
-  await field.press('Enter');
-  await expect(dialog.getByRole('button',{name:'暂停搜索'})).toBeVisible();
-  await dialog.getByRole('button',{name:'输出文件',exact:true}).click();
-  release();
-  await dialog.getByRole('button',{name:'执行日志',exact:true}).click();
-  await expect(dialog.getByRole('button',{name:'继续搜索'})).toBeVisible();
-  await field.fill('business_date');
-  await expect(dialog.getByRole('button',{name:'继续搜索'})).toHaveCount(0);
-  await expect(dialog.getByLabel('日志匹配位置')).toHaveCount(0);
-  await expect(dialog.locator('.execution-output')).toContainText('business_date');
-  await expect(dialog.locator('.execution-output')).not.toContainText('long-log');
-});
-for(const embedded of [false,true]) test(`${embedded?'embedded':'standalone'} execution keeps tool gaps and wraps long logs at desktop and narrow widths`,async({page})=>{
+for(const embedded of [false,true]) test(`${embedded?'embedded':'standalone'} execution displays short logs directly at desktop and narrow widths`,async({page})=>{
   await page.setViewportSize({width:1440,height:1000});await mockExecution(page);
   await login(page,embedded?`tasks?pid=acceptance__slow&detail=runs&detailRun=${runId}`:`matrix?tab=logs&run=${runId}`);
   const dialog=page.locator(embedded?'.task-workbench .embedded-workspace':'.execution-modal');
@@ -110,7 +36,7 @@ for(const embedded of [false,true]) test(`${embedded?'embedded':'standalone'} ex
     expect(unused).toBeGreaterThanOrEqual(-1);
   }
   for(const size of [{width:1440,height:1000},{width:768,height:900},{width:390,height:844}]) {
-    await page.setViewportSize(size);await checkLogSpacing(dialog);
+    await page.setViewportSize(size);await checkLogLayout(dialog);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   }
   await dialog.getByRole('button',{name:'输出文件',exact:true}).click();
@@ -119,7 +45,7 @@ for(const embedded of [false,true]) test(`${embedded?'embedded':'standalone'} ex
   expect(await outputs.locator(':scope > .loading-status').evaluate(el=>el.getBoundingClientRect().height)).toBeLessThanOrEqual(4);
   expect(await outputs.locator(':scope > .filter-actions').count()).toBe(1);
   await dialog.getByRole('button',{name:'执行日志',exact:true}).click();
-  await checkLogSpacing(dialog);
+  await checkLogLayout(dialog);
   await page.screenshot({path:`test-results/execution-layout-${embedded?'embedded':'standalone'}-mobile.png`});
 });
 
@@ -139,4 +65,90 @@ for(const viewport of [{width:1440,height:1000},{width:390,height:844}]) test(`l
   expect(size.height).toBeLessThan(viewport.height);
   expect(size.content).toBeGreaterThan(size.height*2);
   expect(size.scrollWidth).toBeLessThanOrEqual(size.width+1);
+});
+
+test('new output leaves a manually scrolled log in place', async ({page}) => {
+  const initial = '任务运行中\n'.repeat(200);
+  const latest = '任务执行结束\n';
+  const initialSize = Buffer.byteLength(initial);
+  const finalSize = initialSize + Buffer.byteLength(latest);
+  let finished = false;
+  await page.route('**/api/taskinfo/run?**', route => {
+    const tail = new URL(route.request().url()).searchParams.get('offset') === 'tail';
+    return route.fulfill({json: {code: 20000, data: {
+      record: {pid: 'acceptance__slow', task_name: '实时日志', status: finished ? 'success' : 'running'},
+      content: tail ? initial : finished ? latest : '',
+      start_offset: tail ? 0 : initialSize,
+      next_offset: finished ? finalSize : initialSize,
+      log_size: finished ? finalSize : initialSize,
+      log_unavailable: false,
+      has_more: false,
+    }}});
+  });
+  await login(page, `matrix?tab=logs&run=${runId}`);
+  const output = page.locator('.execution-modal .execution-output');
+  await expect(output).toContainText('任务运行中');
+  await expect.poll(() => output.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await output.evaluate(el => { el.scrollTop = 0; });
+  finished = true;
+  await expect(output).toContainText(latest.trim());
+  expect(await output.evaluate(el => el.scrollTop)).toBe(0);
+});
+
+test('the wide execution drawer compares diagnosis with verified original log lines', async ({page}) => {
+  await page.setViewportSize({width:1700,height:1000});
+  const earlier = '较早的任务输出\r\n';
+  const prefix = '开始处理业务日期\r\n';
+  const problem = 'RuntimeError: 缺少测试配置 <entry>';
+  const current = `${prefix}${problem}\r\n保留正常输出\r\n`;
+  const tailStart = Buffer.byteLength(earlier);
+  const size = tailStart + Buffer.byteLength(current);
+  const start = tailStart + Buffer.byteLength(prefix);
+  const end = start + Buffer.byteLength(problem);
+
+  await page.route('**/api/taskinfo/run?**', route => {
+    const first = new URL(route.request().url()).searchParams.get('offset') === '0';
+    return route.fulfill({json:{code:20000,data:{
+      record:{pid:'acceptance__slow',task_name:'异常执行',status:'failed'},
+      content:first ? earlier : current, start_offset:first ? 0 : tailStart, log_size:size,
+      next_offset:first ? tailStart : size, log_unavailable:false, has_more:first,
+    }}});
+  });
+  await page.route(/\/api\/ai\/status(?:\?|$)/, route => route.fulfill({json:{code:20000,data:{status:'ready'}}}));
+  await page.route('**/api/ai/result', route => route.fulfill({json:{code:20000,data:{
+    status:'done', answer:'请核对任务配置。', highlights:[{start,end},{start:tailStart + 3,end:start - 2}],
+  }}}));
+  await login(page, `matrix?tab=logs&run=${runId}`);
+
+  const drawer = page.getByRole('dialog',{name:'本次执行：异常执行'});
+  const log = drawer.locator('.execution-output');
+  const diagnosis = drawer.getByRole('region',{name:'AI 分析失败原因'});
+  await expect(diagnosis).toContainText('请核对任务配置。');
+  await expect(log.locator('.log-highlight')).toHaveText(problem);
+  expect(await log.textContent()).toBe(current);
+  await expect(log.locator('.log-highlight')).toHaveCSS('color','rgb(248, 113, 113)');
+  await expect(log).not.toHaveCSS('color','rgb(248, 113, 113)');
+  await expect.poll(() => drawer.evaluate(el => {
+    const right = el.parentElement.getBoundingClientRect().right;
+    return Math.round(right - el.getBoundingClientRect().right);
+  })).toBe(12);
+  expect((await drawer.boundingBox()).width).toBeGreaterThan(1200);
+  const logBounds = await drawer.locator('.execution-log-panel').boundingBox();
+  const diagnosisBounds = await diagnosis.boundingBox();
+  expect(diagnosisBounds.x).toBeGreaterThanOrEqual(logBounds.x + logBounds.width);
+  expect(diagnosisBounds.y).toBe(logBounds.y);
+
+  await drawer.getByRole('button',{name:'日志开头',exact:true}).click();
+  await expect(log).toHaveText(earlier.trim());
+  await expect(log.locator('.log-highlight')).toHaveCount(0);
+  await drawer.getByRole('button',{name:'最新日志',exact:true}).click();
+  await expect(log.locator('.log-highlight')).toHaveText(problem);
+  await expect(drawer.getByRole('button',{name:/再执行一次|按历史参数重跑/})).toHaveCount(0);
+
+  await page.setViewportSize({width:390,height:844});
+  const narrowLog = await drawer.locator('.execution-log-panel').boundingBox();
+  const narrowDiagnosis = await diagnosis.boundingBox();
+  expect(narrowDiagnosis.x).toBe(narrowLog.x);
+  expect(narrowDiagnosis.y).toBeGreaterThanOrEqual(narrowLog.y + narrowLog.height);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });

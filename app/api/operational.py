@@ -20,13 +20,13 @@ def invalid(exc):
 def conflict(exc):
     return (error_msg(str(exc)), 409)
 
-def task_id():
+def _active_task():
     from app.bootstrap.task_packages import task
     pid = request.args.get('pid', '')
     record = task(pid)
     if record.get('deleted_at'):
         raise ValueError('任务已删除。')
-    return pid
+    return pid, record
 
 def audit(action, target, details=''):
     from app.bootstrap.operations import audit as record
@@ -56,7 +56,7 @@ def history_storage():
 def operational_policy(kind):
     if kind not in ('task', 'release', 'groups', 'dispatch'):
         raise ValueError('未知策略。')
-    pid = task_id() if kind == 'task' else ''
+    pid = _active_task()[0] if kind == 'task' else ''
     if request.method == 'POST':
         value = policy.save(kind, pid, request.get_json(silent=True) or {}, g.identity['username'])
         audit('policy_' + kind, pid or 'platform', str(value['revision']))
@@ -71,17 +71,11 @@ def execution_requests():
         requests.cancel(form.get('id', ''))
         audit('cancel_request', form.get('id', ''))
         return success_msg({})
-    pid = task_id()
-    from app.bootstrap.task_packages import task, release
-    record = task(pid)
+    pid, record = _active_task()
     kind = form.get('kind')
     context = dict(form.get('context') or {})
-    if kind == 'replay':
-        history = requests.replay_context(context.get('run_id'))
-        if history.pop('pid') != pid:
-            raise ValueError('执行记录与任务不匹配。')
-        context = history
-    elif kind == 'trial':
+    if kind == 'trial':
+        from app.bootstrap.task_packages import release
         version = context.get('version')
         data = release(pid, version)
         if data['status'] not in ('ready', 'applied'):
@@ -93,18 +87,13 @@ def execution_requests():
         context['version'] = record['active_version']
     else:
         raise ValueError('请选择试运行、手动执行或按业务日期补跑。')
-    if kind != 'replay':
-        # History-only fields may only come from a stored execution record.
-        for field in ('replay_of', 'entry', 'entry_sha256', 'test_connections', 'original_source'):
-            context.pop(field, None)
+    # New requests cannot inject fields from older durable replay receipts.
+    for field in ('replay_of', 'entry', 'entry_sha256', 'test_connections', 'original_source'):
+        context.pop(field, None)
     identifier = requests.enqueue(pid, kind, context, g.identity['username'], form.get('request_id'))
     audit('request_' + kind, pid, identifier)
     return success_msg({'id': identifier, 'message': '请求已保存，调度器将按容量派发。'})
 
-
-@blueprint.get('/api/admin/operational/replay-preview')
-def replay_preview():
-    return success_msg(requests.replay_context(request.args.get('run_id')))
 
 @blueprint.get('/api/admin/operational/connections')
 def connection_usage():

@@ -46,10 +46,8 @@ def bundle(data, tasks, output, database, schema, user, host='127.0.0.1',port=54
                     subprocess.run(['docker','exec',container,'pg_dump','-U',user,'-F','c','-n',schema,database],stdout=target,check=True)
             else:
                 subprocess.run([tool,'-h',host,'-p',str(port),'-U',user,'-F','c','-n',schema,'-f',str(dump),database],check=True)
-            digest=hashlib.sha256()
             with dump.open('rb') as source:
-                for block in iter(lambda:source.read(1024*1024),b''):
-                    digest.update(block)
+                dump_sha256 = hashlib.file_digest(source, 'sha256').hexdigest()
             # Reserve with restrictive permissions and refuse all overwrites.
             descriptor=os.open(output,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
             with os.fdopen(descriptor,'wb') as target,zipfile.ZipFile(target,'w',compression=zipfile.ZIP_DEFLATED) as archive:
@@ -70,7 +68,7 @@ def bundle(data, tasks, output, database, schema, user, host='127.0.0.1',port=54
                         archive.write(path,'jobs/'+relative.as_posix())
                 add_task_storage(archive, data, releases, output)
                 archive.writestr('manifest.json',json.dumps({'format':'wfs-platform-1','database':database,'schema':schema,
-                    'dump_tool':tool,'dump_endpoint':({'mode':'container','container':container} if container else {'mode':'network','host':host,'port':port}),'created_at':dt.datetime.now().isoformat(' '),'dump_sha256':digest.hexdigest(),
+                    'dump_tool':tool,'dump_endpoint':({'mode':'container','container':container} if container else {'mode':'network','host':host,'port':port}),'created_at':dt.datetime.now().isoformat(' '),'dump_sha256':dump_sha256,
                     'backup_receipt':receipt,'database_contains_encrypted_business_credentials':True,'platform_configuration':bootstrap_manifest,'encryption_keys_included':False,'restore_target':'new database only'},indent=2))
     # 归档关闭后才登记回执；只使用已核对导出目标的冻结配置，不重新解析待生效配置。
     from scripts.backup_receipt import record

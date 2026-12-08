@@ -82,7 +82,7 @@ class Precompute:
         self.known[key] = fingerprint
 
     def tick(self):
-        from app.bootstrap.ai_jobs import analyses, analysis_fingerprint, BusyError
+        from app.bootstrap.ai_jobs import analyses, analysis_fingerprint, BusyError, ModelCooldown
         from app.bootstrap.ai_prompts import PROMPT_VERSION
 
         profile = ai_provider.active_profile()
@@ -90,7 +90,7 @@ class Precompute:
             return 60
         now = time.monotonic()
         scope = (profile['id'], profile['model'], profile['base_url'], profile['disable_thinking'],
-                 profile.get('context_limit'), PROMPT_VERSION)
+                 profile.get('context_limit'), ai_provider.review_output_tokens(profile), PROMPT_VERSION)
         if self.scope != scope:
             self.__init__()
             self.scope = scope
@@ -113,6 +113,15 @@ class Precompute:
                 return delay
         if not analyses.idle():
             return 10
+        recovery_delay = analyses.recovery_delay(profile)
+        if recovery_delay is not None:
+            if recovery_delay:
+                return recovery_delay
+            try:
+                analyses.submit('generation_test', {}, [], profile, background=True)
+            except (BusyError, ModelCooldown):
+                pass
+            return 5
         if now >= self.scan_at:
             self._scan(now)
         if not self.candidates and not self.failures:
@@ -146,7 +155,7 @@ class Precompute:
         except ai_evidence.EvidenceError:
             self.retry_at[key] = now + 1800
             return 10
-        except BusyError:
+        except (BusyError, ModelCooldown):
             # A foreground request arrived during evidence collection.
             queue.appendleft(key)
             return 10

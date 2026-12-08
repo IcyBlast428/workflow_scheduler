@@ -27,6 +27,11 @@
           <label>推理超时（秒）<input v-model.number="profile.timeout" class="input" type="number" min="5" max="300" required></label>
           <label>审阅上下文上限（tokens）<input :value="profile.context_limit" class="input" type="number" min="1024"
             max="4194304" placeholder="自动检测" @input="profile.context_limit = $event.target.valueAsNumber || null"></label>
+          <div class="review-output-field">
+            <label>代码审阅输出上限（tokens）<input v-model.number="profile.review_output_tokens" class="input" type="number"
+              min="256" max="8192" step="1" required aria-describedby="review-output-help"></label>
+            <small id="review-output-help" class="hint">每批代码审阅的额度，含模型计入的思考 tokens。</small>
+          </div>
           <label>API 密钥（可选）<input v-model="profile.api_key" class="input" type="password" autocomplete="new-password" maxlength="4096"
             :disabled="profile.clear_key" :placeholder="profile.api_key_set ? '留空保留已保存的密钥' : '服务无需认证时留空'"></label>
           <label v-if="profile.api_key_set" class="checkbox-row"><input v-model="profile.clear_key" type="checkbox" @change="profile.api_key=''">清除原密钥</label>
@@ -39,10 +44,26 @@
         </div>
         <div class="filter-actions">
           <button v-if="profile" class="btn" type="button" @click="testProfile">{{ busy==='test' ? '正在测试…' : '测试模型连接' }}</button>
+          <button v-if="profile" class="btn" type="button" :disabled="dirty" @click="testGeneration">测试实际生成</button>
           <button class="btn primary" type="submit" :disabled="!dirty">{{ busy==='save' ? '正在保存…' : '保存配置' }}</button>
+          <small v-if="profile && dirty" class="hint">保存设置后可测试实际生成。</small>
         </div>
       </fieldset>
     </form>
+    <p v-if="generationProgress" class="hint" role="status">{{ generationProgress }}</p>
+    <button v-if="generationResumeId" class="btn generation-resume" type="button" :disabled="!!busy"
+      @click="resumeGeneration">重新获取测试结果</button>
+    <div v-if="generationResult" class="generation-report inline-alert" role="group" aria-label="实际生成结果">
+      <p :role="generationResult.ok ? 'status' : 'alert'">{{ generationResult.ok ? '实际生成成功。' : generationResult.message || '实际生成未完成。' }}</p>
+      <dl>
+        <div><dt>结束原因</dt><dd>{{ finishNames[generationResult.finish_reason] || '未报告' }}</dd></div>
+        <div><dt>输入</dt><dd>{{ formatTokens(generationResult.prompt_tokens) }}</dd></div>
+        <div><dt>生成</dt><dd>{{ formatTokens(generationResult.completion_tokens) }}</dd></div>
+        <div><dt>思考</dt><dd>{{ formatTokens(generationResult.reasoning_tokens) }}</dd></div>
+        <div><dt>输出上限</dt><dd>{{ formatTokens(generationResult.max_tokens) }}</dd></div>
+        <div><dt>总耗时</dt><dd>{{ formatMs(generation.timing?.total_ms) }}</dd></div>
+      </dl>
+    </div>
     <details @toggle="toggleStats">
       <summary>分析耗时与源码覆盖率</summary>
       <p v-if="statsError" class="hint">{{ statsError }}</p>
@@ -65,12 +86,13 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { api } from '../api';
 import { createRequestId } from '../requestId';
 import { useUnsavedChanges } from '../composables/useUnsavedChanges';
 
 const props = defineProps({confirm: {type: Function, required: true}});
+const DEFAULT_REVIEW_OUTPUT = 1600;
 const form = ref(null), editId = ref(''), busy = ref(''), error = ref(''), message = ref('');
 const profile = computed(() => form.value?.profiles.find(p => p.id === editId.value));
 const {dirty, saved} = useUnsavedChanges(() => form.value, () => !!form.value);
@@ -78,6 +100,20 @@ const savedProfiles = ref([]);
 const stats = ref(null), statsLoading = ref(false), statsError = ref('');
 const kindNames = {optimization:'代码优化', description:'任务说明', failure:'失败诊断', release:'版本差异', matrix:'执行矩阵', docs:'文档问答'};
 const formatMs = ms => ms == null ? '—' : (ms / 1000).toLocaleString('zh-CN', {maximumFractionDigits:2}) + ' 秒';
+const formatTokens = value => Number.isSafeInteger(value) ? value.toLocaleString('zh-CN') + ' tokens' : '未报告';
+const finishNames = { stop:'正常结束', length:'达到输出上限', content_filter:'内容过滤',
+  tool_calls:'请求工具调用', function_call:'请求函数调用' };
+const generation = ref(null), generationResumeId = ref('');
+const generationResult = computed(() => generation.value?.generation);
+const generationProgress = computed(() => {
+  if (busy.value !== 'generate') return '';
+  if (generation.value?.status === 'queued') {
+    const position = generation.value.position;
+    return position > 0 ? `生成测试已排队，队列位置 ${position}。` : '生成测试已排队。';
+  }
+  return generation.value ? '模型正在生成测试回答…' : '正在提交生成测试…';
+});
+let generationTimer, disposed = false;
 
 async function loadStats() {
   if (statsLoading.value) return;
@@ -130,7 +166,8 @@ watch(() => [savedProfiles.value, profile.value?.id, profile.value?.model, profi
 
 function assign(settings) {
   savedProfiles.value = settings.profiles;
-  form.value = {...settings, profiles:settings.profiles.map(p => ({...p, api_key:'', clear_key:false}))};
+  form.value = {...settings, profiles:settings.profiles.map(p => ({...p,
+    review_output_tokens:p.review_output_tokens ?? DEFAULT_REVIEW_OUTPUT, api_key:'', clear_key:false}))};
   if (!profile.value) editId.value = form.value.active_id || form.value.profiles[0]?.id || '';
   saved();
 }
@@ -148,7 +185,7 @@ async function reload() {
 function addProfile() {
   const id = createRequestId();
   form.value.profiles.push({id, name:'新模型', model:'', base_url:'', timeout:120,
-    disable_thinking:false, api_key:'', api_key_set:false, clear_key:false});
+    review_output_tokens:DEFAULT_REVIEW_OUTPUT, disable_thinking:false, api_key:'', api_key_set:false, clear_key:false});
   editId.value = id;
   if (!form.value.active_id) form.value.active_id = id;
 }
@@ -182,6 +219,51 @@ async function testProfile() {
   finally { busy.value = ''; }
 }
 
+function receiveGeneration(value) {
+  if (disposed) return;
+  generation.value = value;
+  if ((value.status === 'queued' || value.status === 'running') && value.id) {
+    generationTimer = window.setTimeout(() => pollGeneration(value.id), value.status === 'queued' ? 1500 : 1000);
+    return;
+  }
+  busy.value = '';
+  if (!value.generation) error.value = value.message || '未收到生成测试结果。';
+}
+
+async function pollGeneration(id) {
+  try { receiveGeneration(await api.aiAnalysisStatus(id)); }
+  catch (err) {
+    if (disposed) return;
+    busy.value = '';
+    error.value = err.message;
+    if (['NETWORK_ERROR', 'HTTP_502', 'HTTP_503', 'HTTP_504'].includes(err.code)) generationResumeId.value = id;
+  }
+}
+
+function resumeGeneration() {
+  if (!generationResumeId.value || busy.value) return;
+  const id = generationResumeId.value;
+  generationResumeId.value = '';
+  busy.value = 'generate';
+  error.value = '';
+  pollGeneration(id);
+}
+
+async function testGeneration() {
+  if (!profile.value || busy.value || dirty.value) return;
+  const body = {revision:form.value.revision, profile_id:profile.value.id};
+  generation.value = null;
+  generationResumeId.value = '';
+  busy.value = 'generate';
+  error.value = ''; message.value = '';
+  try { receiveGeneration(await api.startAiGenerationTest(body)); }
+  catch (err) {
+    if (disposed) return;
+    busy.value = '';
+    error.value = err.message;
+  }
+}
+
 async function save() {
   busy.value = 'save'; error.value = ''; message.value = '';
   try {
@@ -191,8 +273,9 @@ async function save() {
   finally { busy.value = ''; }
 }
 
-watch([form, editId], () => { message.value = ''; }, {deep:true, flush:'sync'});
+watch([form, editId], () => { message.value = ''; generation.value = null; generationResumeId.value = ''; }, {deep:true, flush:'sync'});
 onMounted(reload);
+onBeforeUnmount(() => { disposed = true; window.clearTimeout(generationTimer); });
 </script>
 
 <style scoped>
@@ -200,11 +283,17 @@ onMounted(reload);
 .ai-settings fieldset {border:0;padding:0;margin:0}
 .ai-settings h3, .ai-settings p {margin:0}
 .ai-model-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:14px}
+.review-output-field {display:grid;gap:6px;align-content:start;min-width:0}
 .ai-settings label {display:grid;gap:6px;align-content:start;min-width:0}
 .ai-settings .checkbox-row {display:flex;align-items:center}
 .ai-settings .filter-actions {flex-wrap:wrap;align-items:end}
 .context-info {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
 .context-info strong {font-variant-numeric:tabular-nums}
+.generation-resume {justify-self:start}
+.generation-report dl {display:flex;flex-wrap:wrap;gap:8px 18px;margin:0}
+.generation-report dl div {display:flex;gap:6px;font-size:13px}
+.generation-report dt {color:var(--muted-strong)}
+.generation-report dd {margin:0;font-variant-numeric:tabular-nums}
 .ai-settings details {min-width:0}
 .ai-settings summary {cursor:pointer}
 .ai-settings details > * + * {margin-top:12px}

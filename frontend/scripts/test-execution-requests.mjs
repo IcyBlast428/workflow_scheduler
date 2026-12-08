@@ -51,10 +51,10 @@ try {
       assert.notEqual(failed, calls.at(-1).request_id);
     }
   }
-  // Exercise the actual history button: a lost acknowledgement must keep the receipt.
+  // Exercise the task list action: a lost acknowledgement must keep the receipt.
   const attempts = [], opened = [];
   const actions = useTaskActions({
-    view: { value: 'matrix' }, requestConfirm: async () => true,
+    view: { value: 'tasks' }, loadTasks() {}, requestConfirm: async () => true,
     handleRequestFailure() {}, markBackendHealthy() {}, pushToast() {},
     openExecution: id => opened.push(id),
   });
@@ -64,8 +64,8 @@ try {
     return { ok: true, headers: {get: () => 'application/json'},
       json: async () => ({code: 20000, data: {run_id: 'accepted', replayed: true}}) };
   };
-  await actions.retryExecution({pid: 'history-task'});
-  await actions.retryExecution({pid: 'history-task'});
+  await actions.handleCallTask({id: 'manual-task'});
+  await actions.handleCallTask({id: 'manual-task'});
   assert.equal(attempts.length, 2);
   assert.equal(attempts[0], attempts[1]);
   assert.deepEqual(opened, ['accepted']);

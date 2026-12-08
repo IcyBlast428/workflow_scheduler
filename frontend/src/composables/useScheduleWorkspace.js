@@ -3,7 +3,6 @@ import {api} from '../api.js';
 import {scheduleRequest} from '../scheduleForm.js';
 export function useScheduleWorkspace({view,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,loadTasks,loadDashboard}) {
   let scheduleLoadSeq=0,schedulePreviewSeq=0;
-  let afterScheduleSaved;
   onScopeDispose(()=>{scheduleLoadSeq++;schedulePreviewSeq++;});
   const scheduleDialog = reactive({
     open: false,
@@ -17,14 +16,11 @@ export function useScheduleWorkspace({view,markBackendHealthy,handleRequestFailu
     data: null,
   });
 
-  async function openScheduleDialog(row, onSaved) {
+  async function openScheduleDialog(row) {
     const keepData =
       scheduleDialog.open &&
       scheduleDialog.task?.id === row.id &&
       scheduleDialog.data;
-    if (!scheduleDialog.open || scheduleDialog.task?.id !== row.id || onSaved) {
-      afterScheduleSaved = onSaved;
-    }
     const seq = ++scheduleLoadSeq;
     schedulePreviewSeq += 1;
     scheduleDialog.open = true;
@@ -55,7 +51,7 @@ export function useScheduleWorkspace({view,markBackendHealthy,handleRequestFailu
         group_name: data.group_name || row.group_name || '',
         folder_name: data.folder_name || row.folder_name || '',
       };
-      markBackendHealthy('后端连接正常');
+      markBackendHealthy();
       scheduleDialog.data = data;
       scheduleDialog.preview = data.preview || [];
       scheduleDialog.previewError = data.preview_error || '';
@@ -92,7 +88,6 @@ export function useScheduleWorkspace({view,markBackendHealthy,handleRequestFailu
     schedulePreviewSeq += 1;
     scheduleDialog.previewLoading = false;
     scheduleDialog.open = false;
-    afterScheduleSaved = undefined;
   }
 
   async function previewSchedule(form) {
@@ -128,7 +123,6 @@ export function useScheduleWorkspace({view,markBackendHealthy,handleRequestFailu
       return;
     }
     const taskId = scheduleDialog.task.id;
-    const onSaved = afterScheduleSaved;
     scheduleDialog.saving = true;
     scheduleDialog.error = '';
     try {
@@ -139,12 +133,11 @@ export function useScheduleWorkspace({view,markBackendHealthy,handleRequestFailu
       if (data.pid && data.pid !== taskId) {
         throw new Error(`后端保存 PID ${data.pid} 与当前任务 ${taskId} 不一致。`);
       }
-      markBackendHealthy('后端连接正常');
+      markBackendHealthy();
       scheduleDialog.data = data;
       scheduleDialog.preview = data.preview || [];
       scheduleDialog.previewError = data.preview_error || '';
       scheduleDialog.open = false;
-      afterScheduleSaved = undefined;
       pushToast(
         data.application?.status === 'failed' ? 'error' : 'success',
         '任务配置已保存',
@@ -152,10 +145,8 @@ export function useScheduleWorkspace({view,markBackendHealthy,handleRequestFailu
           ? `保存成功，但生效失败：${data.application.message}。请刷新任务重新应用。`
           : `${taskId} 已生效。`,
       );
-      const refreshes = [onSaved?.()];
-      if (view.value === 'tasks') refreshes.push(loadTasks());
-      if (view.value === 'dashboard') refreshes.push(loadDashboard({ silent: true }));
-      await Promise.all(refreshes);
+      if (view.value === 'tasks') await loadTasks();
+      if (view.value === 'dashboard') await loadDashboard({ silent: true });
     } catch (error) {
       scheduleDialog.error = error.message;
       await handleRequestFailure(error, { toastTitle: '调度策略保存失败' });

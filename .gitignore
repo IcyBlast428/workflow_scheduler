@@ -1,5 +1,4 @@
 # Byte-compiled / optimized / DLL files
-/deploy/root-test/runtime.env
 __pycache__/
 *.py[cod]
 *$py.class

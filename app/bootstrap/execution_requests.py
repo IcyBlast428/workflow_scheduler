@@ -24,15 +24,15 @@ def snapshot(pid=None):
 def enqueue(pid, kind, context, actor, identifier=None, delay=0):
     """先持久化请求及到期时间；入队成功不等同于业务进程已经启动。"""
     policy = load('task', pid)
-    if kind not in ('trial', 'backfill', 'manual', 'retry', 'replay'):
+    if kind not in ('trial', 'backfill', 'manual', 'retry'):
         raise ValueError('执行类型无效。')
-    if kind in ('backfill', 'retry', 'replay') and (not policy['idempotent']):
+    if kind in ('backfill', 'retry') and not policy['idempotent']:
         raise ValueError('此任务未声明可安全重复执行，不能重试或补跑。')
     if kind != 'retry' and admission.maintenance()['enabled']:
         raise RuntimeError('维护期间不能提交新的执行请求。')
     context = dict(context)
     context['parameters'] = parameters(context.get('parameters', policy['parameters']))
-    context.update(source='trial' if kind == 'replay' and 'test_connections' in context else kind, actor=actor)
+    context.update(source=kind, actor=actor)
     if kind == 'backfill':
         try:
             day = dt.date.fromisoformat(context.get('business_date', ''))
@@ -63,42 +63,8 @@ def enqueue(pid, kind, context, actor, identifier=None, delay=0):
     return identifier
 
 
-def replay_context(run_id):
-    from app.bootstrap.operations import read_run, TERMINAL
-    from app.bootstrap.task_packages import task
-    record = read_run(run_id)
-    if record['status'] not in TERMINAL or not record.get('start_time'):
-        raise ValueError('请选择已结束且实际启动过的执行。')
-    pid = record['pid']
-    if task(pid).get('deleted_at') or not load('task', pid)['idempotent']:
-        raise ValueError('任务已删除或未声明可安全重复执行。')
-    code = record.get('code_version') or {}
-    if not all(code.get(key) for key in ('task_release', 'entry', 'entry_sha256')) or 'parameters' not in record:
-        raise ValueError('此执行没有完整的历史版本或参数记录。')
-    context = {
-        'replay_of': run_id,
-        'version': code['task_release'],
-        'entry': code['entry'],
-        'entry_sha256': code['entry_sha256'],
-        'parameters': parameters(record['parameters']),
-        'business_date': record.get('business_date') or '',
-        'original_source': record.get('original_source') or record['source'],
-    }
-    if record['source'] == 'trial':
-        if 'test_connections' not in record:
-            raise ValueError('此试运行没有记录原测试连接映射。')
-        context['test_connections'] = record['test_connections']
-    if context.get('test_connections'):
-        from app.bootstrap.connection_settings import business_profile
-        for identifier in context['test_connections'].values():
-            profile = business_profile(identifier)
-            if not profile or not profile.get('enabled', True):
-                raise ValueError('原测试连接不可用：' + identifier)
-    historical_invocation(pid, context)
-    return dict(pid=pid, **context)
-
-
 def historical_invocation(pid, context):
+    """Resolve the frozen invocation of a replay request queued before its retirement."""
     from app.bootstrap.task_loader import resolve_main_file
     from app.bootstrap.task_packages import release, release_dir
     version = context['version']

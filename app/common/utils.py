@@ -1,11 +1,8 @@
 # utilities for logging and file
 
 import os
-import re
-import json
 import socket
 import logging
-import requests
 from datetime import datetime
 from logging import Formatter
 from logging.handlers import RotatingFileHandler
@@ -28,7 +25,7 @@ def wfs_print(*msg):
 
 
 def get_data_dir(job_entry_file):
-    group_dir_name, job_dir_name, pid = get_basic_dir(job_entry_file)
+    group_dir_name, job_dir_name, _ = get_basic_dir(job_entry_file)
     job_data_dir = os.path.join(DATA_DIR, group_dir_name, job_dir_name)
     if not os.path.exists(job_data_dir):
         os.makedirs(job_data_dir)

@@ -1,4 +1,5 @@
 import {test, expect} from '@playwright/test';
+import {detailTab} from './navigation-helpers.js';
 async function login(page, hash = 'tasks') {
   await page.goto('/#' + hash);
   await page.getByLabel('用户名', {exact:true}).fill('admin');
@@ -8,10 +9,13 @@ async function login(page, hash = 'tasks') {
 }
 
 test('description renders Markdown safely and metadata remains readable on mobile', async ({page}) => {
+  const updatedAt = '2026-11-05 08:52:29.546499';
   await page.route('**/api/taskinfo/detail?*', async route => {
+    if (new URL(route.request().url()).searchParams.get('section') === 'versions') {
+      return route.fulfill({json:{code:20000, data:[{version:2, changed_by:'admin', changed_at:updatedAt}]}});
+    }
     const response = await route.fetch(), body = await response.json();
     body.data.task_description.text = '# 输出说明\n\n- 生成 `report.csv`\n- **保留历史**\n\n```python\nprint("done")\n```\n\n[危险链接](javascript:alert(1))\n\n<img src="/unexpected-image" onerror="window.markdownUnsafe=true"><script>window.markdownUnsafe=true</script><iframe src="/">坏内容</iframe>';
-    body.data.schedule.updated_at = '2026-11-05 08:52:29.546499';
     await route.fulfill({json:body});
   });
   await login(page);
@@ -24,10 +28,17 @@ test('description renders Markdown safely and metadata remains readable on mobil
   await expect(document.locator('script,img,iframe,[onerror],a[href^="javascript:"]')).toHaveCount(0);
   expect(await page.evaluate(() => window.markdownUnsafe)).toBeUndefined();
   const metadata = page.getByLabel('任务配置信息');
-  await expect(metadata).toContainText('2026-11-05 08:52:29');
-  await expect(metadata).not.toContainText('.546499');
-  await expect(metadata.locator('[title="2026-11-05 08:52:29.546499"]')).toBeVisible();
+  await expect(metadata).toContainText('main.py');
+  await expect(metadata).toContainText('调度规则');
+  await detailTab(page, '版本历史');
+  const history = page.getByRole('region', {name:'版本历史', exact:true});
+  await expect(history.locator('time[title]').filter({hasText:'2026-11-05 08:52:29'})).toHaveAttribute('title', updatedAt);
+  const versionList = history.locator('.version-list');
+  await expect(versionList.getByRole('button', {name:'恢复此配置', exact:true})).toBeEnabled();
+  await expect(versionList.getByRole('button', {name:'查看版本', exact:true}).first()).toBeEnabled();
+  await detailTab(page, '说明与配置');
   await page.setViewportSize({width:390,height:844});
+  await expect(metadata).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({path:'test-results/ui-polish-description-mobile.png',fullPage:true});
 });

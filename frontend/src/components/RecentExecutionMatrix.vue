@@ -10,8 +10,8 @@
   </div>
   <div class="panel-body recent-body">
    <div class="recent-legend"><span><i class="success" />成功</span><span><i class="failed" />失败 / 超时</span><span><i class="other" />取消 / 中断 / 跳过等</span><span><i class="empty" />无记录</span><small>后台每 5 秒检查 · 查看或操作图表时暂缓替换</small></div>
-   <AiAnalysis v-if="groups.length" :key="JSON.stringify([userKey,category,displayedLimit])"
-     kind="matrix" title="AI 汇总最近执行异常" :context="{limit:displayedLimit, category}" />
+   <AiAnalysis v-if="data" v-show="hasRecentAbnormal" :key="JSON.stringify([userKey,category,displayedLimit])"
+     kind="matrix" title="AI 汇总最近执行异常" :context="{limit:displayedLimit, category}" automatic :active="active && hasRecentAbnormal" />
    <p v-if="error" class="inline-alert danger" role="alert">{{ error }} <button class="btn" @click="load(false)">重试</button></p>
    <p v-if="loading" class="hint" role="status">正在读取每个任务最近 {{ limit }} 次执行结果…</p>
    <div class="recent-update-lane"><button v-if="pending" class="btn" @click="applyPending">有新的执行结果 · 更新图表</button><span v-else class="hint">{{ data ? '点击方块查看状态、结束时间和执行记录。' : '' }}</span></div>
@@ -65,6 +65,8 @@ const slots=computed(()=>Array.from({length:displayedLimit.value},(_,index)=>dis
 let alive=true,inFlight=false,requestId=0;
 const allGroups=computed(()=>[...new Set((data.value?.tasks || []).map(task=>task.group))]);
 const groups=computed(()=>{const result=new Map();for(const task of data.value?.tasks || []){if(category.value && task.group!==category.value)continue;if(!result.has(task.group))result.set(task.group,{name:task.group,tasks:[]});result.get(task.group).tasks.push(task);}return [...result.values()];});
+const hasRecentAbnormal = computed(() => groups.value.some(group => group.tasks.some(task =>
+  task.records.some(record => record?.status === 'failed' || record?.status === 'timed_out'))));
 const virtual=computed(()=>groups.value.reduce((sum,g)=>sum+g.tasks.length,0)>32);
 const windows=computed(()=>{
  let left=60; // rank column and group gap

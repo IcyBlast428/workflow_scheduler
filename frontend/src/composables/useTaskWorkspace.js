@@ -123,7 +123,7 @@ export function useTaskWorkspace(
   async function loadGroups() {
     try {
       tasks.groups = await api.groups();
-      markBackendHealthy('后端连接正常');
+      markBackendHealthy();
     } catch (error) {
       await handleRequestFailure(error, { toastTitle: '分组加载失败' });
     }
@@ -152,7 +152,7 @@ export function useTaskWorkspace(
         ids: onlyFavorites.value ? favorites.value : [],
       });
       if (serial !== taskRequestSerial) return;
-      markBackendHealthy('后端连接正常');
+      markBackendHealthy();
       tasks.loaded = true;
       tasks.items = data.items || [];
       tasks.total = data.total || 0;
@@ -259,7 +259,6 @@ export function useTaskWorkspace(
     onlyFavorites,
     selectedTasks,
     batchBusy,
-    saveFilters,
     toggleFavorite,
     toggleSelected,
   };

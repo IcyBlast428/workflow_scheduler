@@ -32,7 +32,8 @@ class CodeReviewTests(unittest.TestCase):
         calls = []
         progress = []
 
-        def complete(_profile, messages, on_text):
+        def complete(_profile, messages, on_text, *, max_tokens):
+            self.assertEqual(max_tokens, 1800)
             payload = json.loads(messages[1]['content'])
             self.assertEqual(len(payload['blocks']), 1)
             src = payload['blocks'][0]
@@ -44,7 +45,8 @@ class CodeReviewTests(unittest.TestCase):
             return '```json\n' + json.dumps({'findings': [note, note]}) + '\n```'
 
         with patch.object(ai_provider, 'complete_stream', side_effect=complete):
-            answer, report = reviews.review({}, [META, block(), block('lib/new.py', batch=1)],
+            evidence = [META, block(), block('lib/new.py', batch=1)]
+            answer, report = reviews.review({'review_output_tokens': 1800}, evidence,
                                             lambda *args: progress.append(args))
         self.assertEqual(calls, ['main.py', 'lib/new.py'])
         self.assertEqual([args[:2] for args in progress], [(0, 2), (1, 2), (2, 2)])
@@ -52,6 +54,7 @@ class CodeReviewTests(unittest.TestCase):
         self.assertEqual([f['path'] for f in preview['findings']], ['main.py'])
         self.assertNotIn('coverage', preview)
         self.assertEqual([n['path'] for n in report['findings']], ['lib/new.py', 'main.py'])
+        self.assertEqual(report['budget']['output_tokens'], 1800)
         self.assertEqual(report['release'], 'release-1')
         self.assertEqual(report['entry'], 'main.py')
         self.assertEqual(report['findings'][0]['sha256'], 'a' * 64)
@@ -65,21 +68,32 @@ class CodeReviewTests(unittest.TestCase):
         text = ['打印("行\\t")' * 8 for _ in range(20)]
         sample = dict(block(), file=entry, lines=text, end_line=29)
         overhead = sum(len(m['content'].encode()) for m in reviews._messages([], entry))
-        window = overhead + reviews.CHAT_RESERVE + ai_provider.OUTPUT_TOKENS + 980
+        output_tokens = 2400
+        window = overhead + reviews.CHAT_RESERVE + output_tokens + 980
         with patch.object(reviews, 'MAX_SOURCE_BYTES_PER_CALL', 16384), \
                 patch.object(ai_provider, 'review_window', return_value=(window, 'configured')):
-            batches, _, budget = reviews._plan({}, [META, sample], entry)
+            batches, _, budget, prompt = reviews._plan({'review_output_tokens': output_tokens}, [META, sample], entry)
             self.assertGreater(len(batches), 1)
             self.assertEqual(budget['source_budget_bytes'], 980)
+            self.assertEqual(prompt, reviews._PROMPT)
             self.assertEqual([n for group in batches for b in group for n in range(b['start_line'], b['end_line']+1)],
                              list(range(10, 30)))
             for group in batches:
-                cost = sum(len(m['content'].encode()) for m in reviews._messages(group, entry))
-                self.assertLessEqual(cost + reviews.CHAT_RESERVE + ai_provider.OUTPUT_TOKENS, window)
+                cost = sum(len(m['content'].encode()) for m in reviews._messages(group, entry, prompt))
+                self.assertLessEqual(cost + reviews.CHAT_RESERVE + output_tokens, window)
         with patch.object(ai_provider, 'review_window', return_value=(1024, 'reported')), \
                 patch.object(ai_provider, 'complete_stream') as inference, self.assertRaises(ai_provider.ProviderError):
             reviews.review({}, [META, sample], lambda *args: None)
         inference.assert_not_called()
+
+    def test_default_budget_leaves_room_for_source_in_fallback_window(self):
+        with patch.object(ai_provider, 'review_window', return_value=(4096, 'fallback')), \
+                patch.object(reviews, 'MAX_SOURCE_BYTES_PER_CALL', 16384):
+            batches, _, budget, prompt = reviews._plan({}, [META, block()], 'main.py')
+        self.assertEqual(budget['output_tokens'], 1600)
+        self.assertGreater(budget['source_budget_bytes'], 700)
+        self.assertEqual(prompt, reviews._COMPACT_PROMPT)
+        self.assertEqual(batches[0][0]['lines'], block()['lines'])
 
     def test_batch_ceiling_adjusts_per_file_coverage_and_bounds_cpu_timeout(self):
         with patch.object(reviews, 'MAX_BATCHES', 1), \
@@ -121,13 +135,22 @@ class CodeReviewTests(unittest.TestCase):
                 reviews.review({}, [META, block(), block('next.py', 1)], lambda n, t: progress.append((n, t)))
         self.assertEqual(progress, [(0, 2), (1, 2)])
 
+    def test_truncation_explains_the_review_budget_and_available_scope(self):
+        for scope, offer_file in (({}, True), ({'file': 'main.py'}, False)):
+            with self.subTest(scope=scope), \
+                    patch.object(ai_provider, 'complete_stream', side_effect=ai_provider.OutputLimitError(1600)), \
+                    self.assertRaisesRegex(ai_provider.ProviderError, '代码审阅输出上限（1600 tokens）') as error:
+                reviews.review({}, [dict(META, **scope), block()], lambda *_: None)
+            self.assertEqual('选择单个文件' in str(error.exception), offer_file)
+
     def test_valid_clean_decision_and_no_source_are_distinct(self):
         with patch.object(ai_provider, 'complete_stream', return_value='{"findings":[]}') as client:
-            clean, report = reviews.review({}, [META, block()], lambda *_: None)
+            clean, report = reviews.review({}, [dict(META, file='main.py'), block()], lambda *_: None)
             empty, _ = reviews.review({}, [META], lambda *_: None)
         self.assertIn('未发现', clean)
         self.assertIn('没有可供审阅', empty)
         self.assertEqual(report['findings'], [])
+        self.assertEqual(report['file'], 'main.py')
         self.assertEqual(client.call_count, 1)
 
     def test_bounded_findings_prioritize_verified_notes_and_legacy_entry(self):

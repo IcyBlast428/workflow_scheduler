@@ -33,5 +33,9 @@ onMounted(async()=>{try{const value=await api.operationalPolicy('dispatch');if(a
 onBeforeUnmount(()=>{alive=false;});
 </script>
 <style scoped>
-.dispatch-settings fieldset{display:grid;gap:16px;margin:0;padding:0;border:0;min-width:0}.dispatch-settings label{display:grid;gap:8px}.dispatch-settings .checkbox-row{display:flex}.dispatch-settings .filter-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}.dispatch-settings .queue-task{max-width:220px;overflow-wrap:anywhere}.dispatch-settings p,.dispatch-settings h4{margin:0}
+.dispatch-settings fieldset{display:grid;gap:16px;margin:0;padding:0;border:0;min-width:0}
+.dispatch-settings label{display:grid;gap:8px}
+.dispatch-settings .checkbox-row{display:flex}
+.dispatch-settings .filter-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+.dispatch-settings p{margin:0}
 </style>

@@ -1,28 +1,336 @@
 <template>
-<section class="task-schema" aria-label="DDL 与标签">
-<p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p><p v-if="message" role="status">{{ message }}</p>
-<form @submit.prevent="saveTags"><h4>任务标签</h4><label>标签（每行一个）<textarea v-model="tagText" class="input" rows="3" :readonly="!editable" :disabled="!loaded || busy" placeholder="日报&#10;核心链路&#10;财务" /></label><p class="hint">最多 20 个标签，每个最多 40 字。标签保存在平台，用于列表分类搜索。</p><button v-if="editable" class="btn" :disabled="busy || !loaded">保存标签</button></form>
-<form @submit.prevent="save"><h4>数据库表 DDL · {{ data.file || 'ddl/schema.sql' }}</h4><p class="hint">可在同一文件中维护多张表，建议注明表名、连接标识和用途。保存草稿不会执行 SQL，也不会改变已发布任务文件。</p><label>DDL 内容<textarea v-model="content" class="input mono ddl-editor" spellcheck="false" :readonly="!editable" :disabled="!loaded || busy" /></label><label v-if="editable">修改说明<input v-model="note" class="input" maxlength="500" placeholder="例如：订单表新增业务日期索引"></label><div class="filter-actions"><button v-if="editable" class="btn primary" :disabled="busy || !loaded || !note.trim()">保存 DDL 草稿</button><button v-if="editable" type="button" class="btn" :disabled="busy || !loaded" @click="importRemote">载入 GitLab 最新 DDL</button><button v-if="editable" type="button" class="btn" :disabled="busy || !data.current?.revision || dirty" @click="previewGit">预览 GitLab 提交</button></div><p class="hint">当前草稿版本 {{ data.current?.revision || 0 }} · {{ data.current?.actor || '已发布文件' }} {{ data.current?.at || '' }}。GitLab 写入需要令牌具备项目 API 写权限。</p></form>
-<section v-if="preview"><h4>即将提交的 GitLab 差异</h4><p class="hint">分支 {{ preview.branch }} → {{ preview.target }}。提交后通过 GitLab 创建合并请求，合并后沿用任务发布流程。</p><pre class="log-pre">{{ preview.diff }}</pre><button class="btn primary" :disabled="busy || dirty" @click="submitGit">确认提交独立分支</button></section>
-<p v-if="receipt"><a :href="receipt.url" target="_blank" rel="noopener noreferrer">在 GitLab 创建合并请求</a> · {{ receipt.commit }}</p>
-<details class="disclosure"><summary>草稿与导入基线的差异</summary><div class="disclosure-body"><pre class="log-pre">{{ data.diff || '无差异' }}</pre></div></details>
-<section><h4>DDL 修改历史（最近 100 版）</h4><div v-for="item in data.history || []" :key="item.revision" class="schema-history"><div><strong>v{{ item.revision }} · {{ item.note }}</strong><p class="hint">{{ item.actor }} · {{ item.at }}</p></div><button class="btn" @click="selected=item">查看版本</button><button v-if="editable" class="btn" :disabled="busy" @click="restore(item)">载入编辑器</button></div><p v-if="!data.history?.length" class="hint">暂无平台修改记录。首次保存会生成版本。</p><pre v-if="selected" class="log-pre">{{ selected.content }}</pre></section>
-</section>
+  <div class="task-schema">
+    <div v-if="error" class="inline-alert danger" role="alert">
+      {{ error }}
+      <button v-if="!ddl" class="btn" type="button" @click="work(load)">重试</button>
+    </div>
+    <p v-if="message" role="status">{{ message }}</p>
+    <p v-if="!ddl && busy" class="hint" role="status">正在读取 DDL 与标签…</p>
+
+    <div v-if="ddl" class="schema-grid">
+      <section class="schema-card" aria-label="数据库 DDL">
+        <header class="schema-heading">
+          <h4>数据库 DDL</h4>
+          <code class="hint">{{ ddl.file }}</code>
+        </header>
+        <form class="schema-form" @submit.prevent="saveDraft">
+          <textarea v-model="content" aria-label="DDL 内容" class="input mono ddl-editor" spellcheck="false"
+            :readonly="!editable || busy" />
+          <div v-if="editable" class="draft-actions">
+            <label>修改说明
+              <input v-model="note" class="input" maxlength="500" :readonly="busy" />
+            </label>
+            <button type="submit" class="btn primary" :disabled="busy || !note.trim()">保存 DDL 草稿</button>
+          </div>
+        </form>
+
+        <details v-if="ddl.history.length" class="disclosure">
+          <summary>DDL 历史</summary>
+          <ul class="ddl-history">
+            <li v-for="item in ddl.history" :key="item.revision">
+              <div class="history-row">
+                <div class="history-name">
+                  <strong>v{{ item.revision }} · {{ item.note }}</strong>
+                  <small class="hint">{{ item.actor }} · {{ displayDateTime(item.at) }}</small>
+                </div>
+                <button class="btn" type="button" :aria-expanded="selected === item.revision"
+                  @click="selected = selected === item.revision ? null : item.revision">
+                  {{ selected === item.revision ? '收起版本' : '查看版本' }}
+                </button>
+                <button v-if="editable" class="btn" type="button" :disabled="busy" @click="restore(item)">载入编辑器</button>
+              </div>
+              <pre v-if="selected === item.revision" class="log-pre">{{ item.content }}</pre>
+            </li>
+          </ul>
+        </details>
+
+        <details v-if="ddl.diff" class="disclosure">
+          <summary>草稿差异</summary>
+          <pre class="disclosure-body log-pre">{{ ddl.diff }}</pre>
+        </details>
+        <details v-if="editable" class="disclosure">
+          <summary>GitLab</summary>
+          <div class="disclosure-body gitlab-actions">
+            <div class="schema-actions">
+              <button type="button" class="btn" :disabled="busy" @click="importRemote">载入 GitLab 最新 DDL</button>
+              <button type="button" class="btn" :disabled="busy || !ddl.current.revision || dirty" @click="previewGit">预览 GitLab 提交</button>
+            </div>
+            <template v-if="preview">
+              <p class="hint">{{ preview.branch }} → {{ preview.target }}</p>
+              <pre class="log-pre">{{ preview.diff }}</pre>
+              <div class="schema-actions">
+                <button type="button" class="btn primary" :disabled="busy || dirty" @click="submitGit">提交到独立分支</button>
+                <button type="button" class="btn" :disabled="busy" @click="preview = null">取消预览</button>
+              </div>
+            </template>
+            <a v-if="receipt" :href="receipt.url" target="_blank" rel="noopener noreferrer">在 GitLab 创建合并请求</a>
+          </div>
+        </details>
+      </section>
+
+      <section class="schema-card" aria-label="任务标签">
+        <h4>任务标签</h4>
+        <ul v-if="tags.length" class="schema-tags">
+          <li v-for="tag in tags" :key="tag" class="tag info">
+            <span>{{ tag }}</span>
+            <button v-if="editable" class="remove-tag" type="button" :disabled="busy"
+              :aria-label="'移除标签 ' + tag" @click="tags = tags.filter(value => value !== tag)">×</button>
+          </li>
+        </ul>
+        <p v-else-if="!editable" class="hint">暂无标签</p>
+        <form v-if="editable" class="schema-form" @submit.prevent="saveTags">
+          <div class="tag-entry">
+            <input ref="tagField" v-model="tagInput" aria-label="标签名称" placeholder="输入标签" class="input" :readonly="busy"
+              @keydown.enter="acceptTagKey" />
+            <button type="button" class="btn" :disabled="busy || !tagInput.trim() || Boolean(tagError)" @click="addTag">添加</button>
+          </div>
+          <p v-if="tagError" class="hint" role="status">{{ tagError }}</p>
+          <button type="submit" class="btn save-tags" :disabled="busy || !tagsDirty || Boolean(tagError)">保存标签</button>
+        </form>
+      </section>
+    </div>
+  </div>
 </template>
+
 <script setup>
-import {ref,onMounted,onBeforeUnmount} from 'vue';import {api} from '../api';import {useUnsavedChanges} from '../composables/useUnsavedChanges';
-const props=defineProps({pid:String,editable:Boolean,confirm:Function});
-const data=ref({}),content=ref(''),note=ref(''),tagText=ref(''),tagData=ref({}),error=ref(''),message=ref(''),busy=ref(false),loaded=ref(false),preview=ref(null),receipt=ref(null),selected=ref(null);let alive=true;
-const {dirty,saved}=useUnsavedChanges(()=>content.value,()=>loaded.value && props.editable);
-const {saved:tagsSaved}=useUnsavedChanges(()=>tagText.value,()=>loaded.value && props.editable);
-async function load(){const [ddl,tags]=await Promise.all([api.taskDdl(props.pid),api.taskTags(props.pid)]);if(!alive)return;data.value=ddl;content.value=ddl.current.content;tagData.value=tags;tagText.value=tags.tags.join('\n');loaded.value=true;saved();tagsSaved();}
-async function work(action){if(busy.value)return;busy.value=true;error.value='';try{await action();}catch(e){if(alive)error.value=e.message;}finally{busy.value=false;}}
-function saveTags(){work(async()=>{tagData.value=await api.saveTaskTags(props.pid,{revision:tagData.value.revision,tags:tagText.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean)});tagText.value=tagData.value.tags.join('\n');tagsSaved();message.value='标签已保存，返回任务列表刷新后可搜索。';});}
-function save(){work(async()=>{await api.changeTaskDdl(props.pid,{action:'save',revision:data.value.current.revision,content:content.value,note:note.value});const fresh=await api.taskDdl(props.pid);data.value=fresh;content.value=fresh.current.content;saved();note.value='';preview.value=null;message.value='DDL 草稿已保存并记录历史。';});}
-async function importRemote(){if(!await props.confirm({title:'载入 GitLab 最新 DDL',message:'会用目标分支文件替换编辑器内容，并保存为新的平台历史版本。请先保存需要保留的编辑。',confirmText:'载入最新版本',danger:true}))return;work(async()=>{await api.changeTaskDdl(props.pid,{action:'import',revision:data.value.current.revision});const fresh=await api.taskDdl(props.pid);data.value=fresh;content.value=fresh.current.content;saved();preview.value=null;message.value='已载入 GitLab 最新 DDL，可继续编辑并保存。';});}
-function previewGit(){work(async()=>{preview.value=await api.changeTaskDdl(props.pid,{action:'preview',revision:data.value.current.revision});receipt.value=null;});}
-async function submitGit(){if(!await props.confirm({title:'提交 DDL 到 GitLab',message:'将预览的 DDL 提交到 '+preview.value.branch+' 独立分支，之后在 GitLab 审查合并。',confirmText:'提交独立分支'}))return;work(async()=>{receipt.value=await api.changeTaskDdl(props.pid,{action:'submit',token:preview.value.token});preview.value=null;message.value='DDL 已提交，点击链接创建合并请求。';});}
-async function restore(item){if(dirty.value && !await props.confirm({title:'载入历史版本',message:'当前未保存的 DDL 将被编辑器中的历史内容替换。',confirmText:'载入版本',danger:true}))return;content.value=item.content;note.value='恢复自 v'+item.revision;preview.value=null;}
-onMounted(()=>work(load));onBeforeUnmount(()=>alive=false);
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { api } from '../api';
+import { useUnsavedChanges } from '../composables/useUnsavedChanges';
+import { displayDateTime } from '../timebase';
+
+const props = defineProps({ pid: String, editable: Boolean, confirm: Function });
+const ddl = ref(null);
+const content = ref('');
+const note = ref('');
+const tags = ref([]);
+const tagInput = ref('');
+const tagField = ref(null);
+const tagRevision = ref(0);
+const error = ref('');
+const message = ref('');
+const busy = ref(false);
+const preview = ref(null);
+const receipt = ref(null);
+const selected = ref(null);
+let alive = true;
+
+const draftTags = computed(() => {
+  const value = tagInput.value.trim();
+  return value && !tags.value.includes(value) ? [...tags.value, value] : tags.value;
+});
+const tagError = computed(() => {
+  if (draftTags.value.length > 20) return '最多可添加 20 个标签。';
+  if ([...tagInput.value.trim()].length > 40) return '每个标签最多 40 个字。';
+  return '';
+});
+const editing = () => Boolean(ddl.value && props.editable);
+const { dirty, saved } = useUnsavedChanges(() => content.value, editing);
+const { dirty: tagsDirty, saved: tagsSaved } = useUnsavedChanges(() => draftTags.value, editing);
+
+async function work(action) {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = '';
+  message.value = '';
+  try {
+    await action();
+  } catch (reason) {
+    if (alive) error.value = reason.message;
+  } finally {
+    busy.value = false;
+  }
+}
+
+function applyDraft(value) {
+  ddl.value = value;
+  content.value = value.current.content;
+  note.value = '';
+  preview.value = null;
+  saved();
+}
+
+function applyTags(value) {
+  tags.value = value.tags;
+  tagRevision.value = value.revision;
+  tagInput.value = '';
+  tagsSaved();
+}
+
+async function load() {
+  const [draft, labels] = await Promise.all([api.taskDdl(props.pid), api.taskTags(props.pid)]);
+  if (!alive) return;
+  applyDraft(draft);
+  applyTags(labels);
+}
+
+function addTag() {
+  if (busy.value || tagError.value) return;
+  tags.value = draftTags.value;
+  tagInput.value = '';
+  tagField.value?.focus();
+}
+
+function acceptTagKey(event) {
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  addTag();
+}
+
+function saveTags() {
+  if (!tagsDirty.value || tagError.value) return;
+  return work(async () => {
+    const value = await api.saveTaskTags(props.pid, { revision: tagRevision.value, tags: draftTags.value });
+    if (!alive) return;
+    applyTags(value);
+    message.value = '标签已保存。';
+  });
+}
+
+function changeDraft(action, fields, successMessage) {
+  return work(async () => {
+    const value = await api.changeTaskDdl(props.pid, { action, revision: ddl.value.current.revision, ...fields });
+    if (!alive) return;
+    const history = [value, ...ddl.value.history].slice(0, 100);
+    applyDraft({ ...ddl.value, current: value, history, diff: '' });
+    message.value = successMessage;
+    const fresh = await api.taskDdl(props.pid);
+    if (alive && fresh.current.revision === value.revision) ddl.value = fresh;
+  });
+}
+
+function saveDraft() {
+  if (!note.value.trim()) return;
+  return changeDraft('save', { content: content.value, note: note.value }, 'DDL 草稿已保存并记录历史。');
+}
+
+async function importRemote() {
+  const accepted = await props.confirm({
+    title: '载入 GitLab 最新 DDL',
+    message: '将用 GitLab 文件替换编辑器内容，并保存为新的 DDL 版本。',
+    confirmText: '载入最新版本',
+    danger: true,
+  });
+  if (accepted && alive) return changeDraft('import', {}, '已载入 GitLab 最新 DDL。');
+}
+
+function previewGit() {
+  return work(async () => {
+    const value = await api.changeTaskDdl(props.pid, { action: 'preview', revision: ddl.value.current.revision });
+    if (!alive) return;
+    preview.value = value;
+    receipt.value = null;
+  });
+}
+
+async function submitGit() {
+  const accepted = await props.confirm({
+    title: '提交 DDL 到 GitLab',
+    message: '将 DDL 提交到独立分支 ' + preview.value.branch + '。之后可在 GitLab 创建合并请求。',
+    confirmText: '提交独立分支',
+  });
+  if (!accepted || !alive) return;
+  return work(async () => {
+    const value = await api.changeTaskDdl(props.pid, { action: 'submit', token: preview.value.token });
+    if (!alive) return;
+    receipt.value = value;
+    preview.value = null;
+    message.value = 'DDL 已提交到 GitLab。';
+  });
+}
+
+async function restore(item) {
+  if (dirty.value && !await props.confirm({
+    title: '载入历史版本',
+    message: '将用历史版本替换当前未保存的 DDL。',
+    confirmText: '载入版本',
+    danger: true,
+  })) return;
+  if (!alive) return;
+  content.value = item.content;
+  note.value = '恢复自 v' + item.revision;
+  preview.value = null;
+}
+
+onMounted(() => work(load));
+onBeforeUnmount(() => { alive = false; });
 </script>
-<style scoped>.task-schema,.task-schema form,.task-schema section{display:grid;gap:16px}.task-schema h4,.task-schema p{margin:0}.task-schema label{display:grid;gap:8px}.ddl-editor{min-height:280px;tab-size:4;line-height:1.6}.schema-history{display:flex;flex-wrap:wrap;align-items:center;gap:12px;border-bottom:1px solid var(--line);padding:12px 0}.schema-history>div{flex:1;min-width:180px}.task-schema .log-pre{max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}</style>
+
+<style scoped>
+.task-schema, .schema-form, .gitlab-actions, .schema-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.task-schema h4, .task-schema p { margin: 0; }
+.schema-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(225px, 270px);
+  gap: 12px;
+  align-items: start;
+}
+.schema-card {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+}
+.schema-heading, .schema-actions, .history-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.schema-heading { justify-content: space-between; }
+.ddl-editor {
+  width: 100%;
+  min-height: 248px;
+  resize: vertical;
+  padding: 12px;
+  tab-size: 4;
+  line-height: 1.6;
+}
+.draft-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.draft-actions label { display: grid; gap: 4px; }
+.tag-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.save-tags { justify-self: start; }
+.schema-tags, .ddl-history { margin: 0; list-style: none; }
+.schema-tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; }
+.schema-tags .tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.remove-tag {
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  width: 24px;
+  height: 24px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.remove-tag:hover { background: var(--panel-soft); }
+.remove-tag:disabled { cursor: default; }
+.ddl-history { display: grid; gap: 8px; padding: 8px 12px; }
+.ddl-history li + li { border-top: 1px solid var(--line); padding-top: 8px; }
+.history-name { min-width: 0; flex: 1 1 130px; overflow-wrap: anywhere; }
+.history-name small { display: block; margin-top: 3px; }
+.task-schema .log-pre {
+  max-height: 300px;
+  overflow: auto;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ddl-history .log-pre { margin-top: 8px; }
+@media (max-width: 760px) {
+  .schema-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 460px) {
+  .draft-actions { grid-template-columns: minmax(0, 1fr); }
+  .draft-actions .btn { justify-self: start; }
+}
+</style>

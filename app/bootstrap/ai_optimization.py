@@ -7,7 +7,7 @@ import re
 import token
 import tokenize
 
-from app.bootstrap.task_source import SourceError, list_source, read_source
+from app.bootstrap.task_source import MAX_DEPTH, SourceError, list_source, read_source
 
 # Cap sanitized material held by a queued job. The worker packs model-specific requests later.
 MAX_PREPARED_BYTES = 192 * 1024
@@ -18,6 +18,7 @@ MAX_READ_BYTES = 2 * 1024 * 1024
 MAX_ENTRIES = 4096
 MAX_DIRECTORIES = 256
 MAX_COVERAGE_BYTES = 20 * 1024
+MAX_FILE_OPTIONS = 256
 
 _PYTHON = {'.py', '.pyw', '.pyi'}
 _SHELL = {'.sh', '.bash'}
@@ -38,7 +39,7 @@ _SQL_NUMBER = re.compile(r'(?i)(?<![\w$])(?:0x[0-9a-f]+|\d+(?:\.\d+)?(?:e[+-]?\d
 
 def _allowed_path(path):
     parts = path.split('/')
-    return (len(path) <= 512 and path.isprintable() and not any(c in path for c in ':\\')
+    return (len(path) <= 512 and len(parts) <= MAX_DEPTH and path.isprintable() and not any(c in path for c in ':\\')
             and all(p and not p.startswith('.') and not _PRIVATE_PATH.search(p)
                     and p.casefold() not in _IGNORED_DIRS for p in parts))
 
@@ -46,8 +47,11 @@ def _allowed_path(path):
 def _inventory(spec):
     """Published tasks have an immutable, already size-limited manifest. Loose tasks use the safe browser."""
     if spec.get('managed'):
-        from app.bootstrap.task_packages import release
-        manifest = release(spec['pid'], spec['task_release'])['manifest']
+        from app.bootstrap.task_packages import PackageError, release
+        try:
+            manifest = release(spec['pid'], spec['task_release'])['manifest']
+        except PackageError as exc:
+            raise SourceError(str(exc), exc.status) from exc
         return manifest[:MAX_ENTRIES], len(manifest) > MAX_ENTRIES
 
     rows, folders = [], deque([''])
@@ -80,6 +84,47 @@ def _inventory(spec):
                 truncated = True
             offset = page['next_offset']
     return rows, truncated or bool(folders)
+
+
+def _reviewable_path(path):
+    return (_allowed_path(path) and PurePosixPath(path).suffix.lower() in _SUFFIXES
+            and not path.casefold().endswith(('.min.js', '.min.css', '.bundle.js', '.generated.ts')))
+
+
+def validate_review_file(file):
+    if not isinstance(file, str) or not _reviewable_path(file):
+        raise SourceError('请选择当前任务的可审阅源码文件。')
+
+
+def _candidates(spec):
+    entries, truncated = _inventory(spec)
+    candidates = sorted((row for row in entries if _reviewable_path(row['path'])),
+                        key=lambda row: (row['path'] != spec['main_file'], row['path']))
+    return candidates, len(entries) - len(candidates), truncated
+
+
+def _file_allowed(row):
+    return row.get('type', 'file') == 'file' and row['size'] <= MAX_FILE_BYTES
+
+
+def _selected_file(candidates, file):
+    validate_review_file(file)
+    row = next((row for row in candidates if row['path'] == file), None)
+    if row is None:
+        raise SourceError('当前任务版本中找不到所选源码文件。', 404)
+    if not _file_allowed(row):
+        raise SourceError('所选文件不是普通源码文件，或超过单文件审阅上限。')
+    return row
+
+
+def check_review_file(spec, file):
+    _selected_file(_candidates(spec)[0], file)
+
+
+def review_files(spec):
+    candidates, _, truncated = _candidates(spec)
+    files = [row['path'] for row in candidates if _file_allowed(row)]
+    return dict(files=files[:MAX_FILE_OPTIONS], truncated=truncated or len(files) > MAX_FILE_OPTIONS)
 
 
 def _python_literal(value):
@@ -243,12 +288,11 @@ def _blocks(path, digest, lines, state):
                          lines=part, hidden_lines=hidden)
 
 
-def sources(spec):
-    entries, truncated = _inventory(spec)
-    candidates = [row for row in entries if _allowed_path(row['path'])
-                  and PurePosixPath(row['path']).suffix.lower() in _SUFFIXES
-                  and not row['path'].casefold().endswith(('.min.js', '.min.css', '.bundle.js', '.generated.ts'))]
-    candidates.sort(key=lambda row: (row['path'] != spec['main_file'], row['path']))
+def sources(spec, file=None):
+    candidates, excluded, truncated = _candidates(spec)
+    if file is not None:
+        candidates = [_selected_file(candidates, file)]
+        excluded, truncated = 0, False
     states, streams, used_bytes = [], deque(), 0
     for row in candidates[:MAX_FILES]:
         path = row['path']
@@ -295,6 +339,8 @@ def sources(spec):
     for state in states:
         if state['file'] not in started and state['status'] != 'skipped':
             state.update(status='skipped', reason=state.get('reason') or '没有可送入模型的代码行')
+    if file is not None and not blocks:
+        raise SourceError(f"所选文件无法审阅。{states[0]['reason'].rstrip('。')}。")
     complete = sum(s['status'] == 'reviewed' for s in states)
     partial = sum(s['status'] == 'partial' for s in states)
     skipped = len(candidates) - complete - partial
@@ -309,10 +355,12 @@ def sources(spec):
         available -= length
         listed.append(state)
     coverage = dict(files_total=len(candidates), files_reviewed=complete, files_partial=partial,
-                    files_skipped=skipped, files_excluded=len(entries)-len(candidates),
+                    files_skipped=skipped, files_excluded=excluded,
                     partial=bool(partial or skipped or truncated), inventory_truncated=truncated,
                     files_omitted=len(candidates)-len(listed), files=listed)
-    return [dict(entry=spec['main_file'],
-                 source_version=[spec['task_release'], spec['main_file']] if spec.get('task_release') else None,
-                 partial_files=[s['file'] for s in states if s['status'] == 'partial'],
-                 coverage=coverage), *blocks]
+    meta = dict(entry=spec['main_file'],
+                source_version=[spec['task_release'], spec['main_file']] if spec.get('task_release') else None,
+                partial_files=[s['file'] for s in states if s['status'] == 'partial'], coverage=coverage)
+    if file is not None:
+        meta['file'] = file
+    return [meta, *blocks]

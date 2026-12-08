@@ -31,7 +31,7 @@ async function expectPaste(page, button, expected) {
   }
 }
 
-test('ordinary HTTP copies the current task link and unformatted source inside a dialog', async ({page}) => {
+test('ordinary HTTP copies unformatted source inside a task dialog opened by its link', async ({page}) => {
   await page.goto('/#tasks');
   expect(await page.evaluate(() => [isSecureContext, typeof navigator.clipboard])).toEqual([false, 'undefined']);
   await page.getByLabel('用户名', {exact:true}).fill('admin');
@@ -45,7 +45,10 @@ test('ordinary HTTP copies the current task link and unformatted source inside a
   const dialog = page.locator('.task-workbench');
   await expect(dialog.getByRole('tab', {name:'查看代码'})).toHaveAttribute('aria-selected','true');
   await expect(page).toHaveURL(/detail=source/);
-  await expectPaste(page, dialog.getByRole('button', {name:'复制当前链接'}), page.url());
+  const taskUrl = page.url();
+  await page.reload();
+  await expect(dialog.getByRole('tab', {name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(page).toHaveURL(taskUrl);
   const copy = dialog.getByRole('button', {name:'复制内容',exact:true});
   await expectPaste(page, copy, source);
   await expect(dialog.getByRole('button', {name:'已复制',exact:true})).toBeVisible();
@@ -73,7 +76,7 @@ test('ordinary HTTP copies the exact text of task and database examples', async 
   await expectPaste(page, examples.getByRole('button', {name:'复制示例',exact:true}), example);
 });
 
-test('manual execution works over ordinary HTTP without randomUUID', async ({ page, context }) => {
+test('manual execution and read-only logs work over ordinary HTTP', async ({ page, context, browser }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('/#tasks');
@@ -93,13 +96,23 @@ test('manual execution works over ordinary HTTP without randomUUID', async ({ pa
   const response = await responsePromise;
   expect(response.ok()).toBe(true);
   expect(response.request().postDataJSON().request_id).toMatch(/^[0-9a-f]{32}$/);
-  expect((await response.json()).code).toBe(20000);
+  const result = await response.json();
+  expect(result.code).toBe(20000);
+  expect(result.data.run_id).toMatch(/^[0-9a-f]{32}$/);
   await expect(page.locator('.execution-output')).toContainText('浏览器回归完成', { timeout: 30000 });
   await expect(page.getByLabel('执行摘要')).toContainText('成功');
-  const search = page.getByRole('textbox', {name:'搜索当前日志片段'});
-  await search.fill('浏览器回归完成');
-  const output = await page.locator('.execution-output').textContent();
-  expect(output).toContain('浏览器回归完成');
-  await expectPaste(page, page.getByRole('button',{name:'复制当前片段'}), output);
+  const viewer = await browser.newPage({baseURL:'http://wfs-http.test:19008'});
+  try {
+    await viewer.goto(`/#matrix?run=${result.data.run_id}&tab=logs`);
+    await viewer.getByLabel('用户名',{exact:true}).fill('browser-viewer');
+    await viewer.getByLabel('密码',{exact:true}).fill('browser-test-password');
+    await viewer.getByRole('button',{name:'登录',exact:true}).click();
+    const dialog = viewer.getByRole('dialog',{name:/本次执行/});
+    const log = dialog.locator('.execution-output');
+    await expect(log).toContainText('浏览器回归开始');
+    await expect(log).toContainText('浏览器回归完成');
+  } finally {
+    await viewer.close();
+  }
   expect(errors).toEqual([]);
 });

@@ -3,7 +3,6 @@ from contextlib import contextmanager
 import copy
 import hashlib
 import json
-import os
 from pathlib import Path, PurePosixPath
 import re
 import threading
@@ -11,7 +10,6 @@ import time
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 import uuid
 import requests
-from app.bootstrap.global_vars import DATA_DIR
 SHA = re.compile('(?:[a-f0-9]{40}|[a-f0-9]{64})\\Z')
 DEFAULTS = dict(enabled=False, url='', project='', target='main', token='', ca_bundle='', allow_http=False, interval=300, task_roots=['app/jobs'], shared_paths=['app/common', 'requirements.txt', 'requirements-databases.txt'], platform_commit='', tasks=[], revision=0)
 _start_lock = threading.Lock()

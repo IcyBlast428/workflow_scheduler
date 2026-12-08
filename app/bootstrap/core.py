@@ -1,6 +1,5 @@
-from app.bootstrap.timebase import business_time
 # -*- coding=utf-8 -*-
-from app.bootstrap.timebase import business_now
+from app.bootstrap.timebase import business_now, business_time
 
 import datetime
 import logging
@@ -19,8 +18,7 @@ from app.extensions import scheduler
 from app.bootstrap.execution import execute_py, kill_process
 from app.bootstrap.database import GaussDB
 from app.settings import FLASK_ENV
-from app.bootstrap.operations import create_run, update_run, now, start_operations, mark_ready, audit
-from app.bootstrap.operations import save_history
+from app.bootstrap.operations import create_run, update_run, now, start_operations, mark_ready, save_history
 from app.bootstrap.execution_state import SKIPPED, MISSED
 
 if FLASK_ENV == 'development':
@@ -194,6 +192,7 @@ def call_task_once(pid, actor='admin', context=None):
     context=context or {}
     specs = discover_task_specs(TASK_DIR)
     replay = context.get('replay_of')
+    # Only persisted requests accepted before removal can still carry this snapshot.
     if replay:
         from app.bootstrap.execution_requests import historical_invocation
         from app.bootstrap.task_packages import task

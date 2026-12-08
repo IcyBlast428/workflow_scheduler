@@ -103,9 +103,12 @@ export const api = {
   },
   saveAiConfig(body) { return request('/api/admin/ai-config', {method:'POST',body}); },
   testAiProfile(body) { return request('/api/admin/ai-config/test', {method:'POST',body}); },
+  startAiGenerationTest(body) { return request('/api/admin/ai-config/generation-test', {method:'POST',body}); },
+  aiReviewFiles(pid, signal) { return request('/api/ai/review-files', {params:{pid}, signal}); },
   startAiAnalysis(body) { return request('/api/ai/jobs', { method: 'POST', body, timeout: 30000 }); },
   savedAiAnalysis(body) { return request('/api/ai/result', { method: 'POST', body, timeout: 30000 }); },
   aiAnalysisStatus(id) { return request('/api/ai/job', { params: { id } }); },
+  aiServiceStatus(verify = false) { return request('/api/ai/status', { params: verify ? { verify: 1 } : {} }); },
   taskTags(pid) {return request('/api/taskinfo/tags',{params:{pid}});},
   saveTaskTags(pid,body) {return request('/api/taskinfo/tags',{method:'POST',params:{pid},body});},
   taskDdl(pid) {return request('/api/taskinfo/ddl',{params:{pid}});},
@@ -116,7 +119,6 @@ export const api = {
   reconcileDispatch(body) {return request('/api/admin/operational/dispatch/reconcile',{method:'POST',body});},
   cancelExecutionRequest(id) {return request('/api/admin/operational/requests',{method:'POST',body:{action:'cancel',id}});},
   executionRequests(pid='') { return request('/api/admin/operational/requests',{params:{pid}}); },
-  replayPreview(run_id) { return request('/api/admin/operational/replay-preview', {params:{run_id}}); },
   // 同一会话、任务和执行上下文复用请求编号，让结果不确定后的重试取回原回执。
   // 仅成功或明确拒绝时清除；网络超时保留编号，避免下一次点击启动重复任务。
   async submitExecutionRequest(pid,body) {
@@ -144,8 +146,6 @@ export const api = {
   saveTaskAccess(username,body) { return request('/api/admin/task-access',{method:'POST',params:{username},body}); },
   admission() { return request('/api/admin/admission'); },
   setAdmission(body) { return request('/api/admin/admission', {method:'POST',body}); },
-  taskConnections(pid) { return request('/api/admin/task-connections', {params:{pid}}); },
-  saveTaskConnections(pid,body) { return request('/api/admin/task-connections', {method:'POST',params:{pid},body}); },
   gitlabConfiguration() { return request('/api/admin/gitlab-updates/configuration'); },
   saveGitlabConfiguration(body) { return request('/api/admin/gitlab-updates/configuration', { method: 'POST', body }); },
   gitlabState(brief = false) { return request('/api/admin/gitlab-updates/state', { params: { brief } }); },
@@ -247,7 +247,6 @@ export const api = {
   taskSource(pid, file) { return request('/api/taskinfo/source', { params: { pid, file } }); },
   runs(pid) { return request('/api/taskinfo/runs', { params: { pid } }); },
   execution(run_id, offset = 0) { return request('/api/taskinfo/run', { params: { run_id, offset } }); },
-  searchExecutionLog(body, signal) { return request('/api/taskinfo/run-log-search', {method: 'POST', body, signal}); },
   logStorage(days) { return request('/api/admin/operational/log-storage', {params:{days}}); },
   cleanLogs(body) { return request('/api/admin/operational/log-storage', {method:'POST',body,timeout:65000}); },
   artifacts(run_id, dir = '', offset = 0) { return request('/api/taskinfo/artifacts', {params:{run_id,dir,offset}}); },

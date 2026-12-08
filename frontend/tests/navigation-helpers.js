@@ -16,11 +16,19 @@ export async function navigate(page,label){
  }else await page.getByRole('button',{name:label,exact:true}).first().click();
 }
 
-export async function detailTab(page,name){
- const group={'说明与配置':'概览','优化建议':'概览','执行与输出':'执行','执行记录':'执行','调度时间':'配置','运行策略':'配置','配置历史':'配置','查看代码':'发布','代码版本':'发布','DDL 与标签':'发布','连接授权':'安全与审计','操作记录':'安全与审计'}[name];
- const dialog=page.locator('.task-workbench');
- const button=dialog.getByRole('navigation',{name:'任务工作区'}).getByRole('button',{name:group,exact:true});
- if(await button.getAttribute('aria-pressed')!=='true')await button.click();
- // A rejected unsaved-changes prompt deliberately leaves the old group active.
- const tab=dialog.getByRole('tab',{name,exact:true});if(await tab.isVisible())await tab.click();
+const secondaryTaskPages = ['版本历史', 'DDL 与标签', '操作记录'];
+
+export async function openTaskDetailMore(page) {
+ const more = page.locator('.task-workbench .detail-more');
+ if (await more.getAttribute('open') === null) await more.locator('summary').click();
+ return more;
+}
+
+export async function detailTab(page, name) {
+ if (secondaryTaskPages.includes(name)) {
+  const more = await openTaskDetailMore(page);
+  await more.getByRole('button', {name, exact:true}).click();
+ } else {
+  await page.locator('.task-workbench').getByRole('tab', {name, exact:true}).click();
+ }
 }

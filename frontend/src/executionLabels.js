@@ -7,8 +7,7 @@ export function executionSource(record) {
   if (record.replay_of) return record.source === 'trial' ? '历史试运行重跑' : '历史重跑';
   return ({manual:'手动',trial:'试运行',retry:'自动重试',backfill:'业务日期补跑'})[record.source] || '自动调度';
 }
-export function emptyExecutionLog(status, search = '') {
-  if (search) return '没有匹配的日志内容。';
+export function emptyExecutionLog(status) {
   if (status && !['queued', 'running'].includes(status)) return '本次执行没有日志输出。';
   return '等待任务输出…';
 }

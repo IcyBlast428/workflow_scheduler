@@ -24,9 +24,7 @@ def send_mail(to_receivers, subject, body, attachments_files=[], cc_receivers=[]
     msg = MIMEMultipart()
     msg['Subject'] = subject
     msg['From'] = _format_addr(sender_name + '<' + sender_addr + '>')
-    # msg['To'] = ','.join(to_receivers)
     msg['To'] = ','.join([_format_addr(s) for s in to_receivers])
-    # msg['Cc'] = ','.join(cc_receivers)
     msg['Cc'] = ','.join([_format_addr(s) for s in cc_receivers])
     receivers = to_receivers + cc_receivers
     footer = """
@@ -44,13 +42,6 @@ def send_mail(to_receivers, subject, body, attachments_files=[], cc_receivers=[]
         image.add_header("Content-ID", imageid)
         msg.attach(image)
     for attachment_file in attachments_files:
-        # filePath = re.search(r"^.*/", attachment_file).group(0)
-        # fileName = re.search(r"[^/]*$", attachment_file).group(0)
-        # file_name_chs_flag = False
-        # for char in fileName:
-        #     if "\u4e00" <= char <= "\u9fff":
-        #         file_name_chs_flag = True
-        #         break
         if isinstance(attachment_file, io.BytesIO):
             # 不保存文件形式，以二进制流对象传值
             attachment = MIMEBase('application', 'octet-stream')
@@ -59,10 +50,6 @@ def send_mail(to_receivers, subject, body, attachments_files=[], cc_receivers=[]
             # 在流对象中创建obj.name='文件名'
             attachment.add_header('Content-Disposition', 'attachment', filename=attachment_file.name)
         else:
-            # if file_name_chs_flag:
-            #     attachment = MIMEApplication(open(attachment_file.encode("utf-8").decode("latin-1"), 'rb').read())
-            # else:
-                # attachment = MIMEApplication(open(attachment_file, 'rb').read())
             attachment = MIMEApplication(open(attachment_file, 'rb').read())
             attachment.add_header('Content-Disposition', 'attachment', filename=os.path.basename(attachment_file))
         msg.attach(attachment)

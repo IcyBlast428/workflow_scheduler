@@ -67,19 +67,24 @@ class OperationsTests(unittest.TestCase):
             if process.poll() is None:
                 process.kill(); process.wait()
 
-    def test_utf8_log_chunk_boundary_and_download(self):
+    def test_viewer_reads_utf8_log_across_chunk_boundary(self):
         run_id = ops.create_run('utf8-output')
         content = '中' * 30000
         ops.run_path(run_id,'log').write_bytes(content.encode())
         ops.update_run(run_id, status='success',state=0,end_time=ops.now())
-        first = ops.read_log(run_id)
-        second = ops.read_log(run_id, first['next_offset'])
+        with GaussDB() as db:
+            db.execute_sql('INSERT INTO wfs_users(username,password_hash,role,enabled) VALUES(?,?,?,1)',
+                           params=('log-viewer', AUTH_ADMIN_PASSWORD_HASH, 'viewer'))
+        client, _ = self.client('log-viewer')
+        params = {'run_id': run_id}
+        response = client.get('/api/taskinfo/run', query_string=params)
+        self.assertEqual(response.status_code, 200)
+        first = response.json['data']
         self.assertTrue(first['has_more'])
+        response = client.get('/api/taskinfo/run', query_string={**params, 'offset': first['next_offset']})
+        self.assertEqual(response.status_code, 200)
+        second = response.json['data']
         self.assertEqual(first['content'] + second['content'], content)
-        client, _ = self.client()
-        download = client.get('/api/taskinfo/run-download', query_string={'run_id':run_id})
-        self.assertEqual(download.data.decode(), content)
-        download.close()
         self.assertEqual(client.get('/api/taskinfo/run',query_string={'run_id':'../../etc/passwd'}).status_code, 404)
 
     def test_full_log_cap_keeps_draining_process(self):

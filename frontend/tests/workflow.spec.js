@@ -1,4 +1,4 @@
-import {detailTab, navigate} from './navigation-helpers.js';
+import {detailTab, navigate, openTaskDetailMore} from './navigation-helpers.js';
 import { test, expect } from '@playwright/test';
 
 test('dialogs keep focus, protect unsaved edits and restore task deep links', async ({page}) => {
@@ -32,16 +32,8 @@ test('dialogs keep focus, protect unsaved edits and restore task deep links', as
   await expect(schedule).not.toBeVisible();
   await expect(more).toBeFocused();
   await expect(page.locator('.app-shell')).not.toHaveAttribute('inert','');
-  await row.locator('.task-name-link').click();
-  const detail = page.locator('.task-workbench');
-  const editSchedule = detail.getByRole('button', {name:'编辑调度', exact:true});
-  await editSchedule.click();
-  await expect(save).toBeDisabled();
-  await schedule.getByRole('button',{name:'取消',exact:true}).click();
-  await expect(editSchedule).toBeFocused();
-  await detailTab(page,'调度时间');
-  await expect(detail.getByRole('tabpanel',{name:'调度时间',exact:true})).toHaveText(savedRule);
-  await editSchedule.click();
+  await more.click();
+  await page.getByLabel('任务更多操作').getByRole('button',{name:'配置',exact:true}).click();
   await expect(save).toBeDisabled();
   const taskName = schedule.getByLabel('任务名称', {exact:true});
   const originalName = await taskName.inputValue();
@@ -50,39 +42,47 @@ test('dialogs keep focus, protect unsaved edits and restore task deep links', as
   await taskName.fill(originalName);
   await expect(save).toBeDisabled();
   await schedule.press('Escape');
-  await expect(editSchedule).toBeFocused();
+  await expect(more).toBeFocused();
+  await page.goto('/#tasks?pid=acceptance__slow&detail=schedule');
+  const detail = page.locator('.task-workbench');
+  await expect(page).toHaveURL(/detail=description/);
+  await expect(detail.getByLabel('任务配置信息')).toContainText(savedRule);
+  await expect(detail.getByRole('button', {name:'编辑调度', exact:true})).toHaveCount(0);
   await expect(page).toHaveURL(/pid=acceptance__slow/);
   await page.reload();
   await expect(detail).toBeVisible();
   await expect(detail.getByLabel('任务运行摘要')).toContainText('当前代码版本');
-  await expect(detail.getByRole('tab',{name:'调度时间',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(detail.getByRole('tab',{name:'说明与配置',exact:true})).toHaveAttribute('aria-selected','true');
   await detailTab(page,'说明与配置');
   await detail.getByRole('tab',{name:'说明与配置',exact:true}).press('ArrowRight');
-  await expect(detail.getByRole('tab',{name:'优化建议',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(detail.getByRole('tab',{name:'执行与输出',exact:true})).toHaveAttribute('aria-selected','true');
   await detail.press('Escape');
   await expect(detail).not.toBeVisible();
   await expect(page).not.toHaveURL(/pid=/);
 });
 
 test('a task without saved scheduling can submit its default configuration', async ({ page }) => {
-  await page.goto('/#tasks?pid=acceptance__outputs');
+  await page.goto('/#tasks');
   await page.getByLabel('用户名').fill('admin');
   await page.getByLabel('密码').fill('browser-test-password');
   await page.getByRole('button', { name: '登录', exact: true }).click();
-  const detail = page.locator('.task-workbench');
-  const edit = detail.getByRole('button', { name: '编辑调度', exact: true });
-  await edit.click();
+  const row = page.locator('.task-table tbody tr').filter({hasText:'acceptance__outputs'});
+  const more = row.getByRole('button', {name:'更多', exact:true});
+  await expect(row.getByRole('button', {name:'配置调度', exact:true})).toHaveCount(0);
+  await more.click();
+  await page.getByLabel('任务更多操作').getByRole('button',{name:'配置',exact:true}).click();
   const schedule = page.getByRole('dialog', { name: /任务配置/ });
   await expect(schedule.getByText('可以保存当前默认配置。')).toBeVisible();
   await schedule.getByRole('button', { name: '保存配置', exact: true }).click();
   await expect(schedule).toBeHidden();
-  await expect(detail.getByLabel('任务运行摘要')).toContainText('已暂停');
-  await edit.click();
+  await expect(page.getByText('任务配置已保存',{exact:true})).toBeVisible();
+  await more.click();
+  await page.getByLabel('任务更多操作').getByRole('button',{name:'配置',exact:true}).click();
   await expect(schedule.getByRole('button', { name: '保存配置', exact: true })).toBeDisabled();
   await expect(schedule.getByText('尚未修改配置。')).toBeVisible();
 });
 
-test('login, new-tab session, dismiss pause, execution, download and history', async ({ page, context }) => {
+test('login, new-tab session, dismiss pause, execution logs and history', async ({ page, context }) => {
   await page.goto('/');
   await page.getByLabel('用户名').fill('admin');
   await page.getByLabel('密码').fill('browser-test-password');
@@ -115,13 +115,9 @@ test('login, new-tab session, dismiss pause, execution, download and history', a
   await page.getByRole('button',{name:'查看执行',exact:true}).first().click();
   await expect(page.locator('.execution-output')).toContainText('浏览器回归完成',{timeout:20000});
   await expect(page.getByLabel('执行摘要')).toContainText('成功');
-  const downloadEvent = page.waitForEvent('download');
-  await page.getByRole('link',{name:'下载保留日志'}).click();
-  const download = await downloadEvent;
-  expect(await download.failure()).toBeNull();
   await expect(page.getByRole('dialog')).toHaveCount(1);
   await page.locator('.task-detail-modal .embedded-workspace').getByTitle('关闭').click();
-  await detailTab(page,'配置历史');
+  await detailTab(page,'版本历史');
   await expect(page.getByRole('button',{name:'恢复此配置'}).first()).toBeVisible();
   await page.getByRole('button',{name:'恢复此配置'}).first().click();
   await expect(page.locator('.confirm-modal')).toBeVisible();
@@ -294,7 +290,7 @@ test('detail tabs retain code state and slow refresh keeps content and geometry'
   const row = page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'});
   await row.locator('.task-name-link').click();
   const dialog = page.locator('.task-detail-modal');
-  await expect(dialog.getByRole('button',{name:'刷新详情',exact:true})).toBeEnabled();
+  await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toBeEnabled();
   const initialBox = await dialog.boundingBox();
   let sourceRequests = 0;
   page.on('request',request => { if (request.url().includes('/api/taskinfo/source')) sourceRequests++; });
@@ -305,7 +301,7 @@ test('detail tabs retain code state and slow refresh keeps content and geometry'
   await dialog.getByLabel('自动换行').check();
   await dialog.getByLabel('搜索文件内容').fill('print');
   const requestsBeforeSwitch = sourceRequests;
-  for (const name of ['执行与输出','配置历史','操作记录','说明与配置','查看代码']) {
+  for (const name of ['执行与输出','版本历史','操作记录','说明与配置','查看代码']) {
     await detailTab(page,name);
     const box = await dialog.boundingBox();
     expect(box.y).toBe(initialBox.y);
@@ -326,7 +322,6 @@ test('detail tabs retain code state and slow refresh keeps content and geometry'
   await dialog.getByRole('button',{name:'刷新当前文件',exact:true}).click();
   await expect(dialog.locator('.source-preview')).toHaveAttribute('aria-busy','true');
   await expect(code).toHaveText(originalContent, {useInnerText:true});
-  await expect(dialog.locator('.task-detail-body > .loading-status')).toHaveClass(/is-loading/);
   expect(await originalNode.evaluate(node => node.isConnected)).toBe(true);
   releaseFile();
   await expect(dialog.locator('.source-preview')).toHaveAttribute('aria-busy','false');
@@ -339,13 +334,13 @@ test('detail tabs retain code state and slow refresh keeps content and geometry'
     const response = await route.fetch(); await detailGate; await route.fulfill({response});
   });
   const toolbarBefore = await dialog.locator('.detail-toolbar').boundingBox();
-  await dialog.getByRole('button',{name:'刷新详情',exact:true}).click();
+  await (await openTaskDetailMore(page)).getByRole('button',{name:'刷新详情',exact:true}).click();
   await expect(dialog.getByRole('button',{name:'刷新中…',exact:true})).toBeDisabled();
   await expect(dialog.locator('.task-detail-body > .loading-status')).toHaveClass(/is-loading/);
   expect(await dialog.locator('.detail-toolbar').boundingBox()).toEqual(toolbarBefore);
   await expect(code).toBeVisible();
   const feedback = await dialog.locator('.task-detail-body > .loading-status .loading-bar').boundingBox();
-  expect(feedback.y - toolbarBefore.y - toolbarBefore.height).toBeGreaterThanOrEqual(12);
+  expect(feedback.y - toolbarBefore.y - toolbarBefore.height).toBeLessThan(12);
   releaseDetail();
   await expect(dialog.getByRole('button',{name:'刷新详情',exact:true})).toBeEnabled();
 });

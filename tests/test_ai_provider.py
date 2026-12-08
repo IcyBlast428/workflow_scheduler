@@ -110,9 +110,35 @@ class ModelConfigurationTests(unittest.TestCase):
         with patch.object(provider, "_probe_profile", side_effect=provider.ProviderError("offline")):
             self.assertEqual(provider.review_window(profile), (12000, "configured"))
             self.assertEqual(provider.review_window({}), (4096, "fallback"))
+        with patch.object(provider, "_probe_profile", side_effect=provider.ProviderUnavailable("offline")):
+            with self.assertRaises(provider.ProviderUnavailable):
+                provider.review_window(profile)
         for invalid in (True, "", 1023, 10**8):
             with self.assertRaises(ValueError):
                 provider.validate_profile({**profile, "context_limit":invalid}, {})
+
+    def test_review_output_budget_defaults_for_legacy_profiles_and_preserves_updates(self):
+        legacy = provider.defaults()
+        del legacy["profiles"][0]["review_output_tokens"]
+        payload = provider._cipher("ai-models").encrypt(json.dumps(legacy).encode())
+        with provider.gauss_store("publishing") as db:
+            db.replace("settings", ("name", "revision", "payload"), ("ai-models", 1, payload))
+
+        saved = provider.saved_profile("local-qwen", {"revision": 1})
+        self.assertEqual(provider.review_output_tokens(saved), 1600)
+        self.assertIsNone(provider.active_profile())
+        form = provider.public(provider.saved())
+        form["profiles"][0]["review_output_tokens"] = 2300
+        current = provider.save(form)
+        del current["profiles"][0]["review_output_tokens"]
+        current = provider.save(current)
+        self.assertEqual(current["profiles"][0]["review_output_tokens"], 2300)
+        self.assertEqual(provider.saved_profile("local-qwen", {"revision": 3})["review_output_tokens"], 2300)
+        with self.assertRaises(provider.SettingsConflict):
+            provider.saved_profile("local-qwen", {"revision": 1})
+        for invalid in (True, None, "1600", 255, 8193):
+            with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "代码审阅输出上限"):
+                provider.validate_profile({**saved, "review_output_tokens": invalid}, {})
 
 
 class ModelTransportTests(unittest.TestCase):
@@ -203,6 +229,23 @@ class ModelTransportTests(unittest.TestCase):
             provider._request(profile, "/models")
         self.assertEqual(self.requests, ["/wrong/models"])
 
+    def test_only_temporary_http_errors_signal_provider_outage(self):
+        for status, temporary in ((401, False), (422, False), (429, True), (502, True), (503, True)):
+            with self.subTest(status=status):
+                def reply(handler, _body):
+                    handler.send_response(status)
+                    handler.end_headers()
+                self.reply = reply
+                with self.assertRaisesRegex(provider.ProviderError, f'HTTP {status}') as error:
+                    provider.complete(self.profile, [])
+                self.assertEqual(isinstance(error.exception, provider.ProviderUnavailable), temporary)
+
+    def test_exhausted_review_budget_stops_before_opening_a_connection(self):
+        expired = {**self.profile, '_review_deadline': time.monotonic() - 1}
+        with self.assertRaises(provider.ReviewDeadline):
+            provider.complete_stream(expired, [], lambda _: None)
+        self.assertEqual(self.requests, [])
+
     def test_incremental_chinese_answer_hides_reasoning_and_arrives_before_completion(self):
         visible = []
         received_prefix = threading.Event()
@@ -284,6 +327,76 @@ class ModelTransportTests(unittest.TestCase):
                 handler.wfile.write(b'{"choices":[{"message":{"content":"<think>secret</think>answer"}}]}')
         self.reply = reply
         visible.clear()
-        self.assertEqual(provider.complete_stream(self.profile, [], visible.append), "answer")
+        self.assertEqual(provider.complete_stream(self.profile, [], visible.append, max_tokens=1600), "answer")
         self.assertEqual(visible, ["answer"])
         self.assertEqual([r[-1].get("stream") for r in self.requests], [True, True, None])
+        self.assertEqual([r[-1]["max_tokens"] for r in self.requests], [600, 1600, 1600])
+
+    def test_output_limit_precedes_missing_final_content_in_json_and_sse(self):
+        for content_type, body in [
+            ("application/json", b'{"choices":[{"message":{"content":null},"finish_reason":"length"}]}'),
+            ("text/event-stream", b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'),
+        ]:
+            def reply(handler, _body):
+                handler.send_response(200)
+                handler.send_header("Content-Type", content_type)
+                handler.end_headers()
+                handler.wfile.write(body)
+            self.reply = reply
+            with self.subTest(content_type=content_type), self.assertRaisesRegex(provider.OutputLimitError, "1500 tokens") as error:
+                provider.complete_stream(self.profile, [], self.fail, max_tokens=1500)
+            self.assertEqual(error.exception.max_tokens, 1500)
+        self.assertEqual(len(self.requests), 2)
+
+    def test_larger_review_budget_accepts_bounded_per_token_events(self):
+        def reply(handler, _body):
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream")
+            handler.end_headers()
+            reasoning = {"choices": [{"delta": {"reasoning_content": "hidden"}}], "padding": "p" * 260}
+            packet = ("data: " + json.dumps(reasoning) + "\n\n").encode()
+            handler.wfile.write(packet * 4200)
+            handler.wfile.write(b'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\n')
+        self.reply = reply
+        visible = []
+        self.assertEqual(provider.complete_stream(self.profile, [], visible.append, max_tokens=4600), "OK")
+        self.assertEqual(visible, ["OK"])
+
+    def test_generation_test_reports_usage_and_discards_output(self):
+        def reply(handler, _body):
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(json.dumps(result).encode())
+        self.reply = reply
+        result = {"choices": [{"message": {"content": "<think>provider detail</think>OK",
+                                           "reasoning_content": "separate provider detail"},
+                                "finish_reason": "stop"}],
+                  "usage": {"prompt_tokens": 12, "completion_tokens": 3,
+                            "completion_tokens_details": {"reasoning_tokens": 0}}}
+        self.assertEqual(provider.generation_test(self.profile), {
+            "ok": True, "finish_reason": "stop", "max_tokens": 600, "prompt_tokens": 12,
+            "completion_tokens": 3, "reasoning_tokens": 0, "visible_chars": 2, "message": "",
+        })
+        self.assertEqual(len(self.requests), 1)
+        path, _, sent = self.requests[-1]
+        self.assertEqual(path, "/v1/chat/completions")
+        self.assertIs(sent["stream"], False)
+        self.assertEqual(sent["max_tokens"], 600)
+
+        result["choices"] = [{"message": {"content": None}, "finish_reason": "length"}]
+        result["usage"] = {"prompt_tokens": True, "completion_tokens": 600}
+        truncated = provider.generation_test(self.profile)
+        self.assertFalse(truncated["ok"])
+        self.assertEqual(truncated["finish_reason"], "length")
+        self.assertIn("600 tokens", truncated["message"])
+        self.assertIsNone(truncated["prompt_tokens"])
+        self.assertIsNone(truncated["reasoning_tokens"])
+        self.assertEqual(truncated["completion_tokens"], 600)
+        self.assertEqual(truncated["visible_chars"], 0)
+
+        result["choices"] = [{"message": {"content": "OK"}}]
+        result.pop("usage")
+        unreported = provider.generation_test(self.profile)
+        self.assertTrue(unreported["ok"])
+        self.assertIsNone(unreported["finish_reason"])
+        self.assertIsNone(unreported["completion_tokens"])

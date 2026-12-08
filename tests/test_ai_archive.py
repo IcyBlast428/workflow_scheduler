@@ -51,6 +51,7 @@ class BackgroundAnalysisTests(unittest.TestCase):
     def setUp(self):
         from app.bootstrap import ai_jobs
         self.jobs = self.enterContext(patch.object(ai_jobs, 'analyses'))
+        self.jobs.recovery_delay.return_value = None
         self.profile = {'id': 'id', 'model': 'm', 'revision': 1, 'precompute': True, 'base_url': 'http://model/v1',
                         'disable_thinking': True}
         self.active = self.enterContext(patch.object(ai_precompute.ai_provider, 'active_profile', return_value=self.profile))
@@ -82,6 +83,17 @@ class BackgroundAnalysisTests(unittest.TestCase):
         self.jobs.internal_result.return_value = {'status': 'failed'}
         self.assertGreaterEqual(self.worker.tick(), 60)
         self.jobs.submit.assert_called_once()
+
+    def test_precompute_waits_and_only_submits_a_recovery_probe_when_ready(self):
+        self.jobs.idle.return_value = True
+        self.jobs.recovery_delay.return_value = 20
+        self.assertEqual(self.worker.tick(), 20)
+        self.registry.assert_not_called()
+        self.jobs.submit.assert_not_called()
+        self.jobs.recovery_delay.return_value = 0
+        self.assertEqual(self.worker.tick(), 5)
+        self.registry.assert_not_called()
+        self.jobs.submit.assert_called_once_with('generation_test', {}, [], self.profile, background=True)
 
     def test_restart_reuses_archive_and_new_versions_are_rechecked(self):
         self.jobs.idle.return_value = True

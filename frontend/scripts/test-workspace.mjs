@@ -25,7 +25,6 @@ assert.equal(matrixViewMode(undefined,390),'2d');
 assert.equal(matrixViewMode(undefined,1440),'2d');
 assert.equal(matrixViewMode('3d',390),'3d');
 assert.equal(matrixViewMode('invalid',390),'2d');
-assert.equal(emptyExecutionLog('success','missing'),'没有匹配的日志内容。');
 assert.equal(emptyExecutionLog('success'),'本次执行没有日志输出。');
 assert.equal(emptyExecutionLog('running'),'等待任务输出…');
 console.log('Workspace preferences, delta reconciliation and midnight follow checks passed');

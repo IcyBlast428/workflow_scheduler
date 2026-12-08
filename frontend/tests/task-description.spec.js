@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openTaskDetailMore } from './navigation-helpers.js';
 
 const ok = data => ({ json: { code: 20000, data } });
 const original = { text: '汇总每日订单。', source: 'ai', revision: 1, code_version: 'v1', can_edit: true };
@@ -68,7 +69,7 @@ test('an author can review AI text, edit it and reconcile a concurrent update wi
   const authored = '读取已付款订单，按门店汇总后写入日报。';
   await editor.fill(authored);
   description = { ...original, text: '其他作者补充了输出表。', revision: 2, source: 'manual' };
-  await page.getByRole('button', { name: '刷新详情' }).click();
+  await (await openTaskDetailMore(page)).getByRole('button', { name: '刷新详情' }).click();
   await expect(editor).toHaveValue(authored);
   await section.getByRole('button', { name: '保存说明' }).click();
   await expect(section.getByRole('alert')).toContainText(description.text);
@@ -89,7 +90,7 @@ test('schedule editors can maintain a description while AI drafting follows code
   await section.getByRole('button', { name: '编辑说明' }).click();
   const editor = section.getByLabel('说明正文（Markdown）');
   await editor.fill('尚未保存');
-  await page.getByRole('button', { name: '执行', exact: true }).click();
+  await page.getByRole('tablist', { name: '详情内容' }).getByRole('tab', { name: '执行记录', exact: true }).click();
   await page.getByRole('button', { name: '继续编辑' }).click();
   await expect(editor).toHaveValue('尚未保存');
   await section.getByRole('button', { name: '取消编辑' }).click();
@@ -97,16 +98,10 @@ test('schedule editors can maintain a description while AI drafting follows code
   await expect(section.locator('.markdown-content')).toHaveText(original.text);
 });
 
-test('optimization summarizes observed durations for the deployed version independently of AI', async ({ page }) => {
-  const current = { ...failedRun, code_version: { task_release: 'v1' } };
-  const successful = { ...current, status: 'success', end_time: '2026-11-01 10:00:06' };
-  const excluded = [
-    { source: 'trial' }, { code_version: { task_release: 'v0' } },
-    { code_version: undefined }, { status: 'running' }, { start_time: '' }, { end_time: '2026-11-01 09:00:00' },
-  ].map((patch, i) => ({ ...successful, run_id: String(i), ...patch }));
-  await mockWorkspace(page, () => original, { runs: [current, { ...successful, run_id: 'second' }, ...excluded] });
+test('a legacy optimization link opens the source pane without a separate tab', async ({ page }) => {
+  await mockWorkspace(page, () => original);
   await page.goto('/#matrix?pid=report&detail=optimization');
-  const measured = page.getByLabel('实测耗时');
-  await expect(measured).toContainText('最近 8 条记录中，当前版本有 2 次正式执行计入统计');
-  await expect(measured).toContainText('平均 4.0 秒 · 最长 6.0 秒');
+  await expect(page).toHaveURL(/detail=source/);
+  await expect(page.getByRole('tab', {name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(page.getByRole('tab', {name:'优化建议',exact:true})).toHaveCount(0);
 });

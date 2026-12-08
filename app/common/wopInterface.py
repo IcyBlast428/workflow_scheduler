@@ -1,6 +1,5 @@
 import time
 import json
-import pprint
 import hashlib
 import requests
 from app.settings import FLASK_ENV
@@ -85,14 +84,12 @@ class wopInterface_cls:
         })
         # post
         execSingle_response= requests.post(url = execSingle_url, headers = execSingle_headers, data = execSingle_data_json)
-        # return result
         if (response_text := execSingle_response.text) == None:
             return "WOP get 'None' value returned."
         else:
             return json.loads(response_text)
 
     # WOP_GET_EXEC_RESULT
-    # missionId = execSingle["mission"]["id"]
     def getExecResult(self, missionId):
         # appid
         appid = r"F-IMMP"
@@ -232,42 +229,3 @@ class wopInterface_cls:
         )
         with open(localFilePath + localFileName, 'w') as file_obj:
             file_obj.write(downloadFile_response.text)
-
-# if __name__ == "__main__":
-#     wop1 = wopInterface_cls(wop_userID = r"001226522", wop_userName = r"yu.cong", wop_mailList = r"yu.cong@dc.icbc.com.cn")
-    
-#     # execute single command
-#     wop1_execSingle = wop1.execSingle(
-#         misName = r"exec single wop interface test", 
-#         misScope = r"84.122.98.44", 
-#         scriptContent = r'''
-#         cat /etc/SuSE-release
-#         cat /etc/os-release
-#         '''
-#     )
-#     pprint.pprint(wop1_execSingle["mission"]["misResult"])
-#     # get execution result
-#     wop1.getExecResult(missionId = wop1_execSingle["mission"]["id"])
-    
-#     # deploy file
-#     wop1_deployFile = wop1.deployFile(
-#         misName = r"deploy file wop interface test", 
-#         misScope = r"84.122.98.44", 
-#         localFilePath = r"C:\\Users\\dccs-congy\\Desktop\\",
-#         localFileName = r"vm_check_v1.sh",
-#         remoteFilePath = r"/tempfile/",
-#         remoteFileName = r"vm_check_v1.sh"
-#     )
-
-#     # get deploy result
-#     pprint.pprint(wop1.getDeployResult(wop1_deployFile["missionId"]))
-
-#     # download file
-#     wop1.downloadFile(
-#         misName=r"download file wop interface test",
-#         misScope=r"84.122.98.44",
-#         remoteFilePath=r"/tempfile/",
-#         remoteFileName=r"system.info",
-#         localFilePath=r"C:\\Users\\dccs-congy\\Desktop\\",
-#         localFileName=r"system.info"
-#     )

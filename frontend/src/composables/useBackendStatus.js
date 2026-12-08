@@ -4,7 +4,6 @@ import { api } from '../api';
 
 export function useBackendStatus() {
   const backendStatus = reactive({
-    checking: false,
     reachable: false,
     ready: false,
     error: '',
@@ -22,7 +21,6 @@ export function useBackendStatus() {
     });
   }
   async function probe() {
-    backendStatus.checking = true;
     try {
       await api.health();
       if (stopped) return false;
@@ -55,8 +53,6 @@ export function useBackendStatus() {
           message: error.message,
         });
       return false;
-    } finally {
-      if (!stopped) backendStatus.checking = false;
     }
   }
   function checkBackend() {

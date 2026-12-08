@@ -7,7 +7,7 @@ from app.bootstrap.global_vars import success_msg, error_msg
 from app.bootstrap import connection_settings as settings
 
 from app.api.platform_database import can_edit
-from app.common.nacos import NacosError, NacosConflict, NacosPublishUncertain
+from app.common.nacos import NacosError, NacosConflict
 from app.bootstrap import nacos_connections, nacos_reconciliation
 
 blueprint = Blueprint("database_connections", __name__)
@@ -94,7 +94,7 @@ def change_connection(action):
         return error_msg(str(exc)), 400
     except NacosConflict as exc:
         return error_msg(str(exc)), 409
-    except (NacosPublishUncertain, NacosError, nacos_reconciliation.ReconciliationUnavailable) as exc:
+    except (NacosError, nacos_reconciliation.ReconciliationUnavailable) as exc:
         return error_msg(str(exc)), 503
     except RuntimeError as exc:
         return error_msg(str(exc)), 409

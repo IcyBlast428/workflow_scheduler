@@ -1,4 +1,4 @@
-export const BUSINESS_TIMEZONE = 'Asia/Shanghai';
+const BUSINESS_TIMEZONE = 'Asia/Shanghai';
 const dateOptions = { timeZone: BUSINESS_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' };
 const dateFormatter = new Intl.DateTimeFormat('en-CA', dateOptions);
 const minuteOptions = { ...dateOptions, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };

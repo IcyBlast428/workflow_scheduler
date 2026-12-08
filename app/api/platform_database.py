@@ -5,7 +5,7 @@ from app.bootstrap import platform_config as settings
 from app.bootstrap.global_vars import success_msg, error_msg
 from app.settings import AUTH_ADMIN_USERNAME
 from app.bootstrap import nacos_connections, nacos_reconciliation
-from app.common.nacos import NacosError, NacosConflict, NacosPublishUncertain
+from app.common.nacos import NacosError, NacosConflict
 
 blueprint = Blueprint('platform_database', __name__)
 
@@ -78,7 +78,7 @@ def change(action):
         return error_msg(str(exc)), 400
     except NacosConflict as exc:
         return error_msg(str(exc)), 409
-    except (NacosPublishUncertain, NacosError, nacos_reconciliation.ReconciliationUnavailable) as exc:
+    except (NacosError, nacos_reconciliation.ReconciliationUnavailable) as exc:
         return error_msg(str(exc)), 503
     except RuntimeError as exc:
         return error_msg(str(exc)), 409

@@ -13,7 +13,7 @@ import uuid
 import signal
 import shutil
 from app.bootstrap import journal
-from app.bootstrap.execution_state import is_failure, SKIPPED
+from app.bootstrap.execution_state import is_failure
 
 from app.bootstrap.database import GaussDB
 from app.bootstrap.global_vars import DATA_DIR
@@ -201,7 +201,7 @@ def save_history(record):
             output = ''
         output = record.get('reason', '') + '\n' + output
         if record.get('log_truncated') or path.exists() and path.stat().st_size >= 63 * 1024:
-            output += '\nTask output was truncated at 63 KiB; retained log can be downloaded.'
+            output += '\nTask output excerpt is incomplete.'
         from app.bootstrap.storage_policy import history_excerpt
         # 数据库摘要与告警输入分开：缩小历史占用不应同步削减告警排障内容。
         excerpt = history_excerpt(record, output)

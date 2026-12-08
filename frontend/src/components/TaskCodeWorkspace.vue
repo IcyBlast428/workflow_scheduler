@@ -1,9 +1,22 @@
 <template>
-  <p v-if="tab === 'optimization'" class="observed-runtime" aria-label="实测耗时"><strong>实测耗时</strong>{{ runtimeSummary }}</p>
-  <AiAnalysis kind="optimization" title="AI 分析任务优化建议" :context="{ pid }">
-    <template #result="{ job, answer, savedTime }">
+  <AiAnalysis :key="reviewFile" ref="analysis" kind="optimization" title="代码优化建议"
+    :context="reviewContext" :active="active && Boolean(release)" automatic>
+    <template #options>
+      <div class="review-scope">
+        <label :for="scopeId">审阅范围</label>
+        <select :id="scopeId" v-model="reviewFile" class="select" :disabled="!reviewFiles.length">
+          <option value="">全部可审阅文件</option>
+          <option v-for="file in reviewFiles" :key="file" :value="file">{{ file }}</option>
+        </select>
+      </div>
+      <span v-if="filesLoading" class="hint" role="status">正在读取文件…</span>
+      <span v-if="filesTruncated" class="hint">文件列表已达到显示上限。</span>
+      <button v-if="filesError" class="btn" type="button" :disabled="filesLoading" @click="loadReviewFiles">重试读取文件</button>
+      <span v-if="filesError" class="hint" role="status">{{ filesError }}</span>
+    </template>
+    <template #result="{ job, answer }">
       <template v-if="job?.review || job?.status === 'done'">
-        <details v-if="validReview(job.review) && (job.status === 'done' || job.review.findings.length)" class="review-report" :open="tab === 'optimization'">
+        <details v-if="validReview(job.review) && (job.status === 'done' || job.review.findings.length)" class="review-report">
           <summary>
             <strong>{{ job.status === 'done' ? '代码优化建议' : '已定位的建议' }} · {{ job.review.findings.length }} 条</strong>
             <span v-if="job.status === 'done'" class="hint">{{ coverageText(job.review.coverage) }}</span>
@@ -27,19 +40,18 @@
             </li></ul>
             <p v-if="job.review.coverage.files_omitted">另有 {{ job.review.coverage.files_omitted }} 个文件已计入统计，未列出名称。</p>
           </details>
-          <p v-if="job.model || savedTime" class="hint review-meta">{{ job.model }}<template v-if="savedTime"> · 保存于 {{ savedTime }}（UTC+8）</template></p>
         </details>
-        <p v-else-if="job.review && !validReview(job.review)" class="inline-alert warning" role="status">建议对应的代码版本或入口已变化，请刷新任务详情后检查分析更新。</p>
-        <div v-else-if="job.status === 'done' && answer" class="review-report"><MarkdownContent class="ai-answer" :content="answer" /><p v-if="savedTime" class="hint">保存于 {{ savedTime }}（UTC+8）</p></div>
+        <p v-else-if="job.review && !validReview(job.review)" class="inline-alert warning" role="status">代码版本已变化，请刷新任务详情。</p>
+        <div v-else-if="job.status === 'done' && answer" class="review-report"><MarkdownContent class="ai-answer" :content="answer" /></div>
       </template>
-      <TaskSourceViewer v-if="sourceOpened" v-show="tab === 'source'" ref="viewer" :pid="pid"
-        :review="validReview(job?.review) ? job.review : null" :show-loading-status="false" @loading="emit('loading', $event)" />
     </template>
   </AiAnalysis>
+  <TaskSourceViewer ref="viewer" :pid="pid" :review="sourceReview" />
 </template>
 
 <script setup>
-import { nextTick, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue';
+import { api } from '../api';
 import AiAnalysis from './AiAnalysis.vue';
 import MarkdownContent from './MarkdownContent.vue';
 import TaskSourceViewer from './TaskSourceViewer.vue';
@@ -47,16 +59,38 @@ import { lineLocation, priorityName } from '../codeReview';
 
 const props = defineProps({
   pid: { type: String, required: true },
-  release: String, entry: String, tab: String, runtimeSummary: String,
-  openSource: { type: Function, required: true },
+  release: String, entry: String, active: Boolean,
 });
-const emit = defineEmits(['loading']);
-const viewer = ref(null), sourceOpened = ref(false);
-watch(() => props.tab, tab => { if (tab === 'source') sourceOpened.value = true; }, { immediate: true });
+const scopeId = useId();
+const viewer = ref(null);
+const analysis = ref(null), reviewFile = ref('');
+const reviewFiles = ref([]), filesLoading = ref(false), filesTruncated = ref(false), filesError = ref('');
+const reviewContext = computed(() => reviewFile.value ? { pid: props.pid, file: reviewFile.value } : { pid: props.pid });
+const sourceReview = computed(() => validReview(analysis.value?.review) ? analysis.value.review : null);
+const fileRequest = new AbortController();
+onMounted(loadReviewFiles);
+onBeforeUnmount(() => fileRequest.abort());
+
+async function loadReviewFiles() {
+  if (filesLoading.value) return;
+  filesLoading.value = true;
+  filesError.value = '';
+  try {
+    const result = await api.aiReviewFiles(props.pid, fileRequest.signal);
+    if (fileRequest.signal.aborted) return;
+    reviewFiles.value = result.files || [];
+    filesTruncated.value = Boolean(result.truncated);
+  } catch (error) {
+    if (!fileRequest.signal.aborted) filesError.value = error.message;
+  } finally {
+    if (!fileRequest.signal.aborted) filesLoading.value = false;
+  }
+}
 
 function validReview(review) {
   return Boolean(review?.release && review.entry && review.release === props.release &&
-    (!props.entry || review.entry === props.entry) && Array.isArray(review.findings));
+    (!props.entry || review.entry === props.entry) && Array.isArray(review.findings) &&
+    (review.file || '') === reviewFile.value);
 }
 function coverageText(coverage) {
   if (!coverage) return '';
@@ -65,16 +99,13 @@ function coverageText(coverage) {
 }
 const coverageLabels = { reviewed: '已检查', partial: '部分检查', skipped: '已跳过', excluded: '不在检查范围' };
 function coverageStatus(status) { return coverageLabels[status] || status; }
-async function jump(finding) {
-  await props.openSource();
-  await nextTick();
-  if (props.tab === 'source') await viewer.value?.focusFinding(finding);
-}
+function jump(finding) { return viewer.value?.focusFinding(finding); }
 </script>
 
 <style scoped>
-.observed-runtime { margin:0 0 16px; color:var(--muted); line-height:1.7; font-variant-numeric:tabular-nums }
-.observed-runtime strong { color:var(--ink); margin-right:8px }
+.review-scope { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; font-size:13px }
+.review-scope .select { width:auto; min-width:min(180px,100%); max-width:100%; text-overflow:ellipsis }
+.task-source-viewer { margin-top:8px }
 .review-report { min-width:0; padding:12px 14px; border:1px solid var(--line); border-radius:var(--radius); background:var(--panel-soft) }
 .review-report summary { cursor:pointer }
 .review-report > summary > .hint { margin-left:12px }
@@ -85,7 +116,8 @@ async function jump(finding) {
 .review-priority { flex:none; font-size:12px; color:var(--muted) }
 .review-priority.high { color:var(--danger) }.review-priority.medium,.review-location { color:var(--brand) }
 .review-location { font-size:12px; margin-left:auto; overflow-wrap:anywhere }
-.review-link strong { overflow-wrap:anywhere }.review-meta,.review-coverage { font-size:12px; color:var(--muted); margin-top:8px }
+.review-link strong { overflow-wrap:anywhere }
+.review-coverage { font-size:12px; color:var(--muted); margin-top:8px }
 .review-coverage ul { margin:8px 0; padding:0 6px; list-style:none; max-height:190px; overflow:auto }
 .review-coverage li { padding:4px 0; display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
 @media(max-width:640px){.review-link { flex-wrap:wrap }.review-location { flex-basis:100%; margin-left:0 }.review-report > summary > .hint { display:block; margin:4px 0 0 }}

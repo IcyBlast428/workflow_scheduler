@@ -8,14 +8,15 @@ test('same-code dependency recovery creates a candidate, preserves edits and ins
   await page.getByLabel('密码',{exact:true}).fill('browser-test-password');
   await page.getByRole('button',{name:'登录',exact:true}).click();
   await page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'}).locator('.task-name-link').click();
-  await detailTab(page,'代码版本');
+  await detailTab(page,'版本历史');
   const dialog=page.locator('.task-workbench');
-  const original=await dialog.locator('.release-history .btn.primary').textContent();
+  const selected = dialog.locator('.version-list li:has([aria-current="true"])');
+  const original=await selected.locator('.version-name > strong').textContent();
   const secondPrecision = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
   await expect(dialog.locator('.release-metadata time')).toHaveText([secondPrecision, secondPrecision]);
   await dialog.getByRole('button',{name:'用原代码重新准备依赖',exact:true}).click();
   await expect(dialog.getByRole('button',{name:'识别并安装依赖',exact:true})).toBeEnabled();
-  await expect(dialog.locator('.release-history .btn.primary')).not.toHaveText(original);
+  await expect(selected.locator('.version-name > strong')).not.toHaveText(original);
   await dialog.locator('summary').filter({hasText:'补充或调整依赖'}).click();
   const input=dialog.getByLabel('本版本完整依赖清单');
   await input.fill('requests\npandas');
@@ -41,6 +42,6 @@ test('same-code dependency recovery creates a candidate, preserves edits and ins
   await dialog.getByRole('button',{name:'识别并安装依赖',exact:true}).click();
   await expect(dialog.getByRole('button',{name:'发布此版本',exact:true})).toBeVisible({timeout:30000});
   await expect(dialog.locator('.release-check-summary .passed')).toContainText('依赖环境：检查通过');
-  await expect(dialog.locator('.release-history')).toContainText(original);
+  await expect(dialog.locator('.version-list')).toContainText(original);
   expect(faults).toEqual([]);
 });

@@ -6,7 +6,6 @@ from pathlib import Path
 import shutil
 import uuid
 from app.bootstrap import admission, task_packages as packages
-from app.bootstrap.database import GaussDB
 from app.bootstrap.timebase import business_now
 from app.bootstrap.version_storage import snapshot
 
@@ -62,7 +61,7 @@ def execute(form,actor,full_references=None,scan_seconds=3):
                 os.replace(destination,root)
                 raise
             # Only our freshly renamed validated directory is removed.
-            for directory,children,files in os.walk(destination,followlinks=False):
+            for directory, _, _ in os.walk(destination, followlinks=False):
                 os.chmod(directory,0o700)
             shutil.rmtree(destination)
             result.append(item)

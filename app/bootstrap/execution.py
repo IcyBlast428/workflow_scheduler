@@ -2,7 +2,6 @@
 from app.bootstrap.timebase import business_now
 
 import datetime
-import html
 import logging
 import os
 from pathlib import Path
@@ -11,15 +10,12 @@ import subprocess
 import sys
 import threading
 import time
-import queue
 
-from app.bootstrap.database import GaussDB
 from app.bootstrap.execution_state import SKIPPED, MISSED
 from app.bootstrap.dispatch_control import LaunchExpired, LaunchCancelled
 from app.bootstrap.code_version import execution_version
 from app.bootstrap.global_vars import BASE_DIR, runnings
 from app.bootstrap.system_metrics import record_task_end, record_task_start
-from app.bootstrap.helpers import get_runtime_env
 from app.bootstrap.operations import create_run, update_run, run_path, read_run, save_history, now
 
 logger = logging.getLogger(__name__)

@@ -6,19 +6,15 @@
     <button v-else-if="needsAttention" class="btn warning" type="button" @click="$emit('detail', row)">
       查看异常
     </button>
-    <button v-else-if="needsSchedule" class="btn primary" type="button" :disabled="disabled" @click="$emit('schedule', row)">
-      配置调度
-    </button>
     <button v-else-if="canRun" class="btn primary" type="button" :disabled="disabled" :title="callTaskTitle(row)" @click="$emit('call', row)">
       手动执行
     </button>
     <button v-else class="btn" type="button" @click="$emit('detail', row)">详情</button>
 
     <ActionMenu>
-      <button v-if="canRun && (row.pending || needsAttention || needsSchedule)" class="btn" type="button" :disabled="disabled" @click="$emit('call', row)">
+      <button v-if="canRun && (row.pending || needsAttention)" class="btn" type="button" :disabled="disabled" @click="$emit('call', row)">
         手动执行
       </button>
-      <button v-if="permitted('publish')" class="btn" type="button" @click="$emit('release', row.id)">代码版本</button>
       <button v-if="canOperate && canSchedule && row.schedule_configured && row.state !== 'true' && row.state !== 'invalid'"
         class="btn" type="button" :disabled="disabled" @click="$emit('action', row, 'start')">
         启用调度
@@ -62,12 +58,11 @@ const props = defineProps({
   pendingAction: [Boolean, String],
   favorite: Boolean,
 });
-defineEmits(['action', 'pause', 'call', 'schedule', 'log', 'detail', 'favorite', 'execution', 'release']);
+defineEmits(['action', 'pause', 'call', 'schedule', 'log', 'detail', 'favorite', 'execution']);
 
 const permitted = capability => props.canManage || props.row.permissions?.includes(capability);
 const canSchedule = computed(() => permitted('schedule'));
 const canRun = computed(() => props.canOperate && permitted('run') && canTrigger(props.row));
-const needsSchedule = computed(() => !props.row.schedule_configured && canSchedule.value);
 const needsAttention = computed(() =>
   props.row.state === 'invalid' || props.row.application?.status === 'failed' || exitClass(props.row.last_status) === 'danger',
 );

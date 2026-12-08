@@ -212,6 +212,21 @@ class OperationalTests(unittest.TestCase):
         requests.cancel(identifier);self.assertEqual(requests.snapshot()[0]['status'],'cancelled')
         with self.assertRaises(RuntimeError):requests.cancel(identifier)
 
+    def test_history_replay_preview_and_new_submissions_are_retired(self):
+        data = self.ready(self.new())
+        self.activate(data)
+        pid = data['pid']
+        self.configure(pid, idempotent=True)
+        run_id = 'a' * 32
+        preview = self.client.get('/api/admin/operational/replay-preview', query_string={'run_id': run_id})
+        self.assertEqual(preview.status_code, 404)
+        response = self.client.post('/api/admin/operational/requests', query_string={'pid': pid},
+                                    headers=self.headers, json={'kind': 'replay', 'context': {'run_id': run_id}})
+        self.assertEqual(response.status_code, 400)
+        with self.assertRaisesRegex(ValueError, '执行类型无效'):
+            requests.enqueue(pid, 'replay', {'replay_of': run_id}, 'admin')
+        self.assertEqual(requests.snapshot(pid), [])
+
     def test_maintenance_preserves_pending_requests_and_policy_disable_cancels_retry(self):
         self.configure('task',idempotent=True,retry_enabled=True,retry_limit=1)
         identifier=requests.enqueue('task','retry',{'retry_attempt':1},'admin')

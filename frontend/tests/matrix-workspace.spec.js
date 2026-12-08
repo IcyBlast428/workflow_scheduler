@@ -8,7 +8,7 @@ function recentFixture(stage=0,limit=25){return {server_time:'2026-11-04 12:00:0
 test('recent results group columns horizontally, preserve selection and buffer hover updates',async({page})=>{
  await page.setViewportSize({width:1100,height:900});await page.clock.install();let stage=0;
  await page.route(/\/api\/taskinfo\/matrix-recent(?:\?|$)/,route=>route.fulfill({json:ok(recentFixture(stage))}));
- await page.route('**/api/taskinfo/run?**',route=>route.fulfill({json:ok({record:{status:'failed',task_name:'任务_01',start_time:'2026-11-04 11:59:59',end_time:'2026-11-04 12:00:00',code_version:{task_release:'abcdef0123456789'}},content:'ERROR 执行详情测试',start_offset:0,next_offset:0,log_size:0,log_unavailable:false,has_more:false})}));
+ await page.route('**/api/taskinfo/run?**',route=>route.fulfill({json:ok({record:{status:'failed',task_name:'任务_01',start_time:'2026-11-04 11:59:59',end_time:'2026-11-04 12:00:00',code_version:{task_release:'abcdef0123456789'}},failure_evidence:{category:'进程异常退出',log_clue:'ERROR 执行详情测试'},content:'ERROR 执行详情测试',start_offset:0,next_offset:0,log_size:0,log_unavailable:false,has_more:false})}));
  await login(page);const chart=page.locator('.recent-executions'),scroll=chart.locator('.recent-scroll');
  await expect(chart.locator('.recent-group')).toHaveCount(4);await expect(chart.locator('.recent-cell')).toHaveCount(600);await expect(chart.locator('.recent-cell:disabled')).toHaveCount(22);
  await expect(page.getByRole('navigation',{name:'工作区导航'}).getByRole('button',{name:'执行队列',exact:true})).toHaveCount(0);
@@ -18,7 +18,7 @@ test('recent results group columns horizontally, preserve selection and buffer h
  expect(new URL((await latestRequest).url()).searchParams.get('run_id')).toBe('0'.repeat(32));
  const dialog=page.locator('.execution-modal');await expect(dialog.locator('.execution-output')).toContainText('执行详情测试');
  await expect(dialog.getByLabel('执行摘要')).toContainText('1.0 秒');await expect(dialog.getByLabel('执行摘要')).toContainText('abcdef012345');
- await expect(dialog.locator('.execution-reason')).toContainText('ERROR 执行详情测试');await expect(dialog.getByLabel('搜索当前日志片段')).toBeVisible();
+ await expect(dialog.getByRole('region',{name:'故障证据'})).toContainText('ERROR 执行详情测试');
  await dialog.locator('.modal-head button').click();await expect(dialog).not.toBeVisible();
  await scroll.evaluate(el=>el.scrollLeft=el.scrollWidth);const position=await scroll.evaluate(el=>el.scrollLeft);expect(position).toBeGreaterThan(0);
  await chart.getByRole('button',{name:'查看任务历史',exact:true}).click();await expect(page.getByLabel('任务编号',{exact:true})).toHaveValue('task-0');await expect(page).toHaveURL(/#matrix\?.*tab=logs/);

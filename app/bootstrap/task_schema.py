@@ -1,7 +1,6 @@
 """Versioned task DDL drafts. SQL is documentation; never executed."""
 import base64
 import difflib
-import hashlib
 import json
 import uuid
 from urllib.parse import quote, urlencode

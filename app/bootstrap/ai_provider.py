@@ -19,18 +19,41 @@ class ProviderError(RuntimeError):
     """Safe to display; never include remote error bodies, prompts or keys."""
 
 
+class ProviderUnavailable(ProviderError):
+    """A connection, response timeout or temporary HTTP failure."""
+
+
+class ReviewDeadline(ProviderError):
+    def __init__(self):
+        super().__init__("代码审阅超过总时限，请缩小审阅范围后重试。")
+
+
+class OutputLimitError(ProviderError):
+    def __init__(self, max_tokens):
+        self.max_tokens = max_tokens
+        super().__init__(f"模型回答达到输出上限（{max_tokens} tokens），请缩小分析范围后重试。")
+
+
 class SettingsConflict(ValueError):
     pass
 
 
 OUTPUT_TOKENS = 600
+DEFAULT_REVIEW_OUTPUT_TOKENS = 1600
+MIN_REVIEW_OUTPUT_TOKENS = 256
+MAX_REVIEW_OUTPUT_TOKENS = 8192
+
+
+def review_output_tokens(profile):
+    return profile.get("review_output_tokens", DEFAULT_REVIEW_OUTPUT_TOKENS)
 
 
 def defaults():
     return {"revision": 0, "enabled": False, "precompute": False, "active_id": "local-qwen",
             "profiles": [{"id": "local-qwen", "name": "本机 Qwen 35B-A3B",
                           "base_url": "http://127.0.0.1:8080/v1", "model": "qwen3.6-35b-a3b",
-                          "api_key": "", "timeout": 120, "disable_thinking": True}]}
+                          "api_key": "", "timeout": 120, "disable_thinking": True,
+                          "review_output_tokens": DEFAULT_REVIEW_OUTPUT_TOKENS}]}
 
 
 def _read(db):
@@ -39,7 +62,10 @@ def _read(db):
         return defaults()
     from cryptography.fernet import InvalidToken
     try:
-        return {"precompute": False, **json.loads(_cipher("ai-models").decrypt(row[1])), "revision": row[0]}
+        settings = {"precompute": False, **json.loads(_cipher("ai-models").decrypt(row[1])), "revision": row[0]}
+        for profile in settings["profiles"]:
+            profile.setdefault("review_output_tokens", DEFAULT_REVIEW_OUTPUT_TOKENS)
+        return settings
     except (InvalidToken, ValueError, TypeError):
         raise ProviderError("无法读取模型配置，请管理员核对平台加密密钥。") from None
 
@@ -50,7 +76,8 @@ def saved():
 
 
 def public(settings):
-    profiles = [{**{k: v for k, v in p.items() if k != "api_key"}, "api_key_set": bool(p["api_key"])}
+    profiles = [{**{k: v for k, v in p.items() if k != "api_key"}, "api_key_set": bool(p["api_key"]),
+                 "review_output_tokens": review_output_tokens(p)}
                 for p in settings["profiles"]]
     return {**settings, "profiles": profiles}
 
@@ -87,6 +114,9 @@ def validate_profile(profile, previous):
     window = profile.get("context_limit", previous.get("context_limit"))
     if window is not None and (type(window) is not int or not 1024 <= window <= 4_194_304):
         raise ValueError("上下文上限应为 1024 至 4194304 tokens，或留空自动检测。")
+    output_tokens = profile.get("review_output_tokens", review_output_tokens(previous))
+    if type(output_tokens) is not int or not MIN_REVIEW_OUTPUT_TOKENS <= output_tokens <= MAX_REVIEW_OUTPUT_TOKENS:
+        raise ValueError(f"代码审阅输出上限应为 {MIN_REVIEW_OUTPUT_TOKENS} 至 {MAX_REVIEW_OUTPUT_TOKENS} tokens。")
     disable_thinking = profile.get("disable_thinking", False)
     clear_key = profile.get("clear_key", False)
     if type(disable_thinking) != bool or type(clear_key) != bool:
@@ -103,7 +133,7 @@ def validate_profile(profile, previous):
     return {"id": identifier, "name": _field(profile.get("name"), "显示名称", 80),
             "base_url": base_url, "model": _field(profile.get("model"), "模型 ID", 180),
             "api_key": key, "timeout": timeout, "disable_thinking": disable_thinking,
-            "context_limit": window}
+            "context_limit": window, "review_output_tokens": output_tokens}
 
 
 def check_revision(form, settings):
@@ -142,12 +172,13 @@ def save(form):
     return public({**settings, "revision": revision})
 
 
-def active_profile():
+def active_profile(*, allow_disabled=False):
     value = saved()
-    if value["enabled"]:
+    if value["enabled"] or allow_disabled:
         for profile in value["profiles"]:
             if profile["id"] == value["active_id"]:
-                return {**profile, "revision": value["revision"], "precompute": value.get("precompute", False)}
+                return {**profile, "revision": value["revision"],
+                        "precompute": value["enabled"] and value.get("precompute", False)}
     return None
 
 
@@ -178,9 +209,18 @@ def _request(profile, resource, payload=None, *, on_text=None, deadline=None):
     if profile["api_key"]:
         headers["Authorization"] = "Bearer " + profile["api_key"]
     deadline = deadline if deadline is not None else time.monotonic() + timeout
+    review_deadline = profile.get('_review_deadline')
+    if review_deadline is not None:
+        deadline = min(deadline, review_deadline)
+
+    def timeout_error():
+        if review_deadline is not None and time.monotonic() >= review_deadline:
+            return ReviewDeadline()
+        return ProviderUnavailable("模型服务响应超时，请稍后重试。")
+
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise ProviderError("模型服务响应超时，请稍后重试。")
+        raise timeout_error()
     connection = transport(url.hostname, url.port, timeout=min(5, remaining))
     timer = None
     try:
@@ -204,23 +244,30 @@ def _request(profile, resource, payload=None, *, on_text=None, deadline=None):
                     info = b"".join(_chunks(response, 16 * 1024)).lower()
                     if b'stream' in info and re.search(rb'not supported|unsupported|not permitted|not implemented|extra_forbidden|must be false', info):
                         raise _StreamingUnsupported()
-                raise ProviderError(f"模型服务返回 HTTP {response.status}，请核对服务状态、模型 ID 和凭据。")
+                error = ProviderUnavailable if response.status in (408, 429, 500, 502, 503, 504) else ProviderError
+                raise error(f"模型服务返回 HTTP {response.status}，请核对服务状态、模型 ID 和凭据。")
             media = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+            max_tokens = (payload or {}).get("max_tokens", OUTPUT_TOKENS)
             if on_text is not None and media == "text/event-stream":
-                result = _stream_answer(_chunks(response, 1024 * 1024), on_text)
+                stream_bytes = max(1024 * 1024, max_tokens * 1024)
+                result = _stream_answer(_chunks(response, stream_bytes), on_text, max_tokens)
             else:
                 result = json.loads(b"".join(_chunks(response, 256 * 1024)))
                 if on_text is not None:
-                    result = _json_answer(result, on_text)
+                    result = _json_answer(result, on_text, max_tokens)
             if time.monotonic() > deadline:
                 raise TimeoutError
             return result
     except TimeoutError:
-        raise ProviderError("模型服务响应超时，请稍后重试。") from None
+        raise timeout_error() from None
+    except ProviderUnavailable:
+        if time.monotonic() >= deadline:
+            raise timeout_error() from None
+        raise
     except (OSError, http.client.HTTPException):
         if time.monotonic() >= deadline:
-            raise ProviderError("模型服务响应超时，请稍后重试。") from None
-        raise ProviderError("无法连接模型服务，请确认模型已启动且地址可达。") from None
+            raise timeout_error() from None
+        raise ProviderUnavailable("无法连接模型服务，请确认模型已启动且地址可达。") from None
     except (ValueError, RecursionError):
         raise ProviderError("模型服务未返回有效的 JSON 响应。") from None
     finally:
@@ -270,20 +317,38 @@ def _probe_profile(profile):
     raise ProviderError("服务已连接，但模型列表里没有这个 ID，请核对启动时的模型别名。")
 
 
-def saved_context(identifier, version=None):
+def model_reachable(profile):
+    """Check connectivity without starting an inference or requiring a model list."""
+    try:
+        _request(profile, "/models", deadline=time.monotonic() + min(profile["timeout"], 2))
+    except ProviderUnavailable:
+        return False
+    except ProviderError:
+        # Some compatible gateways only implement chat completions.
+        pass
+    return True
+
+
+def saved_profile(identifier, version=None):
     current = saved()
     if version is not None:
         check_revision(version, current)
     for profile in current["profiles"]:
         if profile["id"] == identifier:
-            return _probe_profile(profile)
+            return {**profile, "revision": current["revision"]}
     raise ValueError("请选择已保存的模型配置。")
+
+
+def saved_context(identifier, version=None):
+    return _probe_profile(saved_profile(identifier, version))
 
 
 def review_window(profile):
     """Probe once per fresh directory review; chat-only gateways can use an administrator's limit."""
     try:
         detected = _probe_profile(profile)["context_window"]
+    except (ProviderUnavailable, ReviewDeadline):
+        raise
     except ProviderError:
         detected = None
     configured = profile.get("context_limit")
@@ -301,9 +366,9 @@ def probe(form):
     return _probe_profile(validate_profile(candidate, previous))
 
 
-def _body(profile, messages, stream):
+def _body(profile, messages, stream, max_tokens=OUTPUT_TOKENS):
     body = {"model": profile["model"], "messages": messages, "stream": stream,
-            "max_tokens": OUTPUT_TOKENS, "temperature": 0.2}
+            "max_tokens": max_tokens, "temperature": 0.2}
     if profile["disable_thinking"]:
         body["chat_template_kwargs"] = {"enable_thinking": False}
     return body
@@ -358,25 +423,37 @@ class _VisibleAnswer:
         return answer
 
 
-def _finish_reason(reason):
+def _finish_reason(reason, max_tokens):
     if reason == "length":
-        raise ProviderError("模型回答达到输出上限，请缩小分析范围后重试。")
+        raise OutputLimitError(max_tokens)
     if reason not in (None, "", "stop"):
         raise ProviderError("模型未正常完成回答。")
 
 
-def _json_answer(data, on_text):
+def _first_choice(data):
     try:
         choice = data["choices"][0]
-        content = choice["message"]["content"]
-        if not isinstance(content, str):
+        if not isinstance(choice, dict):
             raise ValueError
-        _finish_reason(choice.get("finish_reason"))
-        answer = _VisibleAnswer(on_text)
-        answer.add(content)
-        return answer.finish()
+        return choice
     except (ValueError, KeyError, IndexError, TypeError):
         raise ProviderError("模型未返回可显示的回答。") from None
+
+
+def _visible_answer(choice, on_text):
+    message = choice.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str):
+        raise ProviderError("模型未返回可显示的回答。")
+    answer = _VisibleAnswer(on_text)
+    answer.add(content)
+    return answer.finish()
+
+
+def _json_answer(data, on_text, max_tokens=OUTPUT_TOKENS):
+    choice = _first_choice(data)
+    _finish_reason(choice.get("finish_reason"), max_tokens)
+    return _visible_answer(choice, on_text)
 
 
 def _events(chunks):
@@ -402,14 +479,16 @@ def _events(chunks):
                     raise ProviderError("模型流式事件超过大小限制。")
                 fields.append(line[5:].removeprefix(b" "))
     if fields or pending.strip():
-        raise ProviderError("模型输出途中断开，请重试。")
+        raise ProviderUnavailable("模型输出途中断开，请重试。")
 
 
-def _stream_answer(chunks, on_text):
+def _stream_answer(chunks, on_text, max_tokens=OUTPUT_TOKENS):
     answer = _VisibleAnswer(on_text)
     stopped = False
+    # A larger generation can send one or more individual events per token.
+    max_events = max(4096, max_tokens * 2)
     for count, event in enumerate(_events(chunks), start=1):
-        if count > 4096:
+        if count > max_events:
             raise ProviderError("模型流式事件超过数量限制。")
         if event.strip() == "[DONE]":
             return answer.finish()
@@ -422,7 +501,7 @@ def _stream_answer(chunks, on_text):
             if choice.get("index", 0) != 0:
                 continue
             reason = choice.get("finish_reason")
-            _finish_reason(reason)
+            _finish_reason(reason, max_tokens)
             delta = choice.get("delta", {})
             if not isinstance(delta, dict):
                 raise ProviderError("模型返回了无效的流式结果。")
@@ -434,7 +513,7 @@ def _stream_answer(chunks, on_text):
             stopped = stopped or reason == "stop"
     if stopped:
         return answer.finish()
-    raise ProviderError("模型输出途中断开，请重试。")
+    raise ProviderUnavailable("模型输出途中断开，请重试。")
 
 
 def complete(profile, messages):
@@ -442,15 +521,47 @@ def complete(profile, messages):
     return _json_answer(data, None)
 
 
-def complete_stream(profile, messages, on_text):
+def complete_stream(profile, messages, on_text, *, max_tokens=OUTPUT_TOKENS):
     """Publish visible deltas and return the completed answer. Never retry partial inference."""
     deadline = time.monotonic() + profile["timeout"]
     try:
-        return _request(profile, "/chat/completions", _body(profile, messages, True),
+        return _request(profile, "/chat/completions", _body(profile, messages, True, max_tokens),
                         on_text=on_text, deadline=deadline)
     except _StreamingUnsupported:
-        body = _body(profile, messages, False)
+        body = _body(profile, messages, False, max_tokens)
         # JSON is the API default, including older servers that reject the field altogether.
         del body["stream"]
         data = _request(profile, "/chat/completions", body, deadline=deadline)
-        return _json_answer(data, on_text)
+        return _json_answer(data, on_text, max_tokens)
+
+
+def generation_test(profile):
+    """Generate from a fixed prompt and expose diagnostics without response text."""
+    messages = [{"role": "user", "content": "Reply with exactly OK and nothing else."}]
+    data = _request(profile, "/chat/completions", _body(profile, messages, False))
+    choice = _first_choice(data)
+    reason = choice.get("finish_reason")
+    usage = data.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    details = usage.get("completion_tokens_details")
+    details = details if isinstance(details, dict) else {}
+
+    def safe_count(value):
+        return value if type(value) is int and 0 <= value < 2**53 else None
+
+    visible_chars = 0
+    message = ""
+    try:
+        visible_chars = len(_visible_answer(choice, None))
+    except ProviderError as error:
+        message = str(error)
+    try:
+        _finish_reason(reason, OUTPUT_TOKENS)
+    except ProviderError as error:
+        message = str(error)
+    known_reason = reason if reason in ("stop", "length", "content_filter", "tool_calls", "function_call") else None
+    return {"ok": not message, "finish_reason": known_reason,
+            "max_tokens": OUTPUT_TOKENS, "prompt_tokens": safe_count(usage.get("prompt_tokens")),
+            "completion_tokens": safe_count(usage.get("completion_tokens")),
+            "reasoning_tokens": safe_count(details.get("reasoning_tokens")),
+            "visible_chars": visible_chars, "message": message}

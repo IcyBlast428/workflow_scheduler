@@ -20,10 +20,7 @@ test('nested project publication produces isolated CSV, JSON and escaped log dow
   const row = page
     .locator('.task-table tbody tr')
     .filter({ hasText: '目录与输出验收' });
-  const runTask = async () => {
-    await row.getByRole('button', { name: '更多', exact: true }).click();
-    await page.getByLabel('任务更多操作').getByRole('button', { name: '手动执行', exact: true }).click();
-  };
+  const runTask = () => row.getByRole('button', {name: '手动执行', exact: true}).click();
   await runTask();
   const dialog = page.locator('.execution-modal');
   await expect(dialog.locator('.execution-output')).toContainText(

@@ -2,11 +2,11 @@
 import json
 import os
 import shutil
-from flask import Blueprint, request, send_file, g
+from flask import Blueprint, request, g
 from werkzeug.security import generate_password_hash
 from app.bootstrap.database import GaussDB
 from app.bootstrap.global_vars import success_msg, error_msg
-from app.bootstrap.operations import list_runs, read_run, read_log, run_path
+from app.bootstrap.operations import list_runs, read_log
 from app.bootstrap import task_description
 from app.bootstrap.schedule_config import describe_schedule, load_schedule, save_schedule, record_application
 from app.bootstrap.task_loader import discover_task_specs
@@ -15,6 +15,16 @@ from app.bootstrap.permissions import ROLES
 from app.bootstrap.timebase import business_time
 from app.settings import AUTH_ADMIN_USERNAME
 blueprint = Blueprint('operations', __name__)
+_TASK_HISTORY_QUERIES = {
+    'versions': (
+        'SELECT version,changed_at,changed_by FROM wfs_config_versions WHERE pid=? ORDER BY version DESC LIMIT 20',
+        'changed_at',
+    ),
+    'audit': (
+        'SELECT actor,action,outcome,created_at FROM wfs_audit WHERE target=? ORDER BY created_at DESC LIMIT 20',
+        'created_at',
+    ),
+}
 
 @blueprint.get('/api/taskinfo/matrix-recent')
 def recent_execution_matrix():
@@ -28,9 +38,19 @@ def recent_execution_matrix():
     except ValueError as exc:
         return (error_msg(str(exc)),400)
 
-def _business_rows(rows, *fields):
+def _business_rows(rows, field):
     """Keep database wall times explicit; Flask would label naive values as GMT."""
-    return [{**row, **{field: business_time(row[field]).isoformat(' ', timespec='seconds') for field in fields if row.get(field) is not None}} for row in rows]
+    return [
+        {**row, field: business_time(row[field]).isoformat(' ', timespec='seconds')}
+        if row.get(field) is not None else dict(row)
+        for row in rows
+    ]
+
+
+def _task_history(db, pid, section):
+    query, date_field = _TASK_HISTORY_QUERIES[section]
+    rows = db.execute_query_sql(query, params=(pid,), return_json=True)
+    return _business_rows(rows, date_field)
 
 @blueprint.get('/api/taskinfo/matrix')
 def execution_matrix():
@@ -109,14 +129,9 @@ def task_detail():
     if not spec:
         return (error_msg('task not found'), 404)
     section = request.args.get('section', 'full')
-    if section in ('versions', 'audit'):
-        query, date_field = {
-            'versions': ('SELECT version,changed_at,changed_by FROM wfs_config_versions WHERE pid=? ORDER BY version DESC LIMIT 20', 'changed_at'),
-            'audit': ('SELECT actor,action,outcome,created_at FROM wfs_audit WHERE target=? ORDER BY created_at DESC LIMIT 20', 'created_at'),
-        }[section]
+    if section in _TASK_HISTORY_QUERIES:
         with GaussDB() as db:
-            rows = db.execute_query_sql(query, params=(pid,), return_json=True)
-        return success_msg(_business_rows(rows, date_field))
+            return success_msg(_task_history(db, pid, section))
     if section not in ('summary', 'full'):
         return error_msg('未知的任务详情分栏。'), 400
     full = section == 'full'
@@ -147,9 +162,8 @@ def task_detail():
         notifications = db.execute_query_sql('SELECT id,channel,status,attempts,message,created_at FROM wfs_notifications WHERE pid=? ORDER BY created_at DESC LIMIT ?', params=(pid, 20 if full else 3), return_json=True)
         result['notifications'] = _business_rows(notifications, 'created_at')
         if full:
-            versions = db.execute_query_sql('SELECT version,changed_at,changed_by FROM wfs_config_versions WHERE pid=? ORDER BY version DESC LIMIT 20', params=(pid,), return_json=True)
-            changes = db.execute_query_sql('SELECT actor,action,outcome,created_at FROM wfs_audit WHERE target=? ORDER BY created_at DESC LIMIT 20', params=(pid,), return_json=True)
-            result.update(versions=_business_rows(versions, 'changed_at'), audit=_business_rows(changes, 'created_at'))
+            for section in _TASK_HISTORY_QUERIES:
+                result[section] = _task_history(db, pid, section)
     return success_msg(result)
 
 @blueprint.post('/api/taskinfo/batch')
@@ -282,30 +296,19 @@ def run_detail():
     forwarded = _forward()
     if forwarded is not None:
         return forwarded
+    from app.bootstrap.failure_evidence import failure_evidence
+    offset = request.args.get('offset', 0)
     try:
-        return success_msg(read_log(request.args.get('run_id'), request.args.get('offset', 0)))
+        page = read_log(request.args.get('run_id'), offset)
     except (ValueError, OSError) as exc:
         return (error_msg(str(exc)), 404)
-
-@blueprint.get('/api/taskinfo/run-download')
-def run_download():
     try:
-        run_id = request.args.get('run_id')
-        read_run(run_id)
-        return send_file(run_path(run_id, 'log'), as_attachment=True, download_name=f'execution-{run_id}.log')
-    except (ValueError, OSError):
-        return (error_msg('日志尚未生成或已超过保留期限。'), 404)
-
-@blueprint.post('/api/taskinfo/run-log-search')
-def run_log_search():
-    # As with download, the web process can read the shared retained file.
-    from app.bootstrap.log_search import search_log, SearchError
-    try:
-        return success_msg(search_log(request.get_json(silent=True))), 200, {'Cache-Control': 'no-store'}
-    except SearchError as exc:
-        return error_msg(str(exc)), exc.status
-    except OSError:
-        return error_msg('日志暂时无法读取。'), 503
+        evidence = failure_evidence(page, offset)
+    except (OSError, ValueError, KeyError, TypeError):
+        evidence = None  # Evidence can be absent from old or partially retained executions.
+    if evidence is not None:
+        page['failure_evidence'] = evidence
+    return success_msg(page)
 
 @blueprint.post('/api/taskinfo/restore')
 def restore_configuration():

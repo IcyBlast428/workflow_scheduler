@@ -4,9 +4,9 @@ import {subscribeRefreshEnvironment} from '../refreshEnvironment.js';
 
 // 把读请求的轮询绑定到组件、可见性和联网状态；隐藏页不持续请求，恢复时立即补读。
 export function useRefreshLoop({load, enabled = () => true, interval = 5000,
-  immediate = true, onError, onResume, key = () => null}) {
+  immediate = true, onResume, key = () => null}) {
   const canRun = () => enabled() && !document.hidden && navigator.onLine !== false;
-  const loop = createRefreshLoop({load, interval, onError, canRun});
+  const loop = createRefreshLoop({load, interval, canRun});
   const resume = () => {
     if (!canRun()) { loop.sync(); return; }
     onResume?.();

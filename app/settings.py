@@ -1,9 +1,9 @@
-import datetime
 import os
 from datetime import timedelta
 
 from app.bootstrap import helpers
-from app.bootstrap.timebase import business_now
+from app.bootstrap.timebase import TIMEZONE_NAME, business_now
+
 
 class Config:
     APP_NAME = helpers.load_config('basic', 'app_name', '定时任务调度')
@@ -15,11 +15,7 @@ class Config:
     SESSION_COOKIE_SECURE = os.environ.get('WFS_COOKIE_SECURE', 'false').lower() in {'1', 'true', 'yes'}
     PERMANENT_SESSION_LIFETIME = timedelta(hours=8)
     SESSION_REFRESH_EACH_REQUEST = False
-    TIME_ZONE = 'Asia/ShangHai'
-    USE_I18N = True
-    USE_L10N = True
-    USE_TZ = True
-    SCHEDULER_TIMEZONE = 'Asia/Shanghai'
+    SCHEDULER_TIMEZONE = TIMEZONE_NAME
     SCHEDULER_API_ENABLED = False
     JOBS = [
         {
@@ -27,17 +23,13 @@ class Config:
             "func": "app.bootstrap.core:aps_start",
             "name": 'Main task bootstrap',
             "trigger": "date",
-            "run_date": (business_now() + datetime.timedelta(seconds=2)).strftime('%Y-%m-%d %H:%M:%S'),
+            "run_date": (business_now() + timedelta(seconds=2)).strftime('%Y-%m-%d %H:%M:%S'),
             "max_instances": 10,
             "replace_existing": True,
             "coalesce": True,
             'misfire_grace_time': 1000,
         }
     ]
-    SCHEDULER_EXECUTORS = {
-        'default': {'type': 'threadpool', 'max_workers': 20}
-    }
-
 
 class ProductionConfig(Config):
     DEBUG = False

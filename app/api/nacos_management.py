@@ -4,7 +4,7 @@ from app.bootstrap import nacos_config, nacos_bindings, nacos_reconciliation
 from app.bootstrap.global_vars import success_msg, error_msg
 from app.api.platform_database import can_edit
 from app.settings import AUTH_ADMIN_USERNAME
-from app.common.nacos import Nacos, NacosError, NacosConflict, NacosPublishUncertain
+from app.common.nacos import Nacos, NacosError, NacosConflict
 
 blueprint = Blueprint('nacos_management', __name__)
 
@@ -66,7 +66,7 @@ def change(action):
         return success_msg(result)
     except NacosConflict as exc:
         return error_msg(str(exc)), 409
-    except (NacosPublishUncertain, NacosError) as exc:
+    except NacosError as exc:
         return error_msg(str(exc)), 503
     except ValueError as exc:
         return error_msg(str(exc)), 400

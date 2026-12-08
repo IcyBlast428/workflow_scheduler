@@ -1,6 +1,6 @@
 <template>
   <ModalShell :embedded="embedded" :open="Boolean(pid)" label="任务代码版本" panel-class="task-release-modal" @close="close">
-    <header class="modal-head release-top"><div><h3>{{ record?.task_name || candidate?.task_name || pid }}</h3><p class="hint">当前版本 <strong>{{ short(record?.active_version) }}</strong><template v-if="preview"> → 所选 <strong>{{ short(preview.release.version) }}</strong></template></p></div><div class="filter-actions">
+    <header class="modal-head release-top"><div><h3 v-if="!$slots.history">{{ record?.task_name || candidate?.task_name || pid }}</h3><p class="hint">当前版本 <strong>{{ short(record?.active_version) }}</strong><template v-if="preview"> → 所选 <strong>{{ short(preview.release.version) }}</strong></template></p></div><div class="filter-actions">
       <button v-if="canPrepare" class="btn primary" :disabled="busy || !entry" @click="prepare">识别并安装依赖</button>
       <button v-else-if="canPublish && !blockedChecks.length" class="btn primary" :disabled="busy" @click="publish">{{ preview.release.published_at ? '回滚到此版本' : '发布此版本' }}</button>
       <span v-else-if="preview?.release.status === 'preparing'" class="tag warning">{{ preview.release.prepare_stage || '正在准备依赖…' }}</span>
@@ -8,7 +8,7 @@
       <button v-if="!embedded" class="btn" :disabled="busy" @click="close">关闭</button>
     </div></header>
     <div class="modal-body release-body">
-      <LoadingStatus :active="loading || busy" :label="busyLabel || '正在读取任务版本…'" />
+      <LoadingStatus :compact="Boolean($slots.history)" :active="loading || busy" :label="busyLabel || '正在读取任务版本…'" />
       <div v-if="error" class="inline-alert danger" role="alert">{{ error }}</div><p v-if="message" class="inline-alert success" role="status">{{ message }}</p>
       <section v-if="checkGroups.length" ref="checklist" tabindex="-1" class="surface-card release-check-summary" aria-label="发布检查摘要">
         <h4>发布检查摘要</h4>
@@ -27,7 +27,9 @@
         <p v-if="candidate.kind === 'update'" class="hint">名称和入口以调度配置为准。</p>
       </div><p v-if="candidate.recovery" class="hint">原任务 {{ candidate.recovery.pid }} · 恢复后需重新发布</p><div class="filter-actions"><button v-if="candidate.kind === 'recover'" class="btn primary" :disabled="busy || candidate.blocked" @click="recoverIdentity">确认恢复原任务</button><button v-else-if="candidate.kind === 'delete'" class="btn danger" :disabled="busy || candidate.blocked" @click="remove">确认删除任务</button><button v-else class="btn primary" :disabled="busy || candidate.blocked || !taskName || !sourceEntry" @click="stage">{{ preview?.release.git_source?.sha === candidate.sha ? '重新获取 GitLab 版本' : '获取 GitLab 版本并查看差异' }}</button></div></section>
       <div v-if="record" class="release-overview"><span v-if="record.deleted_at || !record.active_version" class="tag info">{{ record.deleted_at ? '回收站' : '尚未发布' }}</span><span class="hint">{{ record.group_name }} / {{ record.folder_name }}</span><button v-if="record.deleted_at" class="btn" :disabled="busy" @click="restore">恢复任务（暂停）</button></div>
-      <section v-if="versions.length" class="release-history" aria-label="代码版本历史"><button v-for="version in versions" :key="version.version" class="btn" :class="preview?.release.version === version.version ? 'primary' : ''" :disabled="busy" @click="selectVersion(version.version)">{{ short(version.version) }} · {{ label(version.status) }}</button></section>
+      <slot name="history" :versions="versions" :current-code="record?.active_version" :selected="preview?.release.version" :inspect="selectVersion" :busy="busy || loading" :loading="loading">
+        <section v-if="versions.length" class="release-history" aria-label="代码版本历史"><button v-for="version in versions" :key="version.version" class="btn" :class="preview?.release.version === version.version ? 'primary' : ''" :disabled="busy" @click="selectVersion(version.version)">{{ short(version.version) }} · {{ label(version.status) }}</button></section>
+      </slot>
       <section v-if="preview" class="surface-card release-preview" aria-label="发布版本预览">
         <div class="release-overview">
           <span>文件变更 · 新增 {{ counts.added }} · 修改 {{ counts.modified }} · 删除 {{ counts.deleted }}</span>
@@ -70,8 +72,8 @@
           <span>创建 {{ preview.release.actor }} · <time>{{ displayDateTime(preview.release.created_at) }}</time></span>
           <span v-if="preview.release.published_at">发布 {{ preview.release.published_by || '历史记录' }} · <time>{{ displayDateTime(preview.release.published_at) }}</time><template v-if="preview.release.publish_reason"> · {{ preview.release.publish_reason }}</template></span>
         </div>
-        <AiAnalysis :key="pid + ':' + preview.release.version + ':' + (record?.active_version || '')" kind="release"
-          title="AI 解读本次变更" :context="{pid,version:preview.release.version}" />
+        <AiAnalysis v-if="preview.changes?.length" :key="pid + ':' + preview.release.version + ':' + (record?.active_version || '')"
+          kind="release" title="AI 解读本次变更" :context="{pid,version:preview.release.version}" automatic />
         <label class="checkbox-row"><input v-model="changedOnly" type="checkbox">仅显示变更文件</label>
         <div class="release-diff"><div class="release-files" aria-label="发布文件清单"><button v-for="file in files" :key="file.path" class="btn" :class="path === file.path ? 'primary' : ''" @click="inspectFile(file.path)">{{ {added:'新增',modified:'修改',deleted:'删除'}[file.kind] || '未修改' }} {{ file.path }}</button></div><div class="release-code"><p v-if="path" class="mono">{{ path }}</p><LoadingStatus :active="diffLoading" label="正在读取差异…" /><pre class="log-pre" tabindex="0">{{ diff || (path ? '' : '选择文件查看差异。') }}</pre></div></div>
       </section>

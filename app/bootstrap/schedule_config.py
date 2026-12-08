@@ -5,7 +5,6 @@ from apscheduler.triggers.combining import OrTrigger
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
-from pytz import timezone as pytz_timezone
 from app.bootstrap.global_vars import TASK_DIR
 from app.bootstrap.owner_directory import normalize_owner_settings
 from app.bootstrap.task_loader import discover_task_specs, resolve_main_file

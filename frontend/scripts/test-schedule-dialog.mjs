@@ -46,7 +46,9 @@ try {
   assert.match(multiple,/<button[^>]*id="schedule-owner"/);
   assert.doesNotMatch(multiple,/<input[^>]*id="schedule-owner"/,'The owner field accepts directory selections only');
   assert.match(multiple,/<fieldset[^>]*disabled>/,'A legacy name alone cannot enable notification delivery');
-  assert.match(multiple,/数据库配置 · 1 个后续时间点/);
+  assert.match(multiple,/class="[^"]* modal-drawer"/);
+  assert.doesNotMatch(multiple,/配置分工/);
+  assert.match(multiple,/aria-label="未来执行时间"/);
   assert.match(multiple,/05:05:00/);
   const selectedOwners=await renderDialog({...props,error:'',schedule:{source:'database',form:{
     owner:'王明、赵宁',owner_ids:['contact-a','contact-b'],owner_email_on_failure:true,

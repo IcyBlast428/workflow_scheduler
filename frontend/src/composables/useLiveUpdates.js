@@ -114,7 +114,7 @@ export function useLiveUpdates({
   }
 
   function handleLiveSnapshot(payload) {
-    markBackendHealthy('后端连接正常');
+    markBackendHealthy();
 
     const nextTaskSignature = JSON.stringify(payload.tasks || []);
     const nextLogSignature = JSON.stringify(payload.logs || {});

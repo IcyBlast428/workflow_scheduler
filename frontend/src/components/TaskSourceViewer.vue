@@ -1,8 +1,7 @@
 <template>
-  <section class="task-source-viewer" aria-label="任务文件只读查看">
-    <p class="hint">当前部署的任务文件 · 只读</p>
+  <section class="task-source-viewer" aria-label="任务文件">
     <div v-if="error" class="inline-alert danger" role="alert">{{ error }}</div>
-    <LoadingStatus v-if="showLoadingStatus" :active="loading" label="正在读取任务文件…" />
+    <LoadingStatus compact :active="loading" label="正在读取任务文件…" />
     <div class="source-browser">
       <aside class="source-files" aria-label="任务目录文件列表">
         <div class="source-toolbar"><button class="btn" :disabled="loading || !directory" @click="loadDirectory(parentDirectory)">上级目录</button><button class="btn" :disabled="loading" @click="loadDirectory(directory)">刷新文件</button></div>
@@ -16,10 +15,14 @@
         <p v-if="!loading && !entries.length" class="hint">此目录为空。</p>
       </aside>
       <div class="source-preview" :aria-busy="loading">
-        <div class="source-toolbar"><button class="btn" :disabled="!source || loading" @click="openFile(source.path)">刷新当前文件</button><button class="btn" :disabled="source?.kind !== 'text' || loading" @click="copy">{{ copied ? '已复制' : '复制内容' }}</button><label v-if="source?.kind === 'text'" class="source-wrap"><input v-model="wrap" type="checkbox">自动换行</label></div>
+        <div class="source-toolbar">
+          <strong v-if="source" class="source-file-path mono">{{ source.path }}</strong>
+          <button class="btn" :disabled="!source || loading" @click="openFile(source.path)">刷新当前文件</button>
+          <button class="btn" :disabled="source?.kind !== 'text' || loading" @click="copy">{{ copied ? '已复制' : '复制内容' }}</button>
+          <label v-if="source?.kind === 'text'" class="source-wrap"><input v-model="wrap" type="checkbox">自动换行</label>
+        </div>
         <p v-if="!source && !loading" class="hint">请选择任务目录中的文件。</p>
         <template v-if="source">
-          <p class="source-meta mono">{{ source.path }} · {{ source.encoding || source.mime_type }} · {{ (source.size / 1024).toFixed(1) }} KiB · 修改于 {{ source.modified_at }}<template v-if="source.sha256"> · 校验 {{ source.sha256.slice(0,12) }}</template></p>
           <p v-if="outdated" class="inline-alert warning" role="status">此文件与分析时的版本或内容不一致，行内标记已隐藏。请核对当前部署版本。</p>
           <p v-else-if="locationIssue" class="inline-alert warning" role="status">{{ locationIssue }}</p>
           <template v-if="source.kind === 'text'">
@@ -57,14 +60,12 @@ import { copyText } from '../clipboard';
 import LoadingStatus from './LoadingStatus.vue';
 import { highlightCodeLines, languageForFilename } from '../syntaxHighlight';
 import { lineLocation, priorityName } from '../codeReview';
-const props = defineProps({ pid: { type: String, required: true }, showLoadingStatus: { type: Boolean, default: true }, review: Object });
-const emit = defineEmits(['loading']);
+const props = defineProps({ pid: { type: String, required: true }, review: Object });
 const entries = ref([]), directory = ref(''), selected = ref(''), source = ref(null), loading = ref(false), error = ref('');
 const hasMore = ref(false), truncated = ref(false), nextOffset = ref(0);
 const search = ref(''), matchIndex = ref(0), page = ref(1), copied = ref(false), wrap = ref(false);
 const codeView = ref(null);
 const expandedLine = ref(0), locationIssue = ref('');
-watch(loading, value => emit('loading', value));
 const PAGE_SIZE = 200;
 let generation = 0;
 const parentDirectory = computed(() => directory.value.split('/').slice(0,-1).join('/'));
@@ -193,6 +194,7 @@ watch(() => props.pid, () => {
 onBeforeUnmount(() => generation++);
 </script>
 <style scoped>
+.source-file-path { min-width:0; align-self:center; overflow-wrap:anywhere }
 .source-files .review-count { margin-left:auto; color:var(--brand); white-space:nowrap }
 .review-line { background:var(--brand-soft); box-shadow:inset 2px 0 var(--brand) }
 .review-marker { position:relative; color:var(--brand); border:0; background:transparent; text-decoration:underline dotted; text-underline-offset:3px; cursor:pointer }

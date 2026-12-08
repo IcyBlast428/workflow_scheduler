@@ -1,4 +1,7 @@
-from app.api.task.views import *
+from app.api.task.views import (
+    Action, CallTask, Dashboard, DetailLog, Events, Groups, Schedule, State,
+    SystemLogs, TaskIds, TaskLogDetail, TaskLogs,
+)
 
 
 def task_api(api):
@@ -12,6 +15,6 @@ def task_api(api):
     api.add_resource(SystemLogs, '/systemLogs')
     api.add_resource(TaskIds, '/taskids')
     api.add_resource(Groups, '/groups')
-    api.add_resource(SystemIds, '/systemids')
+    api.add_resource(TaskIds, '/systemids', endpoint='systemids')
     api.add_resource(DetailLog, '/logview')
     api.add_resource(CallTask, '/call_task')

@@ -20,19 +20,13 @@ from app.bootstrap.run_summary import coverage
 from app.bootstrap.snapshot_cache import cached
 from app.settings import WFS_ENABLE_SCHEDULER, WFS_SCHEDULER_CONTROL_URL
 MAX_PAGE_SIZE = 100
-LOG_PREVIEW_SQL = "CASE WHEN length(tasklog)>65536 THEN '[日志较大，仅显示末尾 65536 字符；完整保留日志请进入执行详情下载。]' || chr(10) || right(tasklog,65536) ELSE tasklog END"
+LOG_PREVIEW_SQL = "CASE WHEN length(tasklog)>65536 THEN '[仅显示日志末尾。]' || chr(10) || right(tasklog,65536) ELSE tasklog END"
 RECENT_HOURS = 24
 CPU_TIMELINE_HOURS = 6
 
-def _get_page_args(default_pagesize=10):
-    try:
-        current_page = int(request.args.get('currentPage') or 1)
-    except (TypeError, ValueError):
-        current_page = 1
-    try:
-        pagesize = int(request.args.get('pagesize') or default_pagesize)
-    except (TypeError, ValueError):
-        pagesize = default_pagesize
+def _get_page_args():
+    current_page = request.args.get('currentPage', 1, type=int)
+    pagesize = request.args.get('pagesize', 10, type=int)
     return (max(1, current_page), min(MAX_PAGE_SIZE, max(1, pagesize)))
 
 def _approx_total(current_page, pagesize, row_count, has_more):
@@ -196,11 +190,6 @@ def _parse_datetime_value(value):
     except ValueError:
         return None
 
-def _task_marker_end(item):
-    end_time = _parse_datetime_value(item.get('end_time'))
-    start_time = _parse_datetime_value(item.get('start_time'))
-    return end_time or start_time
-
 def _same_task_marker(left, right):
     if (left.get('id') or '') != (right.get('id') or ''):
         return False
@@ -210,10 +199,8 @@ def _same_task_marker(left, right):
         return False
     if abs((left_start - right_start).total_seconds()) > 2:
         return False
-    left_end = _task_marker_end(left)
-    right_end = _task_marker_end(right)
-    if not left_end or not right_end:
-        return True
+    left_end = _parse_datetime_value(left.get('end_time')) or left_start
+    right_end = _parse_datetime_value(right.get('end_time')) or right_start
     overlap = min(left_end, right_end) >= max(left_start, right_start) - datetime.timedelta(seconds=1)
     similar_end = abs((left_end - right_end).total_seconds()) <= 5
     return overlap or similar_end
@@ -459,7 +446,7 @@ class State(Resource):
         for spec, display_name, display_pid, task_runtime, config_error in page:
             labels = task_tags.get(display_pid, {}).get('tags', [])
             stats = job_stats.get(display_pid) or {}
-            task_state = {'id': display_pid, 'tags': labels, 'name': display_name, 'dirname': spec.get('dir_name'), 'group_name': spec.get('group_name') or stats.get('group_name') or '', 'folder_name': spec.get('folder_name') or stats.get('folder_name') or '', 'main_file': spec.get('main_file') or '', 'schedule_configured': bool(spec.get('schedule_configured')), 'schedule_enabled': bool(spec.get('schedule_enabled')), 'pending': False, 'state': spec.get('raw_start', 'false'), 'last_status': stats.get('last_status'), 'failed_times': stats.get('failed_times') or 0, 'last_sms_alarm': str(stats.get('last_sms_alarm') or ''), 'max_instances': spec.get('max_instances') or 1, 'running_instances': 0, 'total_failures': stats.get('total_failures') or 0, 'owner': (spec.get('schedule_form') or {}).get('owner', ''), 'application': applications.get(display_pid, {})}
+            task_state = {'id': display_pid, 'tags': labels, 'name': display_name, 'dirname': spec.get('dir_name'), 'group_name': spec.get('group_name') or stats.get('group_name') or '', 'folder_name': spec.get('folder_name') or stats.get('folder_name') or '', 'main_file': spec.get('main_file') or '', 'schedule_configured': bool(spec.get('schedule_configured')), 'schedule_enabled': bool(spec.get('schedule_enabled')), 'last_status': stats.get('last_status'), 'failed_times': stats.get('failed_times') or 0, 'last_sms_alarm': str(stats.get('last_sms_alarm') or ''), 'max_instances': spec.get('max_instances') or 1, 'total_failures': stats.get('total_failures') or 0, 'owner': (spec.get('schedule_form') or {}).get('owner', ''), 'application': applications.get(display_pid, {})}
             task_state.update(task_runtime if task_runtime is not None else _task_runtime(spec, runtime))
             if config_error:
                 task_state['config_error'] = config_error
@@ -623,11 +610,6 @@ class Groups(Resource):
         groups = sorted({spec.get('group_name') for spec in discover_task_specs(TASK_DIR)})
         return success_msg(groups)
 
-class SystemIds(Resource):
-
-    def post(self):
-        return success_msg(_task_id_options())
-
 class DetailLog(Resource):
 
     def post(self):
@@ -671,7 +653,7 @@ class TaskLogDetail(Resource):
                 if detail['record']['pid'] == res[0][2] and not detail['log_unavailable']:
                     content = detail['content']
                     if detail['start_offset']:
-                        content = '[仅显示保留日志末尾，完整内容请进入执行详情下载。]\n' + content
+                        content = '[仅显示日志末尾。]\n' + content
             except (ValueError, OSError):
                 pass
         return success_msg(content)

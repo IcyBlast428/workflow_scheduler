@@ -1,30 +1,27 @@
 <template>
-  <section ref="panel" class="ai-analysis" :aria-label="title">
+  <section class="ai-analysis" :aria-label="title">
     <form v-if="kind === 'docs'" class="ai-question" @submit.prevent="submit">
       <label :for="inputId">项目文档问答</label>
       <div class="ai-question-row">
         <input :id="inputId" v-model="question" class="input" maxlength="500" :disabled="busy"
           placeholder="例如：任务通过 NewDB 连接业务库，需要哪些授权？" />
-        <button type="submit" class="btn" :disabled="busy || !question.trim()">{{ title }}</button>
+        <button type="submit" class="btn" :disabled="busy || unavailable || !question.trim()">{{ title }}</button>
       </div>
     </form>
-    <div v-else class="ai-actions">
-      <button type="button" class="btn" :disabled="busy" @click="submit">{{ job?.status === 'done' ? '检查分析更新' : title }}</button>
+    <div v-else-if="!automatic || $slots.options" class="ai-actions">
+      <slot name="options" />
+      <button v-if="!automatic" type="button" class="btn" :disabled="busy || unavailable" @click="submit">{{ title }}</button>
     </div>
     <p v-if="progress" class="hint" role="status">{{ progress }}</p>
-    <p v-else-if="retryAfter" class="hint" role="status">后台预分析已开启。结果就绪后会自动显示，也可手动开始。</p>
+    <p v-else-if="serviceNotice && !error" class="hint" role="status">{{ serviceNotice }}</p>
     <p v-if="error" class="inline-alert warning ai-error" role="alert">{{ error }}
-      <button v-if="interruptedId" type="button" class="btn" @click="resume">重新获取结果</button>
+      <button v-if="interruptedId && !automatic" type="button" class="btn" @click="resume">重新获取结果</button>
     </p>
-    <p v-if="job?.timing" class="hint">排队 {{ (job.timing.queue_ms / 1000).toFixed(1) }} 秒 · 总耗时 {{ (job.timing.total_ms / 1000).toFixed(1) }} 秒<span v-if="job.review?.budget"> · {{ job.review.budget.batches }} 批 · 审阅窗口 {{ job.review.budget.context_window.toLocaleString() }} tokens</span></p>
-    <slot v-if="$slots.result" name="result" :job="job" :answer="answer" :saved-time="savedTime" />
+    <p v-if="lastComplete && attempt !== lastComplete && (busy || error)" class="hint">显示上次完成的分析。</p>
+    <slot v-if="$slots.result" name="result" :job="job" :answer="answer" />
     <div v-else-if="answer" class="ai-result">
       <details open>
         <summary>{{ resultTitle }}</summary>
-        <p v-if="job.model || savedTime" class="hint ai-meta">
-          <span v-if="job.model">{{ job.model }}</span>
-          <span v-if="savedTime">保存于 {{ savedTime }}（UTC+8）</span>
-        </p>
         <p class="ai-answer" :class="{'ai-generating': busy && job.status === 'running'}">{{ answer }}</p>
         <slot v-if="job.status === 'done'" name="actions" :answer="answer" />
       </details>
@@ -32,21 +29,35 @@
   </section>
 </template>
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { api } from '../api';
-import { displayDateTime } from '../timebase';
 
 const props = defineProps({
   kind: { type: String, required: true },
   title: { type: String, required: true },
   context: { type: Object, default: () => ({}) },
+  automatic: Boolean,
+  active: { type: Boolean, default: true },
   startOnMount: Boolean,
 });
 const inputId = useId();
-const panel = ref(null), retryAfter = ref(0);
-const question = ref(''), job = ref(null), busy = ref(false), error = ref(''), interruptedId = ref('');
-let timer, disposed = false;
-let requestNumber = 0;
+const question = ref(''), attempt = ref(null), lastComplete = ref(null);
+const busy = ref(false), error = ref(''), interruptedId = ref('');
+const service = ref(null), visible = ref(false);
+const runnable = computed(() => props.active && visible.value);
+const unavailable = computed(() => service.value === 'unavailable');
+const serviceNotice = computed(() => unavailable.value ? 'AI 暂不可用。' :
+  !props.automatic && service.value === 'disabled' ? 'AI 已停用。' : '');
+const job = computed(() => lastComplete.value || attempt.value);
+defineExpose({
+  review: computed(() => job.value?.review),
+  serviceStatus: service,
+  logHighlights: computed(() => job.value?.status === 'done' ? (job.value.highlights || []) : []),
+});
+let timer, serviceTimer, disposed = false;
+let serviceRequest = 0, lastQuestion = '', openedDraft = false;
+let lookupStarted = false, cacheMiss = false, autoAttempts = 0, retryAllowed = false, retryAt = 0;
+let polling = false, pollRetried = false;
 const answer = computed(() => {
   const text = job.value?.answer || '';
   // Older servers returned numbered sources. Preserve error codes in the actual diagnosis.
@@ -60,42 +71,90 @@ const resultTitle = computed(() => {
   if (job.value?.status === 'failed') return '生成中断 · 以下为部分内容';
   return props.kind === 'docs' ? 'AI 回答' : props.title;
 });
-const savedTime = computed(() => {
-  const seconds = job.value?.saved_at;
-  return Number.isFinite(seconds) && seconds > 0 ? displayDateTime(new Date(seconds * 1000).toISOString()) : '';
-});
 const progress = computed(() => {
   if (!busy.value) return '';
-  if (job.value?.status === 'queued') {
-    const ahead = job.value.position;
+  if (attempt.value?.status === 'queued') {
+    const ahead = attempt.value.position;
     return Number.isInteger(ahead) && ahead > 0 ? `分析已排队，队列位置 ${ahead}。` : '分析已排队，等待模型处理…';
   }
-  const batches = job.value?.progress;
-  if (batches?.total > 0 && job.value.status === 'running') {
+  const batches = attempt.value?.progress;
+  if (batches?.total > 0 && attempt.value.status === 'running') {
     return `模型正在检查代码，已完成 ${batches.completed} / ${batches.total} 批。`;
   }
-  return job.value?.status === 'running' ? '模型正在分析…' : '正在提交分析请求…';
+  return attempt.value?.status === 'running' ? '模型正在分析…' : '正在提交分析请求…';
 });
+
+async function checkService() {
+  if (!runnable.value) return;
+  const verify = props.kind === 'failure';
+  const id = ++serviceRequest;
+  window.clearTimeout(serviceTimer);
+  try {
+    const result = await api.aiServiceStatus(verify);
+    if (disposed || id !== serviceRequest) return;
+    const recovered = unavailable.value && result.status === 'ready';
+    service.value = result.status;
+    if (recovered && !interruptedId.value) {
+      retryAllowed = autoAttempts === 1 && Boolean(error.value);
+      error.value = '';
+    }
+    if (unavailable.value && runnable.value) {
+      const seconds = Math.min(300, Math.max(3, Number(result.retry_after) || 30));
+      serviceTimer = window.setTimeout(checkService, seconds * 1000);
+    } else if (verify && result.status === 'ready' && runnable.value) {
+      serviceTimer = window.setTimeout(checkService, 15000);
+    }
+    maybeStart();
+  } catch {
+    if (disposed || id !== serviceRequest || !runnable.value) return;
+    if (verify) service.value = 'unavailable';
+    if (unavailable.value) serviceTimer = window.setTimeout(checkService, 15000);
+  }
+}
+
+function schedulePoll(value, delay = value.status === 'running' ? 700 : 1500) {
+  window.clearTimeout(timer);
+  if (runnable.value) timer = window.setTimeout(() => poll(value.id), delay);
+}
+
 function receive(value) {
   if (disposed) return;
-  job.value = value;
+  attempt.value = value;
   if (value.status === 'queued' || value.status === 'running') {
     busy.value = true;
-    timer = window.setTimeout(() => poll(value.id), value.status === 'running' ? 700 : 1500);
+    schedulePoll(value);
     return;
   }
   busy.value = false;
-  if (value.status !== 'done') error.value = value.message || '本次分析未完成，可重新提交。';
+  if (value.status === 'done') lastComplete.value = value;
+  else {
+    error.value = value.message || '本次分析未完成。';
+    checkService();
+  }
 }
 async function poll(id) {
-  try { receive(await api.aiAnalysisStatus(id)); }
+  if (polling || !runnable.value) return;
+  polling = true;
+  try {
+    const value = await api.aiAnalysisStatus(id);
+    pollRetried = false;
+    receive(value);
+  }
   catch (reason) {
     if (disposed) return;
+    const transient = ['NETWORK_ERROR', 'HTTP_502', 'HTTP_503', 'HTTP_504'].includes(reason.code);
+    if (props.automatic && transient && !pollRetried) {
+      pollRetried = true;
+      schedulePoll(attempt.value, 2000);
+      return;
+    }
     busy.value = false;
     error.value = reason.message;
-    if (['NETWORK_ERROR', 'HTTP_502', 'HTTP_503', 'HTTP_504'].includes(reason.code)) interruptedId.value = id;
-    else job.value = null;
+    if (transient) interruptedId.value = id;
+    else attempt.value = null;
+    if (['HTTP_401', 'HTTP_403'].includes(reason.code)) lastComplete.value = null;
   }
+  finally { polling = false; }
 }
 function resume() {
   const id = interruptedId.value;
@@ -106,55 +165,101 @@ function resume() {
   poll(id);
 }
 async function submit() {
-  if (busy.value) return;
+  if (busy.value || !runnable.value || unavailable.value) return;
   const body = { ...props.context, kind: props.kind };
   if (props.kind === 'docs') {
     body.question = question.value.trim();
     if (!body.question) return;
+    if (body.question !== lastQuestion) lastComplete.value = null;
+    lastQuestion = body.question;
   }
-  ++requestNumber;
   window.clearTimeout(timer);
-  retryAfter.value = 0;
   busy.value = true;
-  job.value = null;
+  attempt.value = null;
   error.value = '';
   interruptedId.value = '';
+  pollRetried = false;
   try { receive(await api.startAiAnalysis(body)); }
   catch (reason) {
     if (disposed) return;
     busy.value = false;
     error.value = reason.message;
+    if (['HTTP_401', 'HTTP_403'].includes(reason.code)) lastComplete.value = null;
+    if (props.automatic && autoAttempts === 1 && reason.code === 'HTTP_429') {
+      retryAllowed = true;
+      retryAt = Date.now() + 6000;
+      maybeStart();
+    }
+    if (reason.code === 'HTTP_503') checkService();
   }
 }
-function retryLookup(seq) {
-  timer = window.setTimeout(() => lookup(seq), (retryAfter.value || 30) * 1000);
-}
-async function lookup(seq) {
-  if (disposed || seq !== requestNumber) return;
-  if (document.hidden || !panel.value?.getClientRects().length) {
-    retryLookup(seq);
+
+function maybeStart() {
+  if (!props.automatic || !runnable.value || service.value !== 'ready' || !cacheMiss || busy.value ||
+      lastComplete.value || interruptedId.value || (autoAttempts && !retryAllowed)) return;
+  const delay = retryAt - Date.now();
+  if (delay > 0) {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(maybeStart, delay);
     return;
   }
+  autoAttempts++;
+  retryAllowed = false;
+  submit();
+}
+async function lookup() {
+  if (disposed || !runnable.value || lookupStarted) return;
+  lookupStarted = true;
   try {
-    // Automatic checks can attach to background work, but never start inference.
     const value = await api.savedAiAnalysis({ ...props.context, kind: props.kind });
-    if (disposed || seq !== requestNumber) return;
-    retryAfter.value = value?.status === 'missing' && Number.isFinite(value.retry_after) && value.retry_after > 0
-      ? Math.min(300, Math.max(1, value.retry_after)) : 0;
-    if (retryAfter.value) retryLookup(seq);
-    else if (['queued', 'running', 'done'].includes(value?.status)) receive(value);
+    if (disposed) return;
+    if (value?.status === 'queued' || value?.status === 'running') {
+      autoAttempts = 1;
+      cacheMiss = true;
+      receive(value);
+    } else if (value?.status === 'done') {
+      receive(value);
+    } else if (value?.status === 'missing') {
+      cacheMiss = true;
+      maybeStart();
+    }
   } catch {
-    if (!disposed && seq === requestNumber) retryAfter.value = 0;
+    // A failed read (including access revocation) does not authorize generation.
   }
 }
-onMounted(() => {
-  if (props.startOnMount) submit();
-  else if (props.kind !== 'docs') lookup(requestNumber);
+
+watch(runnable, active => {
+  if (!active) {
+    window.clearTimeout(timer);
+    window.clearTimeout(serviceTimer);
+    return;
+  }
+  checkService();
+  if (props.startOnMount && !openedDraft) {
+    openedDraft = true;
+    submit();
+  } else if (props.automatic && !lookupStarted) {
+    timer = window.setTimeout(lookup, props.kind === 'optimization' ? 160 : 0);
+  } else if (busy.value && attempt.value?.id) {
+    schedulePoll(attempt.value);
+  }
 });
-onBeforeUnmount(() => { disposed = true; window.clearTimeout(timer); });
+
+function trackVisibility() { visible.value = !document.hidden; }
+onMounted(() => {
+  document.addEventListener('visibilitychange', trackVisibility);
+  trackVisibility();
+});
+onBeforeUnmount(() => {
+  disposed = true;
+  document.removeEventListener('visibilitychange', trackVisibility);
+  window.clearTimeout(timer);
+  window.clearTimeout(serviceTimer);
+});
 </script>
 <style scoped>
 .ai-analysis { display: grid; gap: 10px; min-width: 0; }
+.ai-analysis:empty { display: none; }
 .ai-actions, .ai-question-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .ai-question { display: grid; gap: 8px; }
 .ai-question label { font-weight: 600; }
@@ -163,7 +268,6 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(timer); });
 .ai-result { min-width: 0; padding: 12px 16px; border: 1px solid var(--line); background: var(--panel-soft); border-radius: 8px; }
 .ai-result summary { cursor: pointer; overflow-wrap: anywhere; }
 .ai-answer { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; margin-top: 10px !important; }
-.ai-meta { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 6px; }
 .ai-generating::after { content: ''; display: inline-block; width: .45em; height: .9em; background: var(--brand); margin-inline-start: .2em; vertical-align: text-bottom; }
 .ai-error .btn { margin-top: 8px; }
 </style>

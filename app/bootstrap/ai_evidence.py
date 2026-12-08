@@ -27,6 +27,10 @@ _MULTILINE_SECRET = re.compile(r'''(?:[:=]\s*(?:[\[(\\|>]|"""|\x27\x27\x27)?|---
 _ID = re.compile(r'[a-f0-9]{32}')
 _PID = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}')
 _ROLES = {'admin', 'maintainer', 'operator', 'viewer'}
+_LOG_SELECTION = re.compile(r'〔重点日志[：:]\s*([^〕]{0,160})〕')
+_LOG_METADATA = re.compile(r'〔重点日志[^〕\r\n]*(?:〕|(?=\r?$))', re.M)
+_LOG_ID = re.compile(r'L[1-9][0-9]{0,5}')
+_MAX_LOG_HIGHLIGHTS = 4
 
 
 def redact_text(text):
@@ -90,6 +94,13 @@ def authorize(kind, form, identity):
         if (('publish' if kind == 'release' else 'view_code') not in permissions
                 or (kind == 'description' and not permissions.intersection({'schedule', 'publish'}))):
             raise EvidenceError('没有查看这项任务资料的权限。', 403)
+        if kind == 'optimization' and 'file' in form:
+            from app.bootstrap.ai_optimization import validate_review_file
+            from app.bootstrap.task_source import SourceError
+            try:
+                validate_review_file(form['file'])
+            except SourceError as exc:
+                raise EvidenceError(str(exc), exc.status) from exc
     elif kind == 'failure':
         if not isinstance(form.get('run_id'), str) or not _ID.fullmatch(form['run_id']):
             raise EvidenceError('执行编号无效。')
@@ -118,6 +129,65 @@ def build_evidence(kind, form, identity):
     return _bound(builders[kind](form))
 
 
+def _number_log_lines(text, lines, offsets, start):
+    # Match redact_text's trimming of blank lines before comparing line positions.
+    while lines and not lines[0].strip():
+        lines = lines[1:]
+        start += 1
+    while lines and not lines[-1].strip():
+        lines = lines[:-1]
+    display_lines = text.splitlines()
+    # A multiline redaction can change which original line corresponds to a row.
+    if len(display_lines) != len(lines):
+        return text, {}
+    candidates = {}
+    for local_index, display in enumerate(display_lines):
+        line_text = lines[local_index].splitlines()[0]
+        index = start + local_index
+        if not display.strip() or display.strip() != line_text.strip() or (index == 0 and offsets[0]):
+            continue
+        label = f'L{index + 1}'
+        numbered = f'[{label}] {display}'
+        display_lines[local_index] = numbered
+        candidates[numbered] = (label, offsets[index], offsets[index] + len(line_text.encode('utf-8')))
+    return '\n'.join(display_lines), candidates
+
+
+def failure_response(raw_answer, evidence):
+    """Return plain display text and exact ranges from evidence that reached the model."""
+    body, _, trailer = raw_answer.rstrip().rpartition('\n')
+    trailer = trailer.strip()
+    if not trailer.startswith('〔重点日志') and not (trailer and '〔重点日志'.startswith(trailer)):
+        return _LOG_METADATA.sub('', raw_answer).rstrip(), []
+    body = _LOG_METADATA.sub('', body).rstrip()
+    match = _LOG_SELECTION.fullmatch(trailer)
+    if not match:
+        return body, []
+    labels = match[1].strip()
+    if labels.startswith('[') and labels.endswith(']') and not re.search(r'[\[\]]', labels[1:-1]):
+        labels = labels[1:-1]
+    selected = set()
+    for item in re.split('[,，、]', labels):
+        label = item.strip()
+        if label.startswith('[') and label.endswith(']'):
+            label = label[1:-1].strip()
+        if _LOG_ID.fullmatch(label):
+            selected.add(label)
+    ranges = []
+    for source in evidence:
+        candidates = source.get('log_candidates', {})
+        # Omit lines shortened by evidence clipping, even when their ID is still visible.
+        for line in source['text'].splitlines():
+            if line in candidates:
+                label, start, end = candidates[line]
+                if label in selected:
+                    ranges.append({'start': start, 'end': end})
+                    selected.remove(label)
+                    if len(ranges) == _MAX_LOG_HIGHLIGHTS:
+                        return body, ranges
+    return body, ranges
+
+
 def _failure(form):
     from app.bootstrap.operations import read_log
     try:
@@ -129,7 +199,8 @@ def _failure(form):
         raise EvidenceError('请选择已结束的异常执行记录。', 409)
     version = record.get('code_version') or {}
     metadata = (f"任务 {record.get('task_name')}，状态 {record['status']}，代码版本 {version.get('task_release') or '未记录'}，"
-                f"重试次数 {record.get('retry_attempt') or 0}。\n执行说明：{record.get('reason') or '未记录'}")
+                f"本次执行的重试序号 {record.get('retry_attempt') or 0}（0 表示原始执行）。"
+                f"\n执行说明：{record.get('reason') or '未记录'}")
     rows = [_source('执行记录', _clip(redact_text(metadata), 550))]
     if page['log_unavailable'] or not page['content']:
         return rows + [_source('日志范围', '日志已清理、未生成或为空；无法据此确定具体原因。')]
@@ -141,6 +212,7 @@ def _failure(form):
     offsets = [page['start_offset']]
     for line in lines:
         offsets.append(offsets[-1] + len(line.encode()))
+    verified_encoding = '\ufffd' not in page['content'] and page.get('next_offset', offsets[-1]) == offsets[-1]
     rows.append(_source('日志取样范围', f"保留日志 {page['log_size']} 字节，读取末尾一页，从字节 {page['start_offset']} 开始。"
                         + ('日志已达到保留容量上限，后续输出已丢弃。' if record.get('log_truncated') else '以下仅为选取的行。')))
     previous = 0
@@ -156,8 +228,14 @@ def _failure(form):
                 _SECRET_KEY.search(line) and _MULTILINE_SECRET.search(line)
                 for line in lines[max(0, start - 8):start]):
             excerpt = '［可能包含多行凭据，本片段已省略］'
-        rows.append(_source(f'执行日志 · 字节 {offsets[start]}–{offsets[end]}',
-                            _clip(redact_text(excerpt), 950), offset=offsets[start]))
+        text = redact_text(excerpt)
+        candidates = {}
+        if verified_encoding:
+            text, candidates = _number_log_lines(text, lines[start:end], offsets, start)
+        row = _source(f'执行日志 · 字节 {offsets[start]}–{offsets[end]}', _clip(text, 950), offset=offsets[start])
+        if candidates:
+            row['log_candidates'] = candidates
+        rows.append(row)
     return rows
 
 
@@ -177,9 +255,19 @@ def optimization_sources(form, expected_version=None):
         version = _source_version(spec)
         if expected_version is not None and version != expected_version:
             raise EvidenceError('代码版本或入口已变化，请刷新任务后重新分析。', 409)
-        rows = sources(spec)
+        rows = sources(spec, file=form.get('file'))
         rows[0]['source_version'] = version
         return rows
+    except SourceError as exc:
+        raise EvidenceError(str(exc), exc.status) from exc
+
+
+def optimization_files(form, identity):
+    from app.bootstrap.ai_optimization import review_files
+    from app.bootstrap.task_source import SourceError
+    authorize('optimization', form, identity)
+    try:
+        return review_files(_task_spec(form))
     except SourceError as exc:
         raise EvidenceError(str(exc), exc.status) from exc
 
@@ -204,8 +292,16 @@ def _source_version(spec):
 
 def quick_lookup_evidence(kind, form):
     if kind in ('description', 'optimization'):
-        stamp = _source_version(_task_spec(form))
+        spec = _task_spec(form)
+        stamp = _source_version(spec)
         if stamp:
+            if kind == 'optimization' and 'file' in form:
+                from app.bootstrap.ai_optimization import check_review_file
+                from app.bootstrap.task_source import SourceError
+                try:
+                    check_review_file(spec, form['file'])
+                except SourceError as exc:
+                    raise EvidenceError(str(exc), exc.status) from exc
             return [{'source_version': stamp}]
     return None
 

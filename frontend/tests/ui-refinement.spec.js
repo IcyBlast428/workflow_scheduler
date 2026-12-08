@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {detailTab, openTaskDetailMore} from './navigation-helpers.js';
 async function login(page,hash='tasks',username='admin'){
  await page.goto('/#'+hash);await page.getByLabel('用户名',{exact:true}).fill(username);await page.getByLabel('密码',{exact:true}).fill('browser-test-password');await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('.app-shell')).toBeVisible();
 }
@@ -307,12 +308,14 @@ test('narrow batch actions keep task rows in place and are reachable by keyboard
   }
 });
 
-test('grouped workbench restores source URL, back navigation and unsaved edits',async({page,context})=>{
- await context.grantPermissions(['clipboard-read','clipboard-write']);await login(page);await slow(page).locator('.task-name-link').click();const dialog=page.locator('.task-workbench');
- await dialog.getByRole('navigation',{name:'任务工作区'}).getByRole('button',{name:'发布',exact:true}).click();await dialog.getByRole('tab',{name:'查看代码',exact:true}).click();await expect(page).toHaveURL(/detail=source/);await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');
- await dialog.getByRole('button',{name:'复制当前链接',exact:true}).click();expect(await page.evaluate(()=>navigator.clipboard.readText())).toContain('detail=source');await page.reload();await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');
- await dialog.getByRole('navigation',{name:'任务工作区'}).getByRole('button',{name:'概览',exact:true}).click();await expect(page).toHaveURL(/detail=description/);await page.goBack();await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');
- await dialog.getByRole('tab',{name:'DDL 与标签',exact:true}).click();await dialog.getByLabel('DDL 内容',{exact:true}).fill('unsaved example');await dialog.getByRole('navigation',{name:'任务工作区'}).getByRole('button',{name:'概览',exact:true}).click();await expect(page.locator('.confirm-modal')).toContainText('未保存');await page.getByRole('button',{name:'继续编辑',exact:true}).click();await expect(dialog.getByLabel('DDL 内容',{exact:true})).toHaveValue('unsaved example');await page.screenshot({path:'test-results/ui-task-workbench.png',fullPage:true});
+test('task detail keeps common tabs visible and restores deep links and unsaved edits',async({page})=>{
+ await login(page);await slow(page).locator('.task-name-link').click();const dialog=page.locator('.task-workbench');
+ await expect(dialog.getByRole('tab')).toHaveText(['说明与配置','执行与输出','查看代码']);
+ await expect(dialog.getByRole('button',{name:'版本历史',exact:true})).toBeHidden();
+ await detailTab(page,'查看代码');await expect(page).toHaveURL(/detail=source/);await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');
+ await page.reload();await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');
+ await detailTab(page,'说明与配置');await expect(page).toHaveURL(/detail=description/);await page.goBack();await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');
+ await detailTab(page,'DDL 与标签');await expect(page).toHaveURL(/detail=schema/);await dialog.getByLabel('DDL 内容',{exact:true}).fill('unsaved example');await detailTab(page,'说明与配置');await expect(page.locator('.confirm-modal')).toContainText('未保存');await page.getByRole('button',{name:'继续编辑',exact:true}).click();await expect(dialog.getByLabel('DDL 内容',{exact:true})).toHaveValue('unsaved example');await page.screenshot({path:'test-results/ui-task-workbench.png',fullPage:true});
 });
 test('recent matrix keeps 25 slots, newest results at the bottom and vertical names below them',async({page})=>{
  await page.setViewportSize({width:1440,height:1200});
@@ -341,7 +344,7 @@ test('recent matrix keeps 25 slots, newest results at the bottom and vertical na
  await page.screenshot({path:'test-results/ui-recent-matrix.png',fullPage:true});
 });
 test('schedule explains ownership and shows edited values before saving',async({page})=>{
- await login(page);await slow(page).getByRole('button',{name:'更多',exact:true}).click();await page.locator('.action-menu').getByRole('button',{name:'配置',exact:true}).click();const dialog=page.locator('.schedule-modal');await expect(dialog.locator('.configuration-guide')).toContainText('依赖环境');await expect(dialog.locator('#main-file')).not.toBeVisible();await dialog.locator('#task-name').fill('新的展示名称');await expect(dialog.getByLabel('保存前变更摘要')).toContainText('新的展示名称');await expect(dialog.getByLabel('保存前变更摘要')).toContainText('任务名称');await dialog.locator('.entry-override summary').click();await expect(dialog.locator('#main-file')).toBeVisible();await page.screenshot({path:'test-results/ui-schedule-review.png',fullPage:true});
+ await login(page);await slow(page).getByRole('button',{name:'更多',exact:true}).click();await page.locator('.action-menu').getByRole('button',{name:'配置',exact:true}).click();const dialog=page.locator('.schedule-modal');await expect(dialog.getByText('配置分工',{exact:true})).toHaveCount(0);await expect(dialog.locator('#main-file')).not.toBeVisible();await dialog.locator('#task-name').fill('新的展示名称');await expect(dialog.getByLabel('保存前变更摘要')).toContainText('新的展示名称');await expect(dialog.getByLabel('保存前变更摘要')).toContainText('任务名称');await dialog.locator('.entry-override summary').click();await expect(dialog.locator('#main-file')).toBeVisible();await page.screenshot({path:'test-results/ui-schedule-review.png',fullPage:true});
 });
 test('overview shows current resource usage and task counters on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -364,5 +367,5 @@ test('overview shows current resource usage and task counters on a phone', async
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 test('viewer workbench on mobile exposes only permitted groups and no overflow',async({page})=>{
- await page.setViewportSize({width:390,height:844});await login(page,'tasks','browser-viewer');await slow(page).locator('.task-name-link').click();const dialog=page.locator('.task-workbench');await expect(dialog.getByRole('navigation',{name:'任务工作区'}).getByRole('button')).toHaveText(['概览','执行']);await dialog.getByRole('navigation',{name:'任务工作区'}).getByRole('button',{name:'执行',exact:true}).click();await expect(dialog.getByRole('tab',{name:'执行记录',exact:true})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);const bounds=await dialog.boundingBox();expect(bounds.y).toBeGreaterThanOrEqual(0);expect(bounds.y+bounds.height).toBeLessThanOrEqual(844);await page.screenshot({path:'test-results/ui-viewer-mobile.png'});
+ await page.setViewportSize({width:390,height:844});await login(page,'tasks','browser-viewer');await slow(page).locator('.task-name-link').click();const dialog=page.locator('.task-workbench');await expect(dialog.getByRole('tab')).toHaveText(['说明与配置','执行记录']);await detailTab(page,'执行记录');await expect(dialog.getByRole('tab',{name:'执行记录',exact:true})).toHaveAttribute('aria-selected','true');const more=await openTaskDetailMore(page);await expect(more.getByRole('button')).toHaveText(['刷新详情']);await more.locator('summary').click();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);const bounds=await dialog.boundingBox();expect(bounds.y).toBeGreaterThanOrEqual(0);expect(bounds.y+bounds.height).toBeLessThanOrEqual(844);await page.screenshot({path:'test-results/ui-viewer-mobile.png'});
 });

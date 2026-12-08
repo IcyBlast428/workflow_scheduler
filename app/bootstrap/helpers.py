@@ -1,7 +1,7 @@
 import os
 
 from configobj import ConfigObj
-from app import CONFIG_DIR
+from app.bootstrap.global_vars import CONFIG_DIR
 
 
 def get_runtime_env(default='production'):
@@ -14,11 +14,7 @@ def get_runtime_env(default='production'):
 
 
 def load_config(section, key, default=None):
-    current_env = get_runtime_env()
-    cfg_file = os.path.join(CONFIG_DIR, current_env+'.ini')
-    cfg_base = ConfigObj(cfg_file, encoding='utf-8')
-    config = cfg_base.get(section) or {}
-    return config.get(key, default)
+    return (load_section(section) or {}).get(key, default)
 
 
 def load_section(section, default=None):

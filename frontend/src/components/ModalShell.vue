@@ -1,7 +1,7 @@
 <template>
   <section v-if="embedded && open" class="embedded-workspace"><slot /></section>
-  <div v-else-if="open" ref="backdrop" class="modal-backdrop" :class="backdropClass" @click.self="$emit('close')">
-    <section ref="panel" class="modal glass-surface glass-floating" :class="panelClass" role="dialog" aria-modal="true" :aria-label="label" tabindex="-1">
+  <div v-else-if="open" ref="backdrop" class="modal-backdrop" :class="[backdropClass, { 'drawer-backdrop': drawer }]" @click.self="$emit('close')">
+    <section ref="panel" class="modal glass-surface glass-floating" :class="[panelClass, { 'modal-drawer': drawer }]" role="dialog" aria-modal="true" :aria-label="label" tabindex="-1">
       <slot />
     </section>
   </div>
@@ -9,7 +9,7 @@
 <script setup>
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { dialogStack, enterDialog, leaveDialog } from '../dialogStack';
-const props = defineProps({ open: Boolean, embedded: Boolean, label: { type: String, required: true }, panelClass: String, backdropClass: String });
+const props = defineProps({ open: Boolean, embedded: Boolean, drawer: Boolean, label: { type: String, required: true }, panelClass: String, backdropClass: String });
 const emit = defineEmits(['close']);
 const backdrop = ref(null), panel = ref(null);
 let previousFocus, openedElement;
@@ -50,7 +50,26 @@ watch(() => props.open, async open => {
   openedElement = backdrop.value; enterDialog(openedElement); document.addEventListener('wfs:dialogs', isolate);
   isolate();
   document.addEventListener('keydown', keydown, true);
-  panel.value.focus();
+  panel.value.focus({ preventScroll: props.drawer });
 }, { immediate: true });
 onBeforeUnmount(cleanup);
 </script>
+
+<style scoped>
+.modal-backdrop.drawer-backdrop {
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-end;
+  padding: 12px;
+  overflow: hidden;
+}
+.modal.modal-drawer {
+  width: min(var(--drawer-width, 1200px), 100%);
+  height: calc(100dvh - 24px);
+  max-height: calc(100dvh - 24px);
+}
+@media (max-width: 600px) {
+  .modal-backdrop.drawer-backdrop { padding: 0; }
+  .modal.modal-drawer { height: 100dvh; max-height: 100dvh; border-radius: 0; }
+}
+</style>

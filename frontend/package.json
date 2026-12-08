@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
-    "test:e2e": "playwright test",
+    "test:e2e": "playwright test && npm run test:e2e:outage",
+    "test:e2e:outage": "playwright test --config playwright.outage.config.js",
     "test:e2e:gitlab": "playwright test --config playwright.gitlab.config.js",
     "test:e2e:postgres": "playwright test --config playwright.postgres.config.js",
     "preview": "vite preview --host 0.0.0.0",

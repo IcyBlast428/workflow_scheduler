@@ -161,7 +161,7 @@ export function useLogWorkspace({
       const data = await api.taskLogs(query);
       // 同时保护结果、错误和 loading 状态；只判断成功分支会让旧请求清掉新请求的状态。
       if (serial !== taskLogRequestSerial) return;
-      markBackendHealthy('后端连接正常');
+      markBackendHealthy();
       taskLogs.refreshError='';
       if(buffering && taskLogs.rows.length){
         const identity=row=>`${row.logid || row.id}@${row.datetime}`;
@@ -239,7 +239,7 @@ export function useLogWorkspace({
     try {
       const data = await api.systemLogs(systemLogQueryParams());
       if (serial !== systemLogRequestSerial) return;
-      markBackendHealthy('后端连接正常');
+      markBackendHealthy();
       systemLogs.rows = data.data || [];
       systemLogs.total = data.total || 0;
       systemLogs.hasMore = Boolean(data.has_more);
@@ -254,7 +254,7 @@ export function useLogWorkspace({
   async function loadSystemIds() {
     try {
       systemLogs.ids = await api.systemIds();
-      markBackendHealthy('后端连接正常');
+      markBackendHealthy();
     } catch (error) {
       await handleRequestFailure(error, { toastTitle: '平台事件 ID 加载失败' });
     }

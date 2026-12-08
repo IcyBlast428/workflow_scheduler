@@ -1,4 +1,3 @@
-from contextlib import ExitStack
 import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +12,7 @@ from app.bootstrap import execution_requests, task_packages, task_schema
 
 
 class ReviewFollowupTests(unittest.TestCase):
-    def test_historical_entry_and_parameters_survive_current_policy_changes(self):
+    def test_legacy_queued_invocation_checks_the_frozen_entry(self):
         entry_bytes = b"print('previous release')\n"
         version = 'a' * 32
         with TemporaryDirectory() as directory:
@@ -21,43 +20,17 @@ class ReviewFollowupTests(unittest.TestCase):
             (root / 'code').mkdir()
             entry = root / 'code' / 'alternate.py'
             entry.write_bytes(entry_bytes)
-            (root / 'python').touch()
-            record = {
-                'pid': 'report', 'source': 'trial', 'status': 'success',
-                'start_time': '2026-11-20 09:00:00',
-                'business_date': '2026-11-19', 'parameters': {'region': 'HK'},
-                'test_connections': {'orders': 'orders_test'},
-                'code_version': {'task_release': version, 'entry': entry.name,
-                                 'entry_sha256': hashlib.sha256(entry_bytes).hexdigest()},
-            }
-            with ExitStack() as stack:
-                stack.enter_context(patch('app.bootstrap.operations.read_run', return_value=record))
-                stack.enter_context(patch.object(task_packages, 'task', return_value={}))
-                stack.enter_context(patch.object(task_packages, 'release_dir', return_value=root))
-                stack.enter_context(patch.object(task_packages, 'release', return_value={
-                    'status': 'applied', 'main_file': 'main.py', 'python': 'python'}))
-                stack.enter_context(patch('app.bootstrap.connection_settings.business_profile',
-                                          return_value={'enabled': True}))
-                policy = stack.enter_context(patch.object(execution_requests, 'load', return_value={
-                    'idempotent': True, 'parameters': {'region': 'NEW'},
-                    'test_connections': {'orders': 'other_test'},
-                }))
-                context = execution_requests.replay_context('b' * 32)
-                self.assertEqual(context['parameters'], {'region': 'HK'})
-                self.assertEqual(context['business_date'], '2026-11-19')
-                self.assertEqual(context['test_connections'], {'orders': 'orders_test'})
-                self.assertEqual(context['original_source'], 'trial')
-                self.assertEqual(context['entry'], 'alternate.py')
-                policy.return_value = {'idempotent': False}
-                with self.assertRaisesRegex(ValueError, '安全重复'):
-                    execution_requests.replay_context('b' * 32)
-                policy.return_value = {'idempotent': True}
+            python = root / 'python'
+            python.touch()
+            context = {'version': version, 'entry': entry.name,
+                       'entry_sha256': hashlib.sha256(entry_bytes).hexdigest()}
+            with patch.object(task_packages, 'release_dir', return_value=root), \
+                    patch.object(task_packages, 'release', return_value={
+                        'status': 'applied', 'main_file': 'main.py', 'python': 'python'}):
+                self.assertEqual(execution_requests.historical_invocation('report', context), (entry.resolve(), python))
                 entry.write_bytes(b"print('changed')\n")
                 with self.assertRaisesRegex(ValueError, '校验'):
-                    execution_requests.replay_context('b' * 32)
-                del record['test_connections']
-                with self.assertRaisesRegex(ValueError, '连接映射'):
-                    execution_requests.replay_context('b' * 32)
+                    execution_requests.historical_invocation('report', context)
 
     def test_zip_download_preserves_digest_and_rejects_modified_members(self):
         with TemporaryDirectory() as directory:

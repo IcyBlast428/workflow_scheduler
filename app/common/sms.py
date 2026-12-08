@@ -1,6 +1,5 @@
 import re
 import http
-import base64
 import urllib
 import logging
 import os

@@ -78,7 +78,7 @@
                 <div v-if="density !== 'compact' && row.tags?.length" class="filter-actions"><span v-for="tag in row.tags" :key="tag" class="tag info">{{ tag }}</span></div>
                 <div class="mobile-task-status">
                   <span class="tag" :class="stateClass(row)">{{ stateText(row) }}</span>
-                  <span class="tag" :class="lastStatusClass(row.last_status)">{{ lastStatusText(row.last_status) }}</span>
+                  <span class="tag" :class="exitClass(row.last_status)">{{ exitLabel(row.last_status) }}</span>
                   <small v-if="columns.includes('group')">组名 {{ row.group_name || '—' }}</small>
                   <small v-if="columns.includes('pending')">活动 {{ row.running_instances || 0 }} / {{ row.max_instances || 1 }}</small>
                   <small v-if="columns.includes('failed')">连续 / 累计失败 {{ row.failed_times || 0 }} / {{ row.total_failures || 0 }}</small>
@@ -115,9 +115,7 @@
             >
           </td>
           <td>
-            <span class="tag" :class="lastStatusClass(row.last_status)">{{
-              lastStatusText(row.last_status)
-            }}</span>
+            <span class="tag" :class="exitClass(row.last_status)">{{ exitLabel(row.last_status) }}</span>
           </td>
           <td>
             <span class="tag" :class="row.failed_times ? 'danger' : 'info'"
@@ -181,7 +179,7 @@ const emit = defineEmits([
   'release',
 ]);
 const rowActionListeners = Object.fromEntries(
-  ['action', 'pause', 'call', 'schedule', 'log', 'detail', 'favorite', 'execution', 'release']
+  ['action', 'pause', 'call', 'schedule', 'log', 'detail', 'favorite', 'execution']
     .map(event => [event, (...args) => emit(event, ...args)]),
 );
 
@@ -229,17 +227,6 @@ function stateClass(row) {
     error: 'danger',
   };
   return map[row.state] || 'info';
-}
-
-function lastStatusText(status) {
-  if (status === null || status === undefined || status === '') {
-    return '暂无';
-  }
-  return exitLabel(status);
-}
-
-function lastStatusClass(status) {
-  return exitClass(status);
 }
 
 function gridResult(status) {

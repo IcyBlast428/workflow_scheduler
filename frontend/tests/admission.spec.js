@@ -1,4 +1,4 @@
-import {detailTab} from './navigation-helpers.js';
+import {detailTab, openTaskDetailMore} from './navigation-helpers.js';
 import { test, expect } from '@playwright/test';
 async function login(page, route='tasks') {
   await page.goto('/#'+route);
@@ -30,7 +30,7 @@ test('maintenance rejects new requests, preserves receipts and drains running ta
     await page.request.post('/api/admin/admission',{headers,data:{enabled:false,revision:state.revision,reason:''}});
   }
 });
-test('GaussDB platform source and embedded task authorization workspace',async({page})=>{
+test('GaussDB platform source and the embedded version workspace remain accessible',async({page})=>{
   const faults=[];page.on('pageerror',e=>faults.push(e.message));
   await login(page,'connections');
   await page.getByRole('button',{name:'平台数据库',exact:true}).click();
@@ -41,13 +41,8 @@ test('GaussDB platform source and embedded task authorization workspace',async({
   const row=page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'});
   await row.locator('.task-name-link').click();
   const dialog=page.getByRole('dialog');
-  await detailTab(page,'连接授权');
-  await expect(dialog).toContainText('任务默认无业务数据库权限');
-  await expect(dialog.getByLabel('访问模式')).toHaveCount(0);
-  await dialog.getByRole('button',{name:'保存授权',exact:true}).click();
-  await page.locator('.confirm-modal').getByRole('button',{name:'保存授权',exact:true}).click();
-  await expect(dialog).toContainText('授权已保存，下次执行生效');
-  await detailTab(page,'代码版本');
+  await expect((await openTaskDetailMore(page)).getByRole('button',{name:'连接授权',exact:true})).toHaveCount(0);
+  await detailTab(page,'版本历史');
   await expect(page.getByRole('dialog')).toHaveCount(1);
   await expect(dialog.locator('.release-top')).toContainText('当前版本');
   await page.setViewportSize({width:390,height:844});
