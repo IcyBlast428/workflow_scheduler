@@ -57,10 +57,13 @@ test('task grid keeps card content in bounds and batch controls in list view', a
   await expect(cards.nth(1).locator('.task-grid-time > time')).toHaveText('2026-11-30 18:30:00');
   await expect(cards.first().locator('.task-name-link')).toHaveAttribute('title', longName);
   await expect(cards.first().getByRole('button', { name: '手动执行', exact: true })).toBeVisible();
-  await expect(cards.nth(1).getByRole('button', { name: '查看异常', exact: true })).toBeVisible();
+  await expect(cards.nth(1).getByRole('button', { name: '手动执行', exact: true })).toBeVisible();
+  await expect(cards.nth(1).getByRole('button', { name: '查看异常', exact: true })).toHaveCount(0);
+  await expect(cards.nth(2).getByRole('button', { name: '详情', exact: true })).toHaveCount(0);
   await cards.first().getByRole('button', { name: '更多', exact: true }).click();
   const menu = page.getByLabel('任务更多操作');
-  await expect(menu.getByRole('button', { name: '最新输出', exact: true })).toBeVisible();
+  await expect(menu.getByRole('button', { name: '配置', exact: true })).toBeVisible();
+  await expect(menu.getByRole('button', { name: '最新输出', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   const checkSquare = async () => {
@@ -199,7 +202,12 @@ test('compact task list keeps toolbar and headings in place and remembers column
   const columns = page.getByText('显示列', { exact: true });
   const activity = page.locator('.column-options').getByLabel('活动实例 / 上限', { exact: true });
   const toolbar = page.locator('.list-control-lane');
+  const tableFrame = page.locator('.task-table-wrap');
   const pagination = page.locator('.panel > .pagination');
+  const expectNoTableGap = async () => {
+    const controls = await toolbar.boundingBox();
+    expect(Math.abs((await tableFrame.boundingBox()).y - (controls.y + controls.height))).toBeLessThan(1);
+  };
   const listLayout = async () => Promise.all([
     toolbar,
     toolbar.getByRole('group', { name: '任务视图' }),
@@ -209,6 +217,7 @@ test('compact task list keeps toolbar and headings in place and remembers column
     ...await table.locator('thead th:visible').all(),
   ].map(element => element.boundingBox()));
   await expect(table.locator('.task-row-id').first()).toBeVisible();
+  await expectNoTableGap();
   await expect(table.locator('thead th:visible')).toHaveCount(5);
   const nameSize = await firstName.evaluate(element => getComputedStyle(element).fontSize);
   const standardHeight = (await table.locator('tbody tr').first().boundingBox()).height;
@@ -249,6 +258,7 @@ test('compact task list keeps toolbar and headings in place and remembers column
   await page.setViewportSize({ width: 390, height: 844 });
   const firstCard = table.locator('.mobile-task-status').first();
   await expect(firstCard).toContainText(/活动 \d+ \/ \d+/);
+  await expectNoTableGap();
   await expect(firstName).toHaveCSS('font-size', nameSize);
   await expect(table.locator('.task-row-id')).toHaveCount(0);
   await page.locator('.list-settings > summary').click();

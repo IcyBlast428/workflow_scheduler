@@ -11,6 +11,7 @@ async function login(page, hash) {
 const box = locator => locator.boundingBox();
 
 test('execution history keeps a focused table on desktop and mobile', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('workflow_scheduler_theme', 'light'));
   const record = {
     id: 'acceptance__slow',
     logid: 'fixture-log',
@@ -22,9 +23,11 @@ test('execution history keeps a focused table on desktop and mobile', async ({ p
     starttime: '2026-11-18 07:28:58.462213',
     datetime: '2026-11-18 07:28:59.769494',
   };
-  await page.route('**/api/taskinfo/taskLogs*', route => route.fulfill({
-    json: { code: 20000, data: { data: [record], total: 1 } },
-  }));
+  let holdRefresh;
+  await page.route('**/api/taskinfo/taskLogs*', async route => {
+    await holdRefresh;
+    await route.fulfill({ json: { code: 20000, data: { data: [record], total: 1 } } });
+  });
   await page.route('**/api/taskinfo/taskLogDetail*', route => route.fulfill({
     json: { code: 20000, data: '执行详情验收' },
   }));
@@ -32,6 +35,9 @@ test('execution history keeps a focused table on desktop and mobile', async ({ p
   await login(page, 'taskLogs');
 
   const workspace = page.locator('.execution-records-pane');
+  const panel = workspace.getByRole('region', { name: '执行记录', exact: true });
+  const filters = panel.locator('.record-filters');
+  const progress = panel.locator('.table-progress');
   const table = workspace.getByRole('table', { name: '执行记录' });
   const row = table.getByRole('row').filter({ hasText: record.name });
   const detail = row.getByRole('button', { name: '详情', exact: true });
@@ -40,6 +46,28 @@ test('execution history keeps a focused table on desktop and mobile', async ({ p
   await expect(row.getByRole('cell', { name: /^1(?: 秒)?$/ })).toBeVisible();
   await expect(workspace.getByText('显示列', { exact: true })).toHaveCount(0);
   await expect(detail).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(panel).toHaveCSS('overflow', 'clip');
+  const seam = async () => {
+    const formBounds = await box(filters);
+    return (await box(table)).y - (formBounds.y + formBounds.height);
+  };
+  expect(Math.abs(await seam())).toBeLessThan(1);
+  let releaseRefresh;
+  holdRefresh = new Promise(resolve => { releaseRefresh = resolve; });
+  try {
+    await filters.getByRole('button', { name: '搜索', exact: true }).click();
+    await expect(progress).toHaveClass(/is-loading/);
+    await expect(progress.getByRole('status')).toHaveText('正在更新执行记录…');
+    const indicator = await box(progress.locator('.loading-bar'));
+    expect(indicator.height).toBeGreaterThan(0);
+    expect(Math.abs(indicator.y - (await box(table)).y)).toBeLessThan(1);
+    expect(Math.abs(await seam())).toBeLessThan(1);
+  } finally {
+    releaseRefresh();
+    holdRefresh = undefined;
+  }
+  await expect(progress).toHaveAttribute('aria-busy', 'false');
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(row.getByText('成功', { exact: true })).toBeVisible();
@@ -47,6 +75,7 @@ test('execution history keeps a focused table on desktop and mobile', async ({ p
   await expect(row).not.toContainText('.769494');
   await expect(row).not.toContainText('验收组');
   await expect(detail).toBeInViewport();
+  expect(Math.abs(await seam())).toBeLessThan(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   const detailRequest = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/taskLogDetail'));
   await detail.click();
@@ -129,17 +158,17 @@ test('platform settings loading feedback stays compact and preserves navigation 
   await expect(loading).toHaveAttribute('aria-busy', 'false');
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
-    const head = await box(panel.locator(':scope > .panel-head'));
+    const head = await box(panel);
     const before = await box(navigation);
     expect((await box(loading)).height).toBeLessThanOrEqual(4);
-    expect(before.y - head.y - head.height).toBeLessThanOrEqual(4);
+    expect(before.y - head.y).toBeLessThanOrEqual(24);
     let release;
     const gate = new Promise(resolve => { release = resolve; });
     await page.route('**/api/admin/audit', async route => {
       await gate;
       await route.continue();
     });
-    await panel.locator(':scope > .panel-head').getByRole('button', { name: '刷新', exact: true }).click();
+    await panel.locator('.settings-heading').getByRole('button', { name: '刷新', exact: true }).click();
     await expect(loading).toHaveAttribute('aria-busy', 'true');
     await expect(loading.getByRole('status')).toHaveText('正在更新审计记录…');
     const during = await box(navigation);

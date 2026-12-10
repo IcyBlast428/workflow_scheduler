@@ -14,7 +14,6 @@
         <div v-if="taskIssue" class="inline-alert warning task-issue">
           <strong>{{ taskIssue }}</strong>
           <button v-if="!configurationIssue && latestRunIssue && latestCompleted.run_id" class="btn" @click="openLatestRun">查看最近执行</button>
-          <button v-else-if="configurationIssue && tab !== 'description'" class="btn" @click="selectTab('description')">查看配置</button>
         </div>
         <div class="detail-toolbar">
           <div class="detail-tabs" role="tablist" aria-label="详情内容">
@@ -48,7 +47,7 @@
             <div><dt>并发上限</dt><dd>{{ data.schedule?.max_instances ?? '—' }}</dd></div>
             <div><dt>执行超时</dt><dd>{{ data.schedule?.timeout_seconds ? data.schedule.timeout_seconds + ' 秒' : '不限' }}</dd></div>
           </dl>
-          <p v-if="data.schedule?.application?.message" class="hint">{{ data.schedule.application.message }}</p>
+          <p v-if="data.schedule?.application?.message && data.schedule.application.message !== taskIssue" class="hint">{{ data.schedule.application.message }}</p>
           <p v-if="data.schedule?.form?.schedule_type === 'once_at' && data.schedule?.preview?.length === 0" class="hint">单次计划时间已过；刷新或重启不会重复执行。可以修改为未来时间重新安排，或手动执行一次。</p>
           <p v-if="data.diagnostics?.last_not_started">最近未启动：{{ data.diagnostics.last_not_started.reason }} · {{ displayDateTime(data.diagnostics.last_not_started.scheduled_time || data.diagnostics.last_not_started.created_at) }}</p>
           <details v-if="data.notifications?.length" class="task-alerts">

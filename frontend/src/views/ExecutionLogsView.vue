@@ -1,5 +1,5 @@
 <template>
-  <section class="panel" aria-label="执行记录">
+  <section class="panel execution-records-panel" aria-label="执行记录">
     <form class="filter-grid logs record-filters" @submit.prevent="$emit('search')">
       <div class="form-row">
         <label for="task-log-name">任务名称</label>
@@ -59,7 +59,7 @@
       <p v-if="matrixRangeText" class="record-filter-note matrix-log-note hint">矩阵时间段 {{ matrixRangeText }}</p>
       <p v-if="taskLogs.refreshError" class="record-filter-note hint" role="status">{{ taskLogs.refreshError }}</p>
     </form>
-    <LoadingStatus compact :active="taskLogs.loading" label="正在更新执行记录…" />
+    <LoadingStatus compact class="table-progress" :active="taskLogs.loading && taskLogs.rows.length > 0" label="正在更新执行记录…" />
     <LogTable kind="task" :rows="taskLogs.rows" :loading="taskLogs.loading" :error="taskLogs.error"
       @open="$emit('open', $event)" />
     <Pagination :page="taskLogs.params.currentPage" :page-size="taskLogs.params.pagesize" :total="taskLogs.total"
@@ -86,6 +86,7 @@ const matrixRangeText = computed(() => props.matrixLogRange.map(value => display
 </script>
 
 <style scoped>
+.execution-records-panel { overflow: clip; }
 .filter-grid.record-filters {
   grid-template-columns: minmax(135px, 1.3fr) minmax(110px, .8fr) repeat(2, minmax(128px, .8fr)) auto;
 }

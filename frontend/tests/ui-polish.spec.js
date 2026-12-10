@@ -46,7 +46,7 @@ test('description renders Markdown safely and metadata remains readable on mobil
 test('task filters remain compact and maintenance controls can be expanded', async ({page}) => {
   await page.setViewportSize({width:1440,height:1000});
   await login(page);
-  await expect(page.locator('.page-title strong')).toHaveText('任务列表');
+  await expect(page.getByRole('banner').getByRole('heading', { name: '任务列表', exact: true })).toBeVisible();
   await expect(page.locator('.panel-head h2').filter({hasText:'任务列表'})).toHaveCount(0);
   await expect(page.getByLabel('任务列表摘要')).toHaveCount(0);
   await expect(page.getByRole('button', {name:'任务示例', exact:true})).toHaveCount(0);
@@ -66,7 +66,7 @@ test('task filters remain compact and maintenance controls can be expanded', asy
   await page.screenshot({path:'test-results/ui-polish-task-list.png',fullPage:true});
 });
 
-test('overview supports recording an issue resolution and opening the affected task', async ({ page }) => {
+test('overview opens a right drawer to resolve issues and inspect affected tasks', async ({ page }) => {
   const issue = {key:'config-acceptance__slow', pid:'acceptance__slow', title:'配置未生效', message:'请核对配置。'};
   let resolution;
   await page.route('**/api/taskinfo/attention', route => route.fulfill({json:{code:20000,data:{
@@ -77,14 +77,37 @@ test('overview supports recording an issue resolution and opening the affected t
     resolution = {note:'配置已核对',actor:'admin'};
     return route.fulfill({json:{code:20000,data:{}}});
   });
-  await page.setViewportSize({width:390,height:844});
+  await page.setViewportSize({width:1440,height:900});
   await login(page, 'dashboard');
-  const attention = page.locator('.attention-panel');
+  const trigger = page.locator('.topbar').getByRole('button', {name:'待处理 1 项',exact:true});
+  const attention = page.getByRole('dialog', {name:'需要处理',exact:true});
+  await expect(trigger).toBeVisible();
+  await expect(attention).toBeHidden();
+  await trigger.click();
+  await expect(attention).toHaveClass(/\bmodal-drawer\b/);
   await expect(attention).toContainText(issue.title);
+  await expect.poll(async () => {
+    const bounds = await attention.boundingBox();
+    return Math.abs(bounds.x + bounds.width - 1428);
+  }).toBeLessThan(1);
+  await page.keyboard.press('Escape');
+  await expect(attention).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await page.setViewportSize({width:390,height:844});
+  await trigger.click();
+  await expect(attention).toContainText(issue.title);
+  expect(await attention.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await attention.getByRole('button', {name:'记录处理结果',exact:true}).click();
   await attention.getByLabel('异常处理说明').fill('配置已核对');
   await attention.getByRole('button', {name:'保存处理结果',exact:true}).click();
   await expect(attention).toContainText('配置已核对');
+  await attention.getByRole('button', {name:'关闭',exact:true}).click();
+  const handled = page.locator('.topbar').getByRole('button', {name:'已处理 1 项',exact:true});
+  await expect(handled).toBeVisible();
+  await handled.click();
+  await expect(attention).toContainText('配置已核对');
   await attention.getByRole('button', {name:'查看任务',exact:true}).click();
+  await expect(attention).toBeHidden();
   await expect(page.getByRole('dialog', { name: /任务详情/ })).toBeVisible();
 });

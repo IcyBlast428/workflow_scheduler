@@ -1,8 +1,6 @@
 <template>
   <details class="task-guide surface-card" @toggle="opened">
-    <summary>
-      任务编写示例 <span class="hint">从第一个任务到数据库访问</span>
-    </summary>
+    <summary>任务编写示例</summary>
     <div class="guide-content">
       <p class="hint">
         选一个示例，复制或下载为 main.py。任务每次执行使用独立 Python

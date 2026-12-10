@@ -114,7 +114,7 @@ try {
     await refresh;
     return updates;
   } }));
-  assert.ok(updateHtml.includes('版本差异 0'));
+  assert.ok(!updateHtml.includes('版本差异 0'));
   assert.ok(updateHtml.includes('待审查任务'));
   assert.ok(updateHtml.includes('暂无版本差异'));
   assert.match(updateHtml, /1970-01-01 08:00:01(?![.\d])/);

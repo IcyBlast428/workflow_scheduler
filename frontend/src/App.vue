@@ -171,23 +171,27 @@
     <div class="main">
       <header class="topbar">
         <div class="page-title">
-          <strong>{{ activeNav.label }}</strong>
-          <span v-if="activeNav.description || !canManage">{{ canManage ? activeNav.description : user.roles.includes('maintainer') ? '任务维护工作区 · 按授权操作' : '用户工作区 · 只读查看任务' }}</span>
+          <h2>{{ activeNav.label }}</h2>
+          <span v-if="!canManage">{{ user.roles.includes('maintainer') ? '任务维护工作区 · 按授权操作' : '用户工作区 · 只读查看任务' }}</span>
         </div>
         <div v-if="canManage && (view === 'tasks' || hasBackendWarning)" class="top-actions">
           <button v-if="hasBackendWarning" class="btn warning" @click="switchView('systemLogs')">查看平台事件</button>
-          <MaintenanceControl v-if="view === 'tasks'" :confirm="requestConfirm" compact />
+          <MaintenanceControl v-if="view === 'tasks'" :confirm="requestConfirm" />
         </div>
-        <ThemeToggle class="topbar-theme-toggle" :light="lightTheme" @toggle="toggleTheme" />
+        <div class="topbar-tools">
+          <RuntimeOverview
+            v-if="view === 'dashboard'"
+            :can-manage="canManage"
+            @detail="detailPid = $event"
+            @execution="openExecution"
+            @admin="switchView('admin')"
+            @queue="switchView('queue')"
+          />
+          <ThemeToggle :light="lightTheme" @toggle="toggleTheme" />
+        </div>
       </header>
 
       <section class="content">
-        <div v-if="showGitlabReminder && view !== 'gitlab'" class="inline-alert content-alert gitlab-reminder" role="status">
-          <strong>GitLab 有新的代码更新</strong>
-          <span>待合并 {{ gitlabSummary.pending_merge }} 项，待部署 / 发布 {{ gitlabSummary.pending_release }} 项。</span>
-          <button class="btn primary" @click="switchView('gitlab')">查看代码差异</button>
-          <button class="btn" @click="dismissGitlabReminder">稍后处理</button>
-        </div>
         <div
           v-if="backendStatus.error"
           class="inline-alert danger content-alert"
@@ -199,17 +203,8 @@
           </button>
         </div>
 
-        <MaintenanceControl v-if="canManage && view === 'admin'" :confirm="requestConfirm" />
         <template v-if="view === 'dashboard'">
-          <DashboardView
-            :dashboard="dashboard"
-            :can-manage="canManage"
-            @detail="detailPid = $event"
-            @execution="openExecution"
-            @admin="switchView('admin')"
-            @queue="switchView('queue')"
-            @tasks="showFilteredTasks"
-          />
+          <DashboardView :dashboard="dashboard" @tasks="showFilteredTasks" @execution="openExecution" />
         </template>
 
         <template v-else-if="['matrix','taskLogs','queue'].includes(view)">
@@ -221,7 +216,6 @@
             @select="selectExecutionTab"
             @record="openMatrixRecord"
             @history="openTaskHistory"
-            @settings="switchView('admin')"
             @task="detailPid = $event"
             @execution="openExecution"
             @logs="openMatrixLogs"
@@ -247,8 +241,6 @@
             :pending-actions="pendingActions"
             :can-manage="canManage"
             :can-operate="canOperate"
-            :can-publish="canPublish"
-            @release="openPackages"
             @search="searchTasks()"
             @reset="resetTaskFilters"
             @page="setTaskPage"
@@ -263,7 +255,6 @@
             @pause="pauseTask"
             @call="handleCallTask"
             @schedule="openScheduleDialog"
-            @log="openLatestLog"
             @favorites-only="setFavoritesOnly"
           />
         </template>
@@ -380,6 +371,7 @@
 import ServiceStatus from './components/ServiceStatus.vue';
 import ThemeToggle from './components/ThemeToggle.vue';
 import DashboardView from './views/DashboardView.vue';
+import RuntimeOverview from './components/RuntimeOverview.vue';
 import TaskWorkspaceView from './views/TaskWorkspaceView.vue';
 import ExecutionLogsView from './views/ExecutionLogsView.vue';
 import SystemEventsView from './views/SystemEventsView.vue';
@@ -507,8 +499,7 @@ const canManage = computed(() => user.roles.includes('admin'));
 const canPublish = computed(() => canManage.value ||
   (user.roles.includes('maintainer') && user.taskAccess.capabilities.includes('publish')));
 const gitlabEnabled = computed(() => Boolean(token.value) && canManage.value);
-const { summary: gitlabSummary, showReminder: showGitlabReminder, accept: acceptGitlabState, dismiss: dismissGitlabReminder } = useGitlabUpdates(gitlabEnabled);
-const unreadUpdates = computed(() => gitlabSummary.value?.unread ? gitlabSummary.value.count : 0);
+const { unreadCount: unreadUpdates, accept: acceptGitlabState } = useGitlabUpdates(gitlabEnabled);
 const canOperate = computed(() => canManage.value || user.roles.includes('maintainer'));
 const visibleNavItems = computed(() =>
   navItems.filter(item => ['tasks', 'matrix'].includes(item.id) ||
@@ -579,8 +570,6 @@ const { stopLiveEvents } = useLiveUpdates({
 });
 const {refreshActiveView} = useWorkspaceRefresh({token: refreshToken, view, loadDashboard, loadTasks, loadGroups,
   loadTaskLogs, loadSystemLogs, loadSystemIds, checkBackend, backendStatus, pushToast});
-let logDetailSerial = 0;
-
 const modal = reactive({
   open: false,
   title: '',
@@ -671,7 +660,6 @@ function formatModalContent(content) {
 }
 
 function closeModal() {
-  logDetailSerial++;
   modal.open = false;
 }
 
@@ -768,21 +756,6 @@ function openPackages(pid) {
 }
 async function refreshPackageTasks() {
   await Promise.all([loadTasks(), loadGroups()]);
-}
-
-async function openLatestLog(row) {
-  const serial = ++logDetailSerial;
-  showModal(`最新输出：${row.name || row.id}`, '正在读取输出…');
-  try {
-    const content = await api.detailLog({ id: row.id });
-    if (serial !== logDetailSerial || !modal.open) return;
-    markBackendHealthy();
-    modal.content = formatModalContent(content || '本次执行没有日志输出。');
-  } catch (error) {
-    if (serial !== logDetailSerial || !modal.open) return;
-    modal.content = error.message;
-    await handleRequestFailure(error, { toastTitle: '日志读取失败' });
-  }
 }
 
 function openTaskLog(row) {
@@ -916,9 +889,10 @@ onUnmounted(() => {
 <style scoped>
 .nav-unread { position: absolute; inset-block-start: 3px; inset-inline-end: 4px; padding: 1px 5px; border-radius: 10px; background: var(--brand-fill); color: var(--on-brand); font-size: 11px; }
 .topbar > .page-title { margin-inline-end: auto; }
+.topbar-tools { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 @media (max-width: 980px) {
   .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-  .topbar > .topbar-theme-toggle { grid-column: 2; grid-row: 1; }
+  .topbar > .topbar-tools { grid-column: 2; grid-row: 1; }
   .topbar > .top-actions { grid-column: 1 / -1; grid-row: 2; justify-content: flex-end; }
 }
 .asset-recovery{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:1200;width:min(560px,calc(100vw - 32px));box-sizing:border-box;padding:20px;border:1px solid var(--warning,#d4af65);border-radius:12px;background:var(--panel,#171717);color:var(--ink,#fff);box-shadow:var(--shadow);display:grid;gap:12px}.asset-recovery p{margin:0;line-height:1.6}.asset-recovery .btn{justify-self:start}

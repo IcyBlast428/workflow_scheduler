@@ -366,7 +366,14 @@ class Dashboard(Resource):
             if is_failure((job_stats.get(pid) or {}).get('last_status')):
                 counters['failed_jobs'] += 1
         if request.args.get('compact') == 'true':
-            if shared is None:
+            if request.args.get('resource_history') == 'true':
+                from app.bootstrap.resource_peaks import TIMELINE_HOURS, chart_timeline
+                current = chart_timeline(cpu_monitor_snapshot(hours=TIMELINE_HOURS))
+                latest = shared.get('resource_usage') if shared is not None else None
+                if latest is not None:
+                    current.update(current=latest['current'], current_memory=latest['current_memory'])
+                    current['warning'] = current['warning'] or latest['warning']
+            elif shared is None:
                 current = cpu_monitor_current()
             else:
                 current = shared.get('resource_usage')
@@ -379,6 +386,20 @@ class Dashboard(Resource):
         cpu_metrics = cpu_monitor_snapshot(hours=CPU_TIMELINE_HOURS, after=request.args.get('after', '')[:19])
         data = {'summary': counters, 'failure_rank': recent['failure_rank'], 'recent_runs': recent['recent_runs'], 'cpu_timeline': {'samples': cpu_metrics['samples'], 'cursor': cpu_metrics['cursor'], 'incremental': cpu_metrics['incremental'], 'markers': _load_task_start_markers(CPU_TIMELINE_HOURS, shared['task_starts'] if shared is not None else None), 'current': cpu_metrics['current'], 'current_memory': cpu_metrics['current_memory'], 'sample_interval_seconds': cpu_metrics['sample_interval_seconds'], 'retention_hours': cpu_metrics['retention_hours'], 'warning': cpu_metrics['warning']}}
         return success_msg(data)
+
+class ResourcePeak(Resource):
+
+    def get(self):
+        from app.bootstrap.resource_peaks import executions_at, sample_window
+        try:
+            since, at = sample_window(request.args.get('at'), request.args.get('from'))
+        except ValueError as exc:
+            return error_msg(str(exc)), 400
+        try:
+            return success_msg(executions_at(at, since))
+        except Exception:
+            logging.getLogger(__name__).warning('Resource peak execution lookup failed', exc_info=True)
+            return error_msg('峰值时的执行记录暂时无法读取。'), 503
 
 class State(Resource):
 

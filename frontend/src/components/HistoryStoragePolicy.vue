@@ -1,7 +1,7 @@
 <template>
   <StorageCapacity :report="capacity" />
   <section class="surface-card history-storage-policy">
-    <div class="section-heading"><h3>历史记录与日志摘要</h3><p>设置执行记录、日志摘要和成功回执的保留方式。</p></div>
+    <div class="section-heading"><h3>历史记录与日志摘要</h3></div>
     <LoadingStatus compact :active="loading" label="正在读取历史存储策略…" />
     <p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p>
     <p v-if="message" class="inline-alert success" role="status">{{ message }}</p>

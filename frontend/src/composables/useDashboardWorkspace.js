@@ -33,7 +33,7 @@ export function useDashboardWorkspace({
     const current = ++serial;
     dashboard.error = '';
     try {
-      const data = await api.dashboard({compact: true});
+      const data = await api.dashboard({compact: true, resource_history: true});
       if (current !== serial) return;
       dashboard.loaded = true;
       markBackendHealthy();

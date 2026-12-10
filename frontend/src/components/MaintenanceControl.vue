@@ -1,12 +1,12 @@
 <template>
-  <section ref="root" class="maintenance-control" :class="{ compact, 'surface-card': !compact }" aria-label="执行维护模式" @keydown.esc="closeWithEscape">
-    <div v-if="compact" class="maintenance-trigger">
+  <section ref="root" class="maintenance-control" aria-label="执行维护模式" @keydown.esc="closeWithEscape">
+    <div class="maintenance-trigger">
       <strong v-if="!controlsOpen && (state.enabled || error)" class="maintenance-notice" role="status">{{ statusLabel }}</strong>
       <button ref="trigger" type="button" class="btn" :class="{ warning: state.enabled || error }" :aria-expanded="controlsOpen" :aria-controls="panelId" @click="controlsOpen = !controlsOpen">
         {{ controlsOpen ? '收起维护' : '维护操作' }}
       </button>
     </div>
-    <div v-show="!compact || controlsOpen" :id="panelId" class="maintenance-panel" :class="{ 'surface-card': compact }">
+    <div v-show="controlsOpen" :id="panelId" class="maintenance-panel surface-card">
       <div class="filter-actions">
         <strong>{{ statusLabel }}</strong>
         <button type="button" class="btn" :disabled="busy" @click="load">刷新状态</button>
@@ -32,7 +32,7 @@
 import { computed, ref, onMounted, onBeforeUnmount, useId } from 'vue';
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
 import { api } from '../api';
-const props=defineProps({compact:Boolean,confirm:{type:Function,required:true}});
+const props=defineProps({confirm:{type:Function,required:true}});
 const expanded=ref(false), controlsOpen=ref(false);
 const root = ref(null), trigger = ref(null);
 const panelId = useId();
@@ -79,7 +79,7 @@ async function toggle() {
   finally { if (alive) busy.value=false; }
 }
 useRefreshLoop({load,enabled:()=>!busy.value});
-onMounted(() => { if (props.compact) document.addEventListener('pointerdown', closeOutside); });
+onMounted(() => { document.addEventListener('pointerdown', closeOutside); });
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', closeOutside);
   alive = false;
@@ -87,17 +87,19 @@ onBeforeUnmount(() => {
 });
 </script>
 <style scoped>
-.maintenance-control { margin-bottom: 16px; padding: 12px 16px; }
-.maintenance-panel { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.maintenance-control { position: relative; min-width: 0; font-size: 13px; }
 .maintenance-details { order: 4; flex-basis: 100%; display: grid; gap: 12px; overflow-wrap: anywhere; }
 .maintenance-active { margin-inline-start: auto !important; }
 .maintenance-expand { font-size: 12px; }
 .maintenance-control p { margin: 0; }
-.maintenance-control.compact { position: relative; min-width: 0; margin: 0; padding: 0; font-size: 13px; }
 .maintenance-trigger { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 10px; }
 .maintenance-trigger > button { flex: none; }
 .maintenance-notice { color: var(--warning); }
-.compact > .maintenance-panel {
+.maintenance-panel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
   position: absolute;
   inset-block-start: calc(100% + 8px);
   inset-inline-end: 0;
@@ -109,8 +111,6 @@ onBeforeUnmount(() => {
   background: var(--panel);
   box-shadow: var(--shadow);
 }
-.compact .maintenance-panel > .filter-actions { flex-basis: 100%; }
-.compact .maintenance-panel > .filter-actions > strong { flex-basis: 100%; }
-.compact .maintenance-panel > ul { flex-basis: 100%; }
-.compact .maintenance-details > input { min-width: 0; }
+.maintenance-panel > .filter-actions, .maintenance-panel > .filter-actions > strong, .maintenance-panel > ul { flex-basis: 100%; }
+.maintenance-details > input { min-width: 0; }
 </style>

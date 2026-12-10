@@ -1,7 +1,7 @@
 <template>
   <section class="matrix-page">
     <div class="matrix-toolbar">
-      <div class="matrix-heading"><div><h2>任务执行矩阵</h2><p>{{ displayMode === '2d' ? '按任务与小时查看执行分布 · 同一时段异常优先显示' : '横向时间轴 · 从左至右推进 · 分类分布在截面上' }}</p></div><button class="btn matrix-filter-toggle" :aria-expanded="filtersOpen" aria-controls="matrix-filters" @click="filtersOpen=!filtersOpen">{{ filtersOpen ? '收起筛选' : '筛选' }}</button></div>
+      <div class="matrix-heading"><h2>任务执行矩阵</h2><button class="btn matrix-filter-toggle" :aria-expanded="filtersOpen" aria-controls="matrix-filters" @click="filtersOpen=!filtersOpen">{{ filtersOpen ? '收起筛选' : '筛选' }}</button></div>
       <div id="matrix-filters" class="matrix-filters" :class="{'is-open':filtersOpen}">
         <label class="matrix-filter-field">视图 <select class="select" v-model="displayMode" aria-label="矩阵视图" @change="savePreferences()"><option value="3d">三维矩阵</option><option value="2d">二维时间图</option></select></label>
         <label class="checkbox-row"><input type="checkbox" v-model="live" @change="changeMode">实时跟随今天</label>
@@ -19,8 +19,7 @@
         <span><strong>{{ visibleData.tasks.length }}</strong> 个任务 / {{ groups.length }} 个类别</span>
         <span><strong>{{ data.total_executions.toLocaleString() }}</strong> 次调度记录</span>
         <span><strong>{{ data.active.filter(r => r.status === 'running').length }}</strong> 个执行中</span>
-        <span>服务器时间 {{ data.server_time }}</span>
-        <span>{{ live ? '实时跟随' : '固定历史日期 · 自动刷新已暂停' }} · 当前筛选显示 {{ visibleData.records.length }} 片</span>
+        <span v-if="!live">自动刷新已暂停</span>
       </div>
       <div class="matrix-notice" v-if="data.aggregated">当日记录较多，按 {{ data.bucket_minutes }} 分钟合并为 {{ data.records.length }} 片；同一时间段出现失败即标红。可点击查看次数和原始日志。</div>
       <div class="matrix-notice" v-for="warning in data.warnings" :key="warning">{{ warning }}</div>
@@ -30,22 +29,24 @@
         <canvas ref="canvas" aria-label="任务执行三维视图，可通过下方任务选择框查看任务及执行记录"></canvas>
         <div v-if="!data.tasks.length" class="matrix-empty">还没有可显示的任务</div>
         <div v-else-if="!data.records.length && !data.active.length" class="matrix-empty matrix-empty-small">当天暂无执行记录</div>
-        <div v-if="selectedTask" class="matrix-selection glass-surface glass-floating"><strong>{{ selectedTask.name }}</strong><span>{{ selectedTask.group }}<template v-if="selectedRecord"> · {{ statusName(selectedRecord.status) }} · {{ selectedRecord.time.slice(11,19) }}</template></span></div>
+        <div v-if="selectedTask" class="matrix-selection glass-surface glass-floating"><strong>{{ selectedTask.name }}</strong></div>
         <div class="matrix-surface-note glass-surface glass-floating">时间由左向右：当日 00:00 → 当前 → 未来 2 小时内的计划</div>
         <div class="matrix-camera-bar glass-surface glass-floating"><span>按住 Alt：左键旋转 · 右键向右放大、向左缩小 · 中键平移</span><button class="btn" @click="scene?.restore()" @keydown="scene?.keyboard($event)" title="键盘：Alt + 方向键旋转，Alt + 加减号缩放">恢复全景</button></div>
       </div>
       <div class="matrix-details">
         <section class="matrix-card"><h3>任务定位</h3>
           <label class="matrix-select-label">选择任务<select class="select" v-model="selectedPid" @change="selectedKey = ''"><option value="">选择任务…</option><optgroup v-for="group in groups" :key="group.name" :label="`${group.name} (${group.tasks.length})`"><option v-for="task in group.tasks" :key="task.pid" :value="task.pid">{{ task.name }}</option></optgroup></select></label>
-          <template v-if="selectedTask"><p>{{ selectedTask.group }} · 第 {{ position.row }} 行 / 第 {{ position.col }} 列</p><p>{{ selectedTask.pid }}</p><p>{{ selectedTask.invalid ? '配置异常' : !selectedTask.configured ? '尚未配置调度策略' : selectedTask.enabled ? '调度已启用' : '调度未运行' }}</p><button class="btn" @click="$emit('task', selectedPid)">任务详情 / 查看代码</button></template>
-          <p v-else>单击方格或选择任务，查看该任务的执行轨迹。</p>
+          <template v-if="selectedTask"><p>{{ selectedTask.group }} · {{ selectedTask.invalid ? '配置异常' : !selectedTask.configured ? '尚未配置调度策略' : selectedTask.enabled ? '调度已启用' : '调度未运行' }}</p><button class="btn" @click="$emit('task', selectedPid)">任务详情</button></template>
           <label v-if="selectedTask" class="matrix-focus"><input type="checkbox" v-model="focus">突出所选任务</label>
         </section>
         <section class="matrix-card"><h3>所选记录</h3>
-          <template v-if="selectedRecord"><p><span class="matrix-status" :class="selectedRecord.status">{{ statusName(selectedRecord.status) }}</span> {{ selectedRecord.time }}</p>
-            <template v-if="selectedRecord.count > 1 || data.aggregated && !selectedRecord.run_id && selectedRecord.status !== 'pending'"><p>{{ selectedRecord.start_time }} — {{ selectedRecord.end_time }}</p><p>共 {{ selectedRecord.count }} 次 · 成功 {{ selectedRecord.success || 0 }} · 失败 {{ selectedRecord.failed }}（含超时 {{ selectedRecord.timed_out || 0 }}） · 取消 {{ selectedRecord.cancelled || 0 }} · 中断 {{ selectedRecord.interrupted || 0 }} · 跳过 {{ selectedRecord.skipped || 0 }} · 错过 {{ selectedRecord.missed || 0 }}</p></template>
-            <template v-else><p>开始：{{ selectedRecord.start_time }}</p><p v-if="selectedRecord.duration != null">耗时：{{ selectedRecord.duration.toFixed(2) }} 秒</p></template>
-            <button v-if="isRun(selectedRecord)" class="btn" @click="$emit('execution', selectedRecord.run_id)">执行详情 / 日志</button>
+          <template v-if="selectedRecord"><p><span class="matrix-status" :class="selectedRecord.status">{{ statusName(selectedRecord.status) }}</span>
+            <template v-if="recordAggregated"> {{ displayDateTime(selectedRecord.start_time) }} — {{ displayDateTime(selectedRecord.end_time) }}</template>
+            <template v-else-if="selectedRecord.status === 'pending'"> {{ displayDateTime(selectedRecord.time) }}</template>
+          </p>
+            <template v-if="recordAggregated"><p>共 {{ selectedRecord.count }} 次 · 成功 {{ selectedRecord.success || 0 }} · 失败 {{ selectedRecord.failed }}（含超时 {{ selectedRecord.timed_out || 0 }}） · 取消 {{ selectedRecord.cancelled || 0 }} · 中断 {{ selectedRecord.interrupted || 0 }} · 跳过 {{ selectedRecord.skipped || 0 }} · 错过 {{ selectedRecord.missed || 0 }}</p></template>
+            <template v-else-if="selectedRecord.status !== 'pending'"><p>开始 {{ displayDateTime(selectedRecord.start_time) }}<template v-if="selectedRecord.end_time"> · 结束 {{ displayDateTime(selectedRecord.end_time) }}</template></p><p v-if="selectedRecord.duration != null">耗时 {{ selectedRecord.duration.toFixed(2) }} 秒</p></template>
+            <button v-if="isRun(selectedRecord)" class="btn" @click="$emit('execution', selectedRecord.run_id)">执行详情</button>
             <button v-else-if="selectedRecord.end_time" class="btn" @click="$emit('logs', selectedRecord)">查看{{ data.aggregated ? '该时间段' : '原始' }}日志</button>
             <p v-else-if="selectedRecord.status === 'pending'">这是调度器的下一次计划，实际执行时间以调度结果为准。</p>
           </template><p v-else>选择一片执行记录，查看状态和时间。</p>
@@ -55,12 +56,11 @@
         </section>
       </div>
     </template>
-    <div v-else-if="loading" class="matrix-card">正在读取任务与执行记录…</div>
   </section>
 </template>
 
 <script setup>
-import { timestamp } from '../timebase';
+import { displayDateTime, timestamp } from '../timebase';
 import MatrixHeatmap from './MatrixHeatmap.vue';
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
@@ -90,9 +90,12 @@ const visibleData=computed(()=>{
 });
 const layout=computed(()=>layoutTasks(visibleData.value?.tasks || [])),groups=computed(()=>layout.value.groups);
 const selectedTask=computed(()=>visibleData.value?.tasks.find(t=>t.pid===selectedPid.value));
-const position=computed(()=>layout.value.positions.get(selectedPid.value));
 const taskRecords=computed(()=>[...(visibleData.value?.records||[]),...(visibleData.value?.active||[]),...(visibleData.value?.pending||[])].filter(r=>r.pid===selectedPid.value).sort((a,b)=>b.time.localeCompare(a.time)));
 const selectedRecord=computed(()=>taskRecords.value.find(r=>r.key===selectedKey.value));
+const recordAggregated = computed(() => {
+  const record = selectedRecord.value;
+  return Boolean(record && (record.count > 1 || (data.value.aggregated && !record.run_id && record.status !== 'pending')));
+});
 const minDate=computed(()=>{if(!data.value)return '';const value=new Date(`${data.value.server_time.slice(0,10)}T12:00:00Z`);value.setUTCDate(value.getUTCDate()-89);return value.toISOString().slice(0,10);});
 const legend=['success','running','failed','timed_out','interrupted','skipped','missed','pending','queued','cancelled','unknown'].map(status=>[status,statusLabel(status)]);
 const statusName=status=>statusLabel(status);
@@ -127,7 +130,7 @@ onBeforeUnmount(()=>{disposed=true;++serial;window.removeEventListener('wfs:matr
 </script>
 
 <style scoped>
-.matrix-page{display:grid;gap:16px}.matrix-toolbar,.matrix-filters,.matrix-summary,.matrix-camera-bar,.matrix-legend{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.matrix-toolbar,.matrix-camera-bar{justify-content:space-between}.matrix-toolbar h2{margin:0;font-size:22px}.matrix-toolbar p,.matrix-card p{color:var(--muted);font-size:13px;line-height:1.65;overflow-wrap:anywhere}.matrix-toolbar p{margin:7px 0 0}.matrix-filters label{display:flex;gap:8px;align-items:center}.matrix-summary{font-size:13px;color:var(--muted)}.matrix-summary strong{color:var(--ink);font-size:19px}.matrix-summary span:last-child{margin-left:auto}.matrix-notice{padding:12px 16px;border:1px solid var(--line);background:var(--panel);border-radius:10px;font-size:13px;color:var(--muted)}.matrix-surface{position:relative;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--panel);background-image:radial-gradient(var(--line) .7px,transparent .7px);background-size:22px 22px}.matrix-surface canvas{display:block;width:100%;height:clamp(450px,62vh,780px);touch-action:none}.matrix-legend{position:absolute;z-index:1;left:20px;top:16px;font-size:12px;pointer-events:none}.matrix-legend span{display:flex;gap:7px;align-items:center}.matrix-legend i,.matrix-record-list i{display:inline-block;width:10px;height:10px;border-radius:2px;flex-shrink:0}.matrix-surface-note{position:absolute;bottom:13px;left:20px;font-size:11px;color:var(--muted);pointer-events:none}.matrix-camera-bar{font-size:12px;color:var(--muted)}.matrix-details{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.matrix-card{padding:20px;background:var(--panel);border:1px solid var(--line);border-radius:14px;min-width:0}.matrix-card h3{font-size:15px;margin:0 0 14px}.matrix-card small{color:var(--muted);font-weight:normal}.matrix-select-label{display:grid;gap:7px;font-size:12px;color:var(--muted)}.matrix-select-label select{width:100%;min-width:0}.matrix-focus{display:flex;align-items:center;gap:7px;margin-top:14px;font-size:12px}.matrix-record-list{max-height:225px;overflow:auto}.matrix-record-list button{display:flex;gap:9px;align-items:center;justify-content:flex-start;width:100%;padding:10px 7px;background:transparent;border:0;border-bottom:1px solid var(--line);color:var(--ink);text-align:left;cursor:pointer;font-size:12px}.matrix-record-list button.chosen{background:var(--bg);outline:1px solid var(--brand);outline-offset:-1px}.matrix-record-list button span:last-child{margin-left:auto}.matrix-status{padding:3px 8px;border-radius:4px;color:var(--matrix-badge-ink);font-size:12px}.matrix-empty{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:12px;background:var(--panel);color:var(--muted);pointer-events:none}.matrix-empty-small{top:auto;bottom:40px;transform:translateX(-50%);font-size:12px;white-space:nowrap}@media(max-width:900px){.matrix-details{grid-template-columns:1fr}.matrix-summary span:last-child{margin-left:0}.matrix-surface canvas{height:460px}.matrix-legend{gap:10px;left:12px;top:12px;right:12px}.matrix-surface-note{left:12px;font-size:10px}.matrix-camera-bar{gap:8px}.matrix-camera-bar span{line-height:1.8}}
+.matrix-page{display:grid;gap:16px}.matrix-toolbar,.matrix-filters,.matrix-summary,.matrix-camera-bar,.matrix-legend{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.matrix-toolbar,.matrix-camera-bar{justify-content:space-between}.matrix-toolbar h2{margin:0;font-size:22px}.matrix-card p{color:var(--muted);font-size:13px;line-height:1.65;overflow-wrap:anywhere}.matrix-filters label{display:flex;gap:8px;align-items:center}.matrix-summary{font-size:13px;color:var(--muted)}.matrix-summary strong{color:var(--ink);font-size:19px}.matrix-summary span:last-child{margin-left:auto}.matrix-notice{padding:12px 16px;border:1px solid var(--line);background:var(--panel);border-radius:10px;font-size:13px;color:var(--muted)}.matrix-surface{position:relative;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--panel);background-image:radial-gradient(var(--line) .7px,transparent .7px);background-size:22px 22px}.matrix-surface canvas{display:block;width:100%;height:clamp(450px,62vh,780px);touch-action:none}.matrix-legend{position:absolute;z-index:1;left:20px;top:16px;font-size:12px;pointer-events:none}.matrix-legend span{display:flex;gap:7px;align-items:center}.matrix-legend i,.matrix-record-list i{display:inline-block;width:10px;height:10px;border-radius:2px;flex-shrink:0}.matrix-surface-note{position:absolute;bottom:13px;left:20px;font-size:11px;color:var(--muted);pointer-events:none}.matrix-camera-bar{font-size:12px;color:var(--muted)}.matrix-details{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.matrix-card{padding:20px;background:var(--panel);border:1px solid var(--line);border-radius:14px;min-width:0}.matrix-card h3{font-size:15px;margin:0 0 14px}.matrix-card small{color:var(--muted);font-weight:normal}.matrix-select-label{display:grid;gap:7px;font-size:12px;color:var(--muted)}.matrix-select-label select{width:100%;min-width:0}.matrix-focus{display:flex;align-items:center;gap:7px;margin-top:14px;font-size:12px}.matrix-record-list{max-height:225px;overflow:auto}.matrix-record-list button{display:flex;gap:9px;align-items:center;justify-content:flex-start;width:100%;padding:10px 7px;background:transparent;border:0;border-bottom:1px solid var(--line);color:var(--ink);text-align:left;cursor:pointer;font-size:12px}.matrix-record-list button.chosen{background:var(--bg);outline:1px solid var(--brand);outline-offset:-1px}.matrix-record-list button span:last-child{margin-left:auto}.matrix-status{padding:3px 8px;border-radius:4px;color:var(--matrix-badge-ink);font-size:12px}.matrix-empty{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:12px;background:var(--panel);color:var(--muted);pointer-events:none}.matrix-empty-small{top:auto;bottom:40px;transform:translateX(-50%);font-size:12px;white-space:nowrap}@media(max-width:900px){.matrix-details{grid-template-columns:1fr}.matrix-summary span:last-child{margin-left:0}.matrix-surface canvas{height:460px}.matrix-legend{gap:10px;left:12px;top:12px;right:12px}.matrix-surface-note{left:12px;font-size:10px}.matrix-camera-bar{gap:8px}.matrix-camera-bar span{line-height:1.8}}
 .matrix-page {
   --matrix-grid: #70849b;
   --matrix-label: #202d3d;
@@ -224,7 +227,6 @@ onBeforeUnmount(()=>{disposed=true;++serial;window.removeEventListener('wfs:matr
   .matrix-filter-toggle { display:inline-flex; }
   .matrix-filters:not(.is-open) { display:none; }
   .matrix-toolbar { padding:16px; gap:14px; }
-  .matrix-heading p { margin-bottom:0; }
 }
 .matrix-legend { max-width:calc(100% - 40px); padding:12px 16px; gap:12px 18px; border:1px solid var(--surface-glass-edge); }
 .matrix-surface-note { padding:10px 14px; bottom:18px; max-width:calc(100% - 40px); border:1px solid var(--surface-glass-edge); }
@@ -232,7 +234,6 @@ onBeforeUnmount(()=>{disposed=true;++serial;window.removeEventListener('wfs:matr
 .matrix-camera-bar .btn { min-height:34px; padding:6px 10px; border-radius:12px; }
 .matrix-selection { position:absolute; right:20px; top:112px; max-width:min(340px,calc(100% - 40px)); padding:14px 18px; display:grid; gap:6px; border:1px solid var(--surface-glass-edge); pointer-events:none; }
 .matrix-selection strong { font-size:13px; overflow-wrap:anywhere; }
-.matrix-selection span { font-size:12px; color:var(--muted-strong); }
 @media (max-width:1100px) { .matrix-camera-bar span { display:none; } .matrix-surface-note { max-width:calc(100% - 150px); } }
 @media (max-width:560px) { .matrix-legend { top:12px; left:12px; max-width:calc(100% - 24px); padding:10px 12px; gap:8px 12px; font-size:11px; } .matrix-selection { right:12px; top:auto; bottom:90px; } .matrix-camera-bar { right:12px; bottom:12px; padding:6px; } .matrix-surface-note { left:12px; bottom:12px; padding:8px 10px; } }
 </style>

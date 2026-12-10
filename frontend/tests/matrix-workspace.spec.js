@@ -17,9 +17,12 @@ test('recent results group columns horizontally, preserve selection and buffer h
  await chart.locator('.recent-task').first().locator('.recent-cell').last().click();await expect(chart.locator('.recent-selection')).toContainText('任务_01');
  expect(new URL((await latestRequest).url()).searchParams.get('run_id')).toBe('0'.repeat(32));
  const dialog=page.locator('.execution-modal');await expect(dialog.locator('.execution-output')).toContainText('执行详情测试');
- await expect(dialog.getByLabel('执行摘要')).toContainText('1.0 秒');await expect(dialog.getByLabel('执行摘要')).toContainText('abcdef012345');
+ await expect(dialog.getByLabel('执行摘要')).toContainText('1.0 秒');
+ const details=dialog.locator('details').filter({hasText:'执行与版本信息'});
+ await details.locator('summary').click();await expect(details.getByText('任务版本 abcdef0123456789', {exact:true})).toBeVisible();
  await expect(dialog.getByRole('region',{name:'故障证据'})).toContainText('ERROR 执行详情测试');
  await dialog.locator('.modal-head button').click();await expect(dialog).not.toBeVisible();
+ await expect(chart.getByRole('button',{name:'查看本次详情',exact:true})).toHaveCount(0);
  await scroll.evaluate(el=>el.scrollLeft=el.scrollWidth);const position=await scroll.evaluate(el=>el.scrollLeft);expect(position).toBeGreaterThan(0);
  await chart.getByRole('button',{name:'查看任务历史',exact:true}).click();await expect(page.getByLabel('任务编号',{exact:true})).toHaveValue('task-0');await expect(page).toHaveURL(/#matrix\?.*tab=logs/);
  await page.getByRole('button',{name:'最近结果',exact:true}).click();await expect(chart.locator('.recent-selection')).toContainText('任务_01');await expect.poll(()=>scroll.evaluate(el=>el.scrollLeft)).toBe(position);

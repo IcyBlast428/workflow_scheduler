@@ -1,6 +1,6 @@
 <template>
   <section class="surface-card version-storage">
-    <div class="section-heading"><h3>任务版本占用</h3><p>检查代码、依赖环境与回收站的空间占用，并预览保留范围。</p></div>
+    <div class="section-heading"><h3>任务版本占用</h3></div>
     <div class="filter-actions"><label class="storage-keep">每个任务至少保留最近 <input v-model.number="keep" class="input" type="number" min="20" max="500" aria-label="保留版本数"> 个版本</label><button class="btn" :disabled="loading" @click="load">{{ loading ? '正在检查…' : '检查版本占用' }}</button></div>
     <p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p>
     <template v-if="data"><div class="admin-metrics"><div class="mini-stat"><span>已扫描占用</span><strong>{{ size(data.bytes) }}</strong></div><div class="mini-stat"><span>其中回收站</span><strong>{{ size(data.trash_bytes) }}</strong></div><div class="mini-stat"><span>保留范围外候选</span><strong>{{ size(data.candidate_bytes) }}</strong></div></div>

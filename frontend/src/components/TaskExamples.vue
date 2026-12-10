@@ -1,6 +1,5 @@
 <template>
-  <section class="panel task-examples">
-    <div class="panel-head"><div><h2>任务示例</h2><p>从示例开始编写任务，提交到 GitLab 后，在「代码更新」审查并发布。</p></div></div>
+  <section class="panel task-examples" aria-label="任务示例">
     <div class="panel-body examples-body">
       <AiAnalysis kind="docs" title="询问 AI" />
       <TaskWritingGuide open />

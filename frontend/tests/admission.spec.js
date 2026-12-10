@@ -44,7 +44,8 @@ test('GaussDB platform source and the embedded version workspace remain accessib
   await expect((await openTaskDetailMore(page)).getByRole('button',{name:'连接授权',exact:true})).toHaveCount(0);
   await detailTab(page,'版本历史');
   await expect(page.getByRole('dialog')).toHaveCount(1);
-  await expect(dialog.locator('.release-top')).toContainText('当前版本');
+  await expect(dialog.getByLabel('任务运行摘要')).toContainText('当前代码版本');
+  await expect(dialog.getByLabel('版本记录')).toBeVisible();
   await page.setViewportSize({width:390,height:844});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   expect(faults).toEqual([]);

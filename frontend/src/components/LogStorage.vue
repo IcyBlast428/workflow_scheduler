@@ -9,7 +9,7 @@
       <p class="hint">结束时间早于 {{ plan.cutoff.split('.')[0] }}。{{ plan.missing }} 条日志为空或文件已不存在，仅更新清理标记。后台现有自动保留期为 {{ plan.automatic_retention_days }} 天，由运维部署配置管理；此处预览不改变自动保留期。</p>
       <p v-if="plan.partial" class="inline-alert warning">本次为有上限的分批检查，并非全部日志占用；完成本批后请再次预览。</p>
       <p v-if="plan.skipped" class="hint">已跳过 {{ plan.skipped }} 条不满足条件或路径无法安全清理的执行。</p>
-      <template v-if="plan.count"><p>删除的日志文件不可恢复；需要留档请先下载或备份。计划十分钟有效。</p><label>输入“{{ plan.confirm }}”确认<input v-model="confirmation" class="input" aria-label="日志清理确认文字" :disabled="busy" /></label><button class="btn danger" :disabled="busy || confirmation!==plan.confirm" @click="cleanup">清理本批执行日志</button></template>
+      <template v-if="plan.count"><p>删除的日志文件不可恢复，需要留档请先备份。计划十分钟有效。</p><label>输入“{{ plan.confirm }}”确认<input v-model="confirmation" class="input" aria-label="日志清理确认文字" :disabled="busy" /></label><button class="btn danger" :disabled="busy || confirmation!==plan.confirm" @click="cleanup">清理本批执行日志</button></template>
       <p v-else class="hint">本次检查未发现可清理日志。</p>
     </template>
   </section>

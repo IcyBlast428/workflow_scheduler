@@ -194,6 +194,9 @@ export const api = {
   dashboard(params = {}) {
     return request('/api/taskinfo/dashboard', { params });
   },
+  resourcePeak(at, from, signal) {
+    return request('/api/taskinfo/resource-peak', { params: { at, from }, signal });
+  },
   events() {
     return request('/api/taskinfo/events');
   },
@@ -226,9 +229,6 @@ export const api = {
   },
   systemIds() {
     return request('/api/taskinfo/systemids', { method: 'POST' });
-  },
-  detailLog(params) {
-    return request('/api/taskinfo/logview', { method: 'POST', params });
   },
   discardManualRequest(pid) { sessionStorage.removeItem('wfs:manual:' + getToken() + ':' + pid); },
   async callTask(params) {

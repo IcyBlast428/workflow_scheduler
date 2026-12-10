@@ -12,12 +12,11 @@
     </button>
     <Teleport to="body">
     <div v-if="open" id="account-menu" ref="dropdown" class="user-dropdown glass-surface glass-floating" :style="menuPosition" role="menu" :aria-label="`${name} 账户操作`" @focusout="onFocusOut" @keydown="onKeydown">
-      <div class="user-dropdown-heading" role="presentation"><strong>{{ name }}</strong><span>当前登录账户</span></div>
       <template v-if="admin">
         <button v-for="item in entries" :key="item.id" class="user-menu-item account-navigation" type="button" role="menuitem" :aria-current="current === item.id || item.id === 'admin' && ['connections','repository'].includes(current) ? 'page' : undefined" @click="navigate(item.id)">{{ item.label }}</button>
         <div class="account-menu-divider" role="separator" />
       </template>
-      <button ref="logout" class="user-menu-item" type="button" role="menuitem" @click="exit">
+      <button class="user-menu-item" type="button" role="menuitem" @click="exit">
         <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M8 4H4v12h4M8 10h9m-3-3 3 3-3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
         退出登录
       </button>
@@ -31,7 +30,7 @@ const props = defineProps({ name: { type: String, default: 'Admin' }, avatar: St
 const emit = defineEmits(['logout','navigate']);
 const entries = [{id:'admin',label:'平台设置'},{id:'systemLogs',label:'平台事件'},{id:'packages',label:'任务示例与文档'}];
 function navigate(id) { close(); emit('navigate',id); }
-const root = ref(null), dropdown = ref(null), trigger = ref(null), logout = ref(null), open = ref(false);
+const root = ref(null), dropdown = ref(null), trigger = ref(null), open = ref(false);
 const menuPosition = ref({});
 function positionMenu() {
   if (!open.value || !trigger.value) return;

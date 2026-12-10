@@ -8,16 +8,20 @@ async function login(page, username = 'admin', hash = 'tasks') {
   await expect(page.locator('.app-shell')).toBeVisible();
 }
 
-test('login reminder opens real GitLab diff review, read state persists and mobile layout fits', async ({ page }) => {
+test('unread code nav opens real GitLab diff review, read state persists and mobile layout fits', async ({ page }) => {
   const faults = [];
   page.on('pageerror', error => faults.push(error.message));
   await login(page);
-  await expect(page.locator('.gitlab-reminder')).toContainText('待合并 1 项');
-  await page.getByRole('button', { name: '查看代码差异', exact: true }).click();
+  const codes = page.getByRole('navigation', { name: '工作区导航' }).getByRole('button', { name: '代码更新', exact: true });
+  await expect(codes.locator('.nav-unread')).toHaveText('3');
+  await codes.click();
   await expect(page).toHaveURL(/#gitlab$/);
   await expect(page.locator('.gitlab-update-row')).toHaveCount(3);
   await expect(page.getByLabel('代码差异审查')).toContainText('待合并 · feature/report');
   await expect(page.locator('.gitlab-status')).toContainText(/最近检查 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?![.\d])/);
+  await expect(page.locator('.gitlab-status')).not.toContainText('待合并');
+  await expect(page.getByRole('button', { name: '待合并 1', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '版本差异 2', exact: true })).toBeVisible();
   await expect(page.getByLabel('文件差异')).toContainText('+new-platform');
   await expect(page.getByRole('link', { name: '去 GitLab 查看合并请求' })).toHaveAttribute('href', /source_branch=feature%2Freport/);
   await expect(page.getByRole('link', { name: '在 GitLab 查看完整差异' })).toHaveAttribute('href', new RegExp('b{40}\\.\\.\\.c{40}'));
@@ -33,7 +37,7 @@ test('login reminder opens real GitLab diff review, read state persists and mobi
   await expect(page.getByRole('button', { name: '标记本批已读', exact: true })).toHaveCount(0);
   await page.goto('/admin/#tasks');
   await expect(page.locator('.app-shell')).toBeVisible();
-  await expect(page.locator('.gitlab-reminder')).toHaveCount(0);
+  await expect(codes.locator('.nav-unread')).toHaveCount(0);
   expect(faults).toEqual([]);
 });
 
@@ -54,12 +58,11 @@ test('configuration masks the token, validates relative directories and saves wi
   expect((await page.request.get('/api/admin/gitlab-updates/configuration')).status()).toBe(200);
 });
 
-test('ordinary users receive neither code reminders nor protected GitLab data', async ({ page }) => {
+test('ordinary users cannot open code updates or read protected GitLab data', async ({ page }) => {
   const protectedCalls = [];
   page.on('request', request => { if (request.url().includes('/api/admin/gitlab-updates')) protectedCalls.push(request.url()); });
   await login(page, 'browser-viewer', 'gitlab');
   await expect(page).toHaveURL(/\/viewer\/#tasks/);
-  await expect(page.locator('.gitlab-reminder')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /代码更新/ })).toHaveCount(0);
   expect(protectedCalls).toEqual([]);
   expect((await page.request.get('/api/admin/gitlab-updates/state')).status()).toBe(403);

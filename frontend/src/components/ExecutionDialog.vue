@@ -1,6 +1,6 @@
 <template>
   <ModalShell :embedded="embedded" :open="open" :label="title" panel-class="execution-modal" drawer @close="$emit('close')">
-      <header class="modal-head execution-head"><div><h3>{{ title }}</h3><p v-if="runId" class="hint mono">{{ runId }}</p></div>
+      <header class="modal-head execution-head"><h3>{{ title }}</h3>
         <button class="btn icon-only" title="关闭" @click="$emit('close')">×</button></header>
       <div class="modal-body execution-body">
         <LoadingStatus compact :active="initialLoading" label="正在读取执行详情与日志…" />
@@ -8,13 +8,13 @@
         <section v-if="record.status" class="workbench-summary" aria-label="执行摘要">
           <div><small>执行结果</small><strong><span class="tag" :class="statusClass(record.status)">{{ statusLabel(record.status) }}</span></strong></div>
           <div><small>执行耗时</small><strong>{{ elapsed }}</strong></div>
-          <div><small>任务代码版本</small><strong class="mono" :title="record.code_version?.task_release">{{ record.code_version?.task_release?.slice(0,12) || '未记录' }}</strong></div>
         </section>
         <section v-if="evidence" class="failure-evidence inline-alert warning" aria-label="故障证据">
           <div class="failure-heading">
             <h4>故障证据</h4>
             <span class="tag warning">{{ evidence.category }}</span>
-            <button v-if="evidence.log_available" type="button" class="btn" @click="openEvidenceLog">{{ evidence.log_offset == null ? '查看日志' : '定位日志' }}</button>
+            <button v-if="evidence.log_available && (evidence.log_offset != null || contentView !== 'logs' || historical)"
+              type="button" class="btn" @click="openEvidenceLog">{{ evidence.log_offset == null ? '查看日志' : '定位日志' }}</button>
           </div>
           <dl class="failure-facts">
             <div v-if="evidence.reason"><dt>执行说明</dt><dd>{{ evidence.reason }}</dd></div>
@@ -31,20 +31,35 @@
           <button class="btn" :class="contentView === 'logs' ? 'primary' : ''" :aria-pressed="contentView === 'logs'" @click="contentView='logs'">执行日志</button>
           <button class="btn" :class="contentView === 'outputs' ? 'primary' : ''" :aria-pressed="contentView === 'outputs'" @click="outputsVisited=true;contentView='outputs'">输出文件</button>
         </div>
-        <details v-if="record.status" class="disclosure"><summary>执行时间、来源与版本信息</summary><div class="disclosure-body"><div class="execution-meta">
-          <span v-if="record.pid">任务 ID：{{ record.pid }}</span>
-          <span v-if="record.group_name">组名：{{ record.group_name }}</span>
-          <span v-if="record.folder_name">任务目录：{{ record.folder_name }}</span>
-          <span>来源：{{ executionSource(record) }} · {{ record.actor }}</span>
-          <span v-if="record.replay_of">原执行：{{ record.replay_of }}</span>
-          <span>开始：{{ record.start_time || '尚未开始' }}</span><span>结束：{{ record.end_time || '尚未结束' }}</span>
-          <span>最近心跳：{{ record.heartbeat || '-' }}</span>
-          <span>计划：{{ record.scheduled_time || record.created_at || '-' }} · 启动延迟：{{ record.start_delay_seconds?.toFixed(2) ?? '-' }} 秒</span>
-        </div><p v-if="reason.length > 320" class="execution-reason">{{ reason }}</p>
-        <details v-if="record.code_version" class="disclosure"><summary>本次执行的代码与环境</summary><div class="disclosure-body"><p>平台版本：{{ record.code_version.release }} · {{ record.code_version.python }}</p><p v-if="record.code_version.task_release" class="mono">任务版本 {{ record.code_version.task_release }} · 包 SHA256 {{ record.code_version.package_sha256 }}</p><p class="mono">入口 {{ record.code_version.entry }} · SHA256 {{ record.code_version.entry_sha256 }}</p><p class="mono">依赖摘要 {{ record.code_version.dependency_sha256 }}</p><p class="hint">代码查看页显示当前文件；历史执行以此处版本和摘要为准。</p></div></details>
-        <p v-if="record.business_date" class="hint">业务日期：{{ record.business_date }} · 重试次数：{{ record.retry_attempt || 0 }}</p>
-        <p v-if="record.code_version?.shared_sdk_sha256" class="hint mono">公共 SDK：{{ record.code_version.shared_sdk_package || '冻结快照' }} · {{ record.code_version.shared_sdk_sha256 }}</p>
-        </div></details>
+        <details v-if="record.status" class="disclosure">
+          <summary>执行与版本信息</summary>
+          <div class="disclosure-body">
+            <div class="execution-meta">
+              <span v-if="runId">执行 ID：{{ runId }}</span>
+              <span v-if="record.pid">任务 ID：{{ record.pid }}</span>
+              <span v-if="record.group_name">组名：{{ record.group_name }}</span>
+              <span v-if="record.folder_name">任务目录：{{ record.folder_name }}</span>
+              <span>来源：{{ executionSource(record) }}<template v-if="record.actor"> · {{ record.actor }}</template></span>
+              <span v-if="record.replay_of">原执行：{{ record.replay_of }}</span>
+              <span>开始：{{ displayDateTime(record.start_time, '尚未开始') }}</span>
+              <span>结束：{{ displayDateTime(record.end_time, '尚未结束') }}</span>
+              <span v-if="record.heartbeat && ['queued', 'running'].includes(record.status)">最近心跳：{{ displayDateTime(record.heartbeat) }}</span>
+              <span v-if="record.scheduled_time">计划：{{ displayDateTime(record.scheduled_time) }}</span>
+              <span v-else-if="record.created_at">请求时间：{{ displayDateTime(record.created_at) }}</span>
+              <span v-if="record.start_delay_seconds != null">启动延迟：{{ record.start_delay_seconds.toFixed(2) }} 秒</span>
+              <span v-if="record.business_date">业务日期：{{ record.business_date }} · 重试次数：{{ record.retry_attempt || 0 }}</span>
+            </div>
+            <p v-if="reason.length > 320" class="execution-reason">{{ reason }}</p>
+            <div v-if="record.code_version" class="execution-version">
+              <h4>执行时的代码与环境</h4>
+              <p v-if="record.code_version.release || record.code_version.python">{{ [record.code_version.release, record.code_version.python].filter(Boolean).join(' · ') }}</p>
+              <p v-if="record.code_version.task_release" class="mono">任务版本 {{ record.code_version.task_release }}<template v-if="record.code_version.package_sha256"> · 包 SHA256 {{ record.code_version.package_sha256 }}</template></p>
+              <p v-if="record.code_version.entry" class="mono">入口 {{ record.code_version.entry }}<template v-if="record.code_version.entry_sha256"> · SHA256 {{ record.code_version.entry_sha256 }}</template></p>
+              <p v-if="record.code_version.dependency_sha256" class="mono">依赖摘要 {{ record.code_version.dependency_sha256 }}</p>
+              <p v-if="record.code_version.shared_sdk_sha256" class="mono">公共 SDK {{ record.code_version.shared_sdk_package || '冻结快照' }} · {{ record.code_version.shared_sdk_sha256 }}</p>
+            </div>
+          </div>
+        </details>
         <p v-if="record.log_truncated" class="hint">保留日志已达到容量上限，后续输出已丢弃。</p>
         <div v-show="contentView === 'logs'" class="execution-comparison" :class="{'has-diagnosis':showDiagnosis}">
           <div class="execution-log-panel">
@@ -226,6 +241,8 @@ onUnmounted(() => { generation++; });
 .failure-facts dt { color: var(--muted); }
 .failure-facts dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .failure-reference { color: var(--brand-strong); }
+.execution-version { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.execution-version h4, .execution-version p { margin: 0; }
 .log-highlight { color: var(--danger); }
 @media (max-width: 520px) {
   .failure-facts div { grid-template-columns: 1fr; gap: 1px; }

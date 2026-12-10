@@ -6,7 +6,7 @@
   <RecentExecutionMatrix v-if="visited.has('recent')" v-show="tab==='recent'" :active="tab==='recent'" :user-key="userKey" @task="$emit('task',$event)" @record="$emit('record',$event)" @history="$emit('history',$event)" />
   <ExecutionMatrix v-if="visited.has('timeline')" v-show="tab==='timeline'" :active="tab==='timeline'" :user-key="userKey" @task="$emit('task',$event)" @execution="$emit('execution',$event)" @logs="$emit('logs',$event)" />
   <div v-if="visited.has('logs')" v-show="tab==='logs'" class="execution-records-pane"><slot name="logs" /></div>
-  <ExecutionQueue v-if="visited.has('queue') && canManage" v-show="tab==='queue'" :active="tab==='queue'" :confirm="confirm" @detail="$emit('task',$event)" @execution="$emit('execution',$event)" @settings="$emit('settings')" />
+  <ExecutionQueue v-if="visited.has('queue') && canManage" v-show="tab==='queue'" :active="tab==='queue'" :confirm="confirm" @detail="$emit('task',$event)" @execution="$emit('execution',$event)" />
  </section>
 </template>
 <script setup>
@@ -15,7 +15,7 @@ import ExecutionMatrix from './ExecutionMatrix.vue';
 import RecentExecutionMatrix from './RecentExecutionMatrix.vue';
 import ExecutionQueue from './ExecutionQueue.vue';
 const props=defineProps({userKey:String,canManage:Boolean,confirm:Function,selectedTab:String});
-defineEmits(['task','execution','logs','settings','select','record','history']);
+defineEmits(['task','execution','logs','select','record','history']);
 const tabs=computed(()=>[{id:'recent',label:'最近结果'},{id:'timeline',label:'当日轨迹'},{id:'logs',label:'执行记录'},...(props.canManage?[{id:'queue',label:'执行队列'}]:[])]);
 const tab=computed(()=>tabs.value.some(item=>item.id===props.selectedTab)?props.selectedTab:'recent');
 const visited=reactive(new Set());

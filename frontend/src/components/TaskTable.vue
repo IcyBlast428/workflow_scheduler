@@ -2,7 +2,7 @@
   <div v-if="view === 'grid'" class="task-grid-wrap">
     <ul class="task-grid" aria-label="任务网格">
       <li
-        v-for="{ row, scheduleState, gitlabChange } in gridRows"
+        v-for="{ row, scheduleState } in gridRows"
         :key="row.id"
         class="task-grid-item"
         :data-result="exitClass(row.last_status)"
@@ -12,18 +12,11 @@
         <div class="task-grid-time">
           <time v-if="row.next_run_time" class="clip" :title="row.next_run_time">{{ row.next_run_time }}</time>
         </div>
-        <div class="task-grid-content" :class="{ 'has-metadata': row.tags?.length || gitlabChange }">
+        <div class="task-grid-content" :class="{ 'has-metadata': row.tags?.length }">
           <button class="task-name-link" type="button" :title="row.name" @click="$emit('detail', row)">
             <span class="task-grid-name">{{ row.name }}</span>
           </button>
-          <div v-if="row.tags?.length || gitlabChange" class="task-grid-meta">
-            <span v-if="row.tags?.length" class="task-grid-tags clip" :title="row.tags.join('、')">{{ row.tags.join(' · ') }}</span>
-            <button v-if="gitlabChange" class="task-change-badge tag" type="button"
-              :title="changeLabel(gitlabChange.kind)" :aria-label="changeLabel(gitlabChange.kind)"
-              :class="gitlabChange.kind === 'delete' ? 'danger' : 'warning'" @click="$emit('release', row.id)">
-              {{ gitlabChange.kind === 'delete' ? '已删除' : '有更新' }}
-            </button>
-          </div>
+          <span v-if="row.tags?.length" class="task-grid-tags clip" :title="row.tags.join('、')">{{ row.tags.join(' · ') }}</span>
         </div>
         <TaskRowActions v-bind="rowActionProps(row)" v-on="rowActionListeners" />
       </li>
@@ -54,7 +47,7 @@
         </tr>
       </thead>
       <tbody>
-        <tr v-for="row in rows" :key="row.id" :class="change(row.id) ? 'gitlab-row-' + change(row.id).kind : ''">
+        <tr v-for="row in rows" :key="row.id">
           <td class="task-name-cell">
             <div class="task-identity">
               <input
@@ -84,7 +77,6 @@
                   <small v-if="columns.includes('failed')">连续 / 累计失败 {{ row.failed_times || 0 }} / {{ row.total_failures || 0 }}</small>
                   <small>下次 {{ row.next_run_time || '未安排' }}</small>
                 </div>
-                <button v-if="canManage && change(row.id)" class="task-change-badge tag" :class="change(row.id).kind === 'delete' ? 'danger' : 'warning'" @click="$emit('release', row.id)">{{ changeLabel(change(row.id).kind) }}</button>
                 <div
                   v-if="row.config_error"
                   class="muted clip"
@@ -151,18 +143,11 @@ const props = defineProps({
   pendingActions: { type: Object, default: () => ({}) },
   canOperate: { type: Boolean, default: true },
   canManage: { type: Boolean, default: true },
-  gitlabChanges: { type: Array, default: () => [] },
 });
-const changesByTask = computed(() => new Map(
-  props.gitlabChanges.filter(item => item.kind !== 'new').map(item => [item.pid, item]),
-));
-const change = pid => changesByTask.value.get(pid);
-const changeLabel = kind => kind === 'delete' ? 'GitLab 已删除 · 确认删除' : 'GitLab 有更新 · 审查发布';
 const gridRows = computed(() => props.view === 'grid'
   ? props.rows.map(row => ({
     row,
     scheduleState: gridScheduleState(row),
-    gitlabChange: props.canManage && change(row.id),
   }))
   : []);
 
@@ -171,15 +156,13 @@ const emit = defineEmits([
   'pause',
   'call',
   'schedule',
-  'log',
   'detail',
   'favorite',
   'select',
   'execution',
-  'release',
 ]);
 const rowActionListeners = Object.fromEntries(
-  ['action', 'pause', 'call', 'schedule', 'log', 'detail', 'favorite', 'execution']
+  ['action', 'pause', 'call', 'schedule', 'favorite', 'execution']
     .map(event => [event, (...args) => emit(event, ...args)]),
 );
 
@@ -243,7 +226,6 @@ function gridScheduleState(row) {
 </script>
 <style scoped>
 :global(html:has(.task-table-wrap)) { scrollbar-gutter: stable; }
-.gitlab-row-update{background:var(--brand-soft)}.gitlab-row-delete{background:var(--danger-soft)}.gitlab-row-update .task-name-cell{box-shadow:inset 3px 0 var(--brand)}.gitlab-row-delete .task-name-cell{box-shadow:inset 3px 0 var(--danger)}.task-change-badge{margin-top:8px;cursor:pointer;text-align:left;white-space:normal;font:inherit;font-size:12px;border:1px solid currentColor}
 .task-table.hide-group .col-group,.task-table.hide-group tr>:nth-child(2),.task-table.hide-pending .col-pending,.task-table.hide-pending tr>:nth-child(4),.task-table.hide-failed .col-failed,.task-table.hide-failed tr>:nth-child(6){display:none}
 .task-table.hide-group.hide-pending.hide-failed { min-width: 720px; }
 .task-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -263,7 +245,6 @@ function gridScheduleState(row) {
 .task-table.compact tbody .task-identity > input { margin: 0; }
 .task-table.compact tbody .task-name-copy { flex: 1; gap: 3px; }
 .task-table.compact tbody .tag { min-height: 20px; padding-block: 1px; }
-.task-table.compact tbody .task-change-badge { margin-block-start: 0; justify-self: start; }
 .task-table.compact tbody :deep(.task-actions > .btn) {
   min-height: 26px;
   padding: 3px 9px;
@@ -323,17 +304,7 @@ function gridScheduleState(row) {
   white-space: normal;
 }
 .has-metadata .task-grid-name { -webkit-line-clamp: 2; }
-.task-grid-meta { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .task-grid-tags { min-width: 0; color: var(--muted); font-size: 11px; line-height: 14px; }
-.task-grid-item .task-change-badge {
-  flex: none;
-  min-height: 16px;
-  margin-block-start: 0;
-  padding: 0 4px;
-  white-space: nowrap;
-  font-size: 10px;
-  line-height: 14px;
-}
 .task-grid-item :deep(.task-actions) { justify-content: flex-end; gap: 3px; }
 .task-grid-item :deep(.task-actions > .btn) {
   min-width: 0;

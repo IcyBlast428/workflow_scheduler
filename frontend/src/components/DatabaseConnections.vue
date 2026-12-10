@@ -1,31 +1,30 @@
 <template>
   <section class="panel connection-panel">
-    <div class="panel-head"><div><h2>数据库连接</h2><p>平台连接与任务业务连接分开管理；业务任务统一通过 NewDB 使用连接标识。</p></div><button class="btn" :disabled="busy || loading" @click="load">刷新</button></div>
+    <div class="panel-head"><h2>数据库连接</h2></div>
     <nav class="connection-tabs" aria-label="数据库连接分类"><button class="btn" :class="{primary:tab==='business'}" :aria-pressed="tab==='business'" @click="tab='business'">业务数据库 · {{ profiles.length }}</button><button class="btn" :class="{primary:tab==='platform'}" :aria-pressed="tab==='platform'" @click="tab='platform'">平台数据库</button><button class="btn" :class="{primary:tab==='nacos'}" :aria-pressed="tab==='nacos'" @click="tab='nacos'">Nacos 连接</button></nav>
     <PlatformDatabase v-show="tab==='platform'" :confirm="confirm" />
     <NacosSettings v-if="nacosVisited" v-show="tab==='nacos'" :active="tab==='nacos'" :confirm="confirm" />
     <div v-show="tab==='business'" class="panel-body connection-body">
       <LoadingStatus compact :active="loading" label="正在读取连接设置…" />
       <p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p><p v-if="message" class="inline-alert success" role="status">{{ message }}</p>
-      <div class="connection-list-tools"><label>查找业务连接<input class="input" v-model.trim="query" placeholder="名称、标识、类型或环境" /></label><button class="btn primary" :disabled="Boolean(busy)" @click="choose(empty())">＋ 新建业务连接</button></div>
+      <div class="connection-list-tools"><label>查找业务连接<input class="input" v-model.trim="query" placeholder="名称、标识、类型或环境" /></label><button class="btn" :disabled="busy || loading" @click="load">刷新业务连接</button><button class="btn primary" :disabled="Boolean(busy)" @click="choose(empty())">＋ 新建业务连接</button></div>
       <p class="hint connection-table-help">连接列表可左右滑动，查看类型、状态与编辑操作。</p>
       <div class="table-scroll"><table class="connection-table"><thead><tr><th>业务连接</th><th>数据库类型</th><th>环境</th><th>关联任务</th><th>状态</th><th>管理</th></tr></thead><tbody><tr v-for="item in filteredProfiles" :key="item.id" :class="{'selected-row':form.id===item.id}"><td><strong>{{ item.name || item.id }}</strong><small>{{ item.id }}</small></td><td>{{ typeLabel(item.dialect) }}<small>{{ item.source==='nacos'?'Nacos 配置':'直接配置' }}</small></td><td>{{ item.environment || '未标记' }}</td><td>{{ usages.find(u=>u.id===item.id)?.usage?.length || 0 }}</td><td><span class="tag" :class="item.enabled?'success':'info'">{{ item.archived?'已归档':item.enabled?'已启用':'已停用' }}</span></td><td><button class="btn" :disabled="Boolean(busy)" @click="choose(item)">编辑<span class="sr-only"> {{ item.id }}</span></button></td></tr><tr v-if="!filteredProfiles.length"><td colspan="6" class="hint">{{ profiles.length?'没有匹配的连接。':'尚无业务连接，请先新建，再授权给任务。' }}</td></tr></tbody></table></div>
-      <section class="surface-card"><h3>支持的业务数据库</h3><div class="filter-actions"><span v-for="item in types" :key="item.dialect" class="tag" :class="item.driver_ready?'success':'info'">{{ item.label }} · {{ item.driver_ready?'驱动就绪':item.available&&item.odbc_driver?'需安装 ODBC 驱动':'需安装驱动' }}</span></div><p class="hint">任务通过连接标识使用业务数据库。驱动及事务兼容性应在对应数据库产品上验收。</p></section>
-      <section v-if="form.revision" class="surface-card"><h3>连接使用与状态</h3><p>{{ form.enabled?'启用中':'已停用' }} · {{ usage?.usage?.length || 0 }} 个任务声明或获授权</p><p v-for="task in usage?.usage || []" :key="task.pid" class="hint">{{ task.name }} · {{ task.pid }}</p><p class="hint">最近测试：{{ usage?.last_test?.at || '尚无记录' }} · {{ usage?.last_test?.ready?'通过':'未通过 / 未测试' }} · {{ usage?.last_test?.elapsed_ms ?? '—' }} ms</p><p class="hint">连接状态变更对下次任务执行生效，运行中任务保留原配置；停用前请核对依赖任务。</p></section>
+      <section v-if="form.revision" class="surface-card"><h3>关联任务与测试</h3><p v-if="!usage?.usage?.length" class="hint">暂无关联任务。</p><p v-for="task in usage?.usage || []" :key="task.pid" class="hint">{{ task.name }} · {{ task.pid }}</p><p v-if="usage?.last_test?.at" class="hint">最近测试 {{ displayDateTime(usage.last_test.at) }} · {{ usage.last_test.ready?'通过':'未通过' }}<template v-if="usage.last_test.elapsed_ms != null"> · {{ usage.last_test.elapsed_ms }} ms</template></p><p v-else class="hint">尚无测试记录。</p><p class="hint">连接状态变更对下次任务执行生效，停用前请核对依赖任务。</p></section>
       <form @submit.prevent="run('save')"><h3>{{ form.revision ? '编辑业务连接 · ' + form.id : '新建业务连接' }}</h3><p v-if="!canEditForm" class="inline-alert warning">此连接来自 Nacos，当前账号仅可查看。远端读取、修改及状态管理仅限内置管理员。</p><fieldset :disabled="Boolean(busy) || loading || nacosLoading || !canEditForm">
         <label>业务配置来源<select class="select" v-model="form.source" @change="invalidateNacos"><option value="direct">直接配置</option><option value="nacos" :disabled="!canManageNacos">Nacos 配置</option></select></label>
         <NacosBindingFields v-if="form.source==='nacos'" v-model="form.nacos" :md5="form.nacos_md5" :disabled="!canEditForm || Boolean(busy) || loading" @invalidated="invalidateNacos" @loaded="loadNacos" @busy="nacosLoading=$event" />
         <div class="connection-grid">
           <label>连接标识<input aria-label="连接标识" v-model.trim="form.id" class="input" required :readonly="Boolean(form.revision)" pattern="[A-Za-z][A-Za-z0-9_-]{0,99}" maxlength="100" placeholder="例如 reports"><small class="hint">已有连接标识不能修改。</small></label>
           <label>连接名称<input v-model.trim="form.name" class="input" maxlength="100"></label>
-          <label>数据库类型<select aria-label="数据库类型" v-model="form.dialect" class="select" @change="changeDialect"><option v-for="item in types" :key="item.dialect" :value="item.dialect">{{ item.label }}</option></select><small class="hint">{{ selectedType?.package }}{{ selectedType?.available===false?' · 服务器需安装驱动':'' }}</small></label>
+          <label>数据库类型<select aria-label="数据库类型" v-model="form.dialect" class="select" @change="changeDialect"><option v-for="item in types" :key="item.dialect" :value="item.dialect">{{ item.label }}</option></select><small v-if="selectedType" class="hint">{{ selectedType.package }} · {{ driverStatus(selectedType) }}</small></label>
           <label>数据库地址<input v-model.trim="form.host" class="input" required maxlength="253" placeholder="主机名或 IP"></label>
           <label>端口<input v-model.number="form.port" class="input" type="number" required min="1" max="65535"></label>
           <label>{{ selectedType?.database_label || '数据库名称' }}<input v-model.trim="form.database" class="input" required maxlength="64"></label>
           <label>数据库用户名<input v-model.trim="form.user" class="input" required maxlength="100" autocomplete="off"></label>
           <label>数据库密码<input aria-label="数据库密码" v-model="form.password" type="password" class="input" :required="!form.password_set" maxlength="1024" autocomplete="new-password" :placeholder="form.password_set?'留空保留原密码':''"><small class="hint">密码加密保存，接口不回传原文。</small></label>
           <label>负责人<input v-model.trim="form.owner" class="input" maxlength="100"></label><label>用途<input v-model.trim="form.purpose" class="input" maxlength="500"></label><label>环境标签<input v-model.trim="form.environment" class="input" maxlength="30"></label>
-          <label v-if="selectedType?.odbc_driver">ODBC 驱动名称<input v-model.trim="form.driver" class="input" required maxlength="120" :placeholder="selectedType.default_driver" /><small class="hint">{{ selectedType.driver_ready?'服务端驱动就绪':'请在服务端和任务环境安装对应驱动' }}</small></label>
+          <label v-if="selectedType?.odbc_driver">ODBC 驱动名称<input v-model.trim="form.driver" class="input" required maxlength="120" :placeholder="selectedType.default_driver" /><small v-if="!selectedType.driver_ready" class="hint">服务端和任务环境均需安装对应驱动。</small></label>
           <label>连接加密<select v-model="form.tls" class="select"><option v-for="mode in selectedType?.tls_modes || ['disabled','verify_identity']" :key="mode" :value="mode">{{ tlsLabels[mode] }}</option></select><small v-if="selectedType?.tls_note" class="hint">{{ selectedType.tls_note }}</small></label>
           <label v-if="form.tls==='verify_identity' && selectedType?.ca_file!==false">服务器 CA 证书路径<input v-model.trim="form.ssl_ca" class="input" required><small class="hint">Web、调度和任务环境均须可读。</small></label>
         </div>
@@ -40,6 +39,7 @@
 <script setup>
 import {computed,ref,watch,onMounted,onBeforeUnmount} from 'vue';
 import {api} from '../api';
+import {displayDateTime} from '../timebase';
 import {useUnsavedChanges} from '../composables/useUnsavedChanges';
 import LoadingStatus from './LoadingStatus.vue';
 import PlatformDatabase from './PlatformDatabase.vue';
@@ -59,6 +59,7 @@ const canEditForm=computed(()=>canManageNacos.value || (form.value.source!=='nac
 const usage=computed(()=>usages.value.find(p=>p.id===form.value.id));
 const selectedType=computed(()=>types.value.find(p=>p.dialect===form.value.dialect));
 const typeLabel=dialect=>types.value.find(t=>t.dialect===dialect)?.label || dialect;
+const driverStatus=type=>type.driver_ready?'驱动就绪':type.available&&type.odbc_driver?'需安装 ODBC 驱动':'需安装驱动';
 const filteredProfiles=computed(()=>profiles.value.filter(p=>[p.id,p.name,p.environment,typeLabel(p.dialect)].join(' ').toLowerCase().includes(query.value.toLowerCase())));
 let generation=0;
 // 接口只返回 password_set；空密码表示沿用已存密文，不能把掩码当成真实密码回传。

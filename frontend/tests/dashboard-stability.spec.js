@@ -3,7 +3,8 @@ async function login(page){
  await page.goto('/#dashboard');await page.getByLabel('用户名',{exact:true}).fill('admin');await page.getByLabel('密码',{exact:true}).fill('browser-test-password');await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('.app-shell')).toBeVisible();
 }
 
-test('overview requests compact data and keeps healthy attention hidden during background checks', async ({page}) => {
+test('mobile overview shows new attention in the header without moving its content', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
   const now = new Date();
   await page.clock.install({time:now});
   await page.clock.pauseAt(now);
@@ -15,7 +16,9 @@ test('overview requests compact data and keeps healthy attention hidden during b
   await page.route('**/api/taskinfo/attention', async route => {
     checks++;
     if (checks > 1) await new Promise(resolve => { releaseCheck = resolve; });
-    await route.fulfill({json:{code:20000,data:{scheduler:{healthy:true},database:'GaussDB',issues:[]}}});
+    const healthy = checks === 1;
+    const issues = healthy ? [] : [{key:'config-test',title:'配置异常',message:'请核对配置。'}];
+    await route.fulfill({json:{code:20000,data:{scheduler:{healthy},database:'GaussDB',issues}}});
   });
   const dashboardResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/taskinfo/dashboard');
   const firstCheck = page.waitForResponse(response => new URL(response.url()).pathname === '/api/taskinfo/attention');
@@ -24,22 +27,31 @@ test('overview requests compact data and keeps healthy attention hidden during b
   expect(new URL(response.url()).searchParams.get('compact')).toBe('true');
   await response.finished();
   await (await firstCheck).finished();
+  const summary = page.locator('.dashboard-summary');
   const resources = page.locator('.dashboard-resources');
-  await expect(page.locator('.dashboard-summary .metric-card').first()).toBeEnabled();
+  const trigger = page.locator('.topbar').getByRole('button', {name: /^待处理 /});
+  const drawer = page.getByRole('dialog', {name:'需要处理',exact:true});
+  await expect(summary.locator('.metric-card').first()).toBeEnabled();
   await expect(resources).toBeVisible();
-  const before = await resources.boundingBox();
+  await expect(trigger).toHaveCount(0);
+  const summaryTop = (await summary.boundingBox()).y;
+  const resourcesTop = (await resources.boundingBox()).y;
   const secondCheck = page.waitForResponse(response => new URL(response.url()).pathname === '/api/taskinfo/attention');
   await page.clock.fastForward(30001);
   try {
     await expect.poll(() => checks).toBe(2);
-    await expect(page.locator('.attention-panel')).toBeHidden();
-    expect((await resources.boundingBox()).y).toBe(before.y);
+    await expect(trigger).toHaveCount(0);
+    await expect(drawer).toBeHidden();
+    expect((await resources.boundingBox()).y).toBe(resourcesTop);
     expect(queueReads).toEqual([]);
   } finally {
     releaseCheck?.();
   }
   await (await secondCheck).finished();
-  await expect(page.locator('.attention-panel')).toBeHidden();
+  await expect(trigger).toHaveAccessibleName('待处理 2 项');
+  await expect(drawer).toBeHidden();
+  expect((await summary.boundingBox()).y).toBe(summaryTop);
+  expect((await resources.boundingBox()).y).toBe(resourcesTop);
 });
 
 test('health indicators live above Admin without normal labels or an effects switch',async({page})=>{
@@ -74,7 +86,8 @@ test('overview counters wait for data and open tasks using their own filters', a
     await expect(cards.locator('strong')).toHaveText(['—', '—', '—', '—']);
     await expect(cards.first()).toBeDisabled();
     await expect(page.getByRole('heading', { name: '最近执行记录' })).toHaveCount(0);
-    await expect(page.locator('.attention-panel')).toBeHidden();
+    await expect(page.getByRole('button', {name: /^待处理 /})).toHaveCount(0);
+    await expect(page.getByRole('dialog', {name:'需要处理',exact:true})).toBeHidden();
   } finally {
     release();
   }

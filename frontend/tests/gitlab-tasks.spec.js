@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('GitLab task discovery, publication, marked updates and confirmed deletion', async ({page}) => {
+test('GitLab task discovery, publication and deletion through Code Updates', async ({page}) => {
   test.setTimeout(100000);
   const faults = []; page.on('pageerror', error => faults.push(error.message));
   await page.goto('/#gitlab');
@@ -24,7 +24,7 @@ test('GitLab task discovery, publication, marked updates and confirmed deletion'
   await page.screenshot({path:'../data/gitlab-task-configuration.png',fullPage:true});
   await dialog.getByRole('button', {name:'获取 GitLab 版本并查看差异',exact:true}).click();
   await expect(dialog.getByLabel('发布版本预览')).toContainText('新增 2');
-  await expect(dialog.getByLabel('发布前检查')).toContainText('文件存在');
+  await expect(dialog.getByLabel('发布检查摘要')).toContainText('任务入口：main.py');
   await expect(dialog.getByLabel('仅显示变更文件')).toBeChecked();
   await dialog.getByRole('button', {name:'新增 helper.py',exact:true}).click();
   await expect(dialog.locator('.release-code')).toContainText('+value="GITLAB_V1"');
@@ -80,11 +80,13 @@ test('GitLab task discovery, publication, marked updates and confirmed deletion'
     await expect(card).toContainText(status);
     await expect(card.getByRole('button', {name:actionLabel,exact:true})).toBeEnabled();
     await tasksEntry.click();
+    await expect(row).toBeVisible();
+    await expect(row.getByRole('button', {name:/GitLab/})).toHaveCount(0);
+    await updatesEntry.click();
+    await card.getByRole('button', {name:actionLabel,exact:true}).click();
   };
   try {
     await change('update', '待更新', '审查并发布');
-    await expect(row.locator('.task-change-badge')).toContainText('GitLab 有更新');
-    await row.locator('.task-change-badge').click();
     await dialog.getByRole('button', {name:'获取 GitLab 版本并查看差异',exact:true}).click();
     await dialog.getByRole('button', {name:'修改 helper.py',exact:true}).click();
     await expect(dialog.locator('.release-code')).toContainText('+value="GITLAB_V2"');
@@ -95,12 +97,11 @@ test('GitLab task discovery, publication, marked updates and confirmed deletion'
     await publish();
     await dialog.getByRole('button', {name:'关闭',exact:true}).click();
     await change('delete', '待删除', '查看删除变更');
-    await expect(row.locator('.task-change-badge')).toContainText('GitLab 已删除');
-    await row.locator('.task-change-badge').click();
     await dialog.getByRole('button', {name:'确认删除任务',exact:true}).click();
     await page.locator('.confirm-modal').getByRole('button', {name:'确认删除',exact:true}).click();
     await expect(dialog.getByRole('status').filter({hasText:'输出文件已保留'})).toBeVisible();
     await dialog.getByRole('button', {name:'关闭',exact:true}).click();
+    await tasksEntry.click();
     await expect(row).toHaveCount(0);
   } finally { await page.request.post('/api/admin/fixture/gitlab', {headers,data:{action:'reset'}}); }
   expect(faults).toEqual([]);

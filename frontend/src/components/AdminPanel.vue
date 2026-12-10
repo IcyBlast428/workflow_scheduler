@@ -1,20 +1,21 @@
 <template>
   <section class="panel admin-panel">
-    <div class="panel-head"><div><h2>平台设置</h2><p>集中管理运行发布、连接依赖、账户权限与存储，切换分栏保留编辑内容。</p></div><button v-if="refreshLabels[section]" class="btn" :disabled="loading" @click="section === 'runtime' ? loadRuntime() : loadDirectory(section)">{{ loading ? '刷新中…' : '刷新' }}</button></div>
     <LoadingStatus compact :active="loading" :label="refreshLabels[section]" />
-    <nav class="settings-nav" aria-label="平台设置分组"><button v-for="item in groups" :key="item.id" class="btn" :class="{primary:group.id===item.id}" :aria-pressed="group.id===item.id" @click="selectSection(item.sections[0].id)">{{ item.label }}</button></nav>
+    <div class="settings-heading">
+      <nav class="settings-nav" aria-label="平台设置分组"><button v-for="item in groups" :key="item.id" class="btn" :class="{primary:group.id===item.id}" :aria-pressed="group.id===item.id" @click="selectSection(item.sections[0].id)">{{ item.label }}</button></nav>
+      <button v-if="refreshLabels[section]" class="btn settings-refresh" :disabled="loading" @click="section === 'runtime' ? loadRuntime() : loadDirectory(section)">{{ loading ? '刷新中…' : '刷新' }}</button>
+    </div>
     <nav v-if="group.sections.length>1" class="settings-nav" aria-label="平台设置分栏"><button v-for="item in group.sections" :key="item.id" class="btn" :class="{primary:section===item.id}" :aria-pressed="section===item.id" @click="selectSection(item.id)">{{ item.label }}</button></nav>
     <div class="panel-body">
     <div v-if="errors[section]" class="inline-alert danger" role="alert">{{ errors[section] }}</div><div v-if="section === 'accounts' && message" class="inline-alert success" role="status">{{ message }}</div>
     <DatabaseConnections v-if="visited.has('connections')" v-show="section==='connections'" :confirm="confirm" />
     <AiModelSettings v-if="visited.has('ai-models')" v-show="section==='ai-models'" :confirm="confirm" />
-    <section v-if="visited.has('repository')" v-show="section==='repository'" class="surface-card"><h3>依赖仓库</h3><PackageRepositorySettings open /></section>
+    <PackageRepositorySettings v-if="visited.has('repository')" v-show="section==='repository'" />
     <div v-if="visited.has('storage')" v-show="section==='storage'"><HistoryStoragePolicy /><LogStorage /></div>
     <DispatchSettings v-if="visited.has('runtime')" v-show="section==='runtime'" />
     <section v-show="section==='runtime'" class="surface-card runtime-status" aria-labelledby="runtime-heading">
-      <div class="section-heading"><h3 id="runtime-heading">运行维护状态</h3><p>查看记录补写、历史汇总与通知发送情况。</p></div>
+      <h3 id="runtime-heading">运行维护状态</h3>
       <div class="admin-metrics">
-        <div class="mini-stat"><span>剩余空间</span><strong>{{ runtime.free_mb ?? '-' }} <small>MiB</small></strong></div>
         <div class="mini-stat"><span>等待补写</span><strong>{{ runtime.journal?.pending_writes ?? '-' }} <small>条</small></strong></div>
         <div class="mini-stat"><span>历史统计</span><strong class="stat-status">{{ runtime.summary?.complete ? '已补算完成' : '补算中' }}</strong></div>
         <div class="mini-stat"><span>本地记录占用</span><strong>{{ ((runtime.journal?.journal_bytes || 0)/1024/1024).toFixed(1) }} <small>MiB</small></strong></div>
@@ -29,7 +30,7 @@
     <VersionStorage v-show="section==='storage'" />
     <TaskAccessEditor v-show="section==='accounts'" :confirm="confirm" />
     <section v-show="section==='accounts'" class="admin-section" aria-labelledby="accounts-heading">
-    <div class="section-heading"><h3 id="accounts-heading">账户管理</h3><p>填写账户信息，或从列表中选择已有账户。</p></div>
+    <div class="section-heading"><h3 id="accounts-heading">账户管理</h3></div>
     <form class="filter-grid account-form" @submit.prevent="save">
       <div class="form-row"><label for="account-name">用户名</label><input id="account-name" v-model.trim="form.username" class="input" required maxlength="100" :disabled="saving"></div>
       <div class="form-row"><label for="account-password">设置密码</label><input id="account-password" v-model="form.password" class="input" type="password" autocomplete="new-password" minlength="12" placeholder="已有账户留空表示不变" :disabled="saving"></div>
@@ -142,4 +143,10 @@ async function save() {
 }
 </script>
 
-<style scoped>.settings-nav{display:flex;gap:8px;flex-wrap:wrap;padding:16px 20px;border-bottom:1px solid var(--line)}.settings-nav .btn{min-height:40px}</style>
+<style scoped>
+.settings-heading, .settings-nav { display: flex; align-items: start; flex-wrap: wrap; gap: 8px; }
+.settings-heading, .admin-panel > .settings-nav { padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.settings-nav .btn, .settings-refresh { min-height: 40px; }
+.settings-refresh { margin-inline-start: auto; }
+.runtime-status h3 { margin: 0 0 12px; }
+</style>

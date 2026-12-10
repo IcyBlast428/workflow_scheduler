@@ -1,6 +1,6 @@
 <template>
-  <details class="repository-settings surface-card" @toggle="opened">
-    <summary>任务依赖仓库 <span class="hint">Nexus / 离线安装</span></summary>
+  <section class="repository-settings surface-card" aria-labelledby="repository-settings-heading">
+    <h3 id="repository-settings-heading">任务依赖仓库</h3>
     <div class="repository-content">
       <p class="hint">
         设置只用于准备新任务版本的环境。已发布版本继续复用原环境；任务运行时不会重复安装依赖。
@@ -43,9 +43,7 @@
                 class="input"
                 autocomplete="off"
                 maxlength="100"
-              /><small class="hint"
-                >当前提供的 Nexus 无需认证，保持为空。</small
-              >
+              />
             </div>
             <div class="form-row">
               <label for="pip-password">仓库认证密码（可选）</label
@@ -83,10 +81,10 @@
         </fieldset>
       </form>
     </div>
-  </details>
+  </section>
 </template>
 <script setup>
-import { reactive, ref } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
 import { api } from '../api';
 import { useUnsavedChanges } from '../composables/useUnsavedChanges';
 const form = reactive({}),
@@ -96,9 +94,7 @@ const form = reactive({}),
   error = ref(''),
   message = ref('');
 const {saved:repositorySaved}=useUnsavedChanges(()=>({...form}),()=>loaded.value);
-function opened(event) {
-  if (event.target.open && !loaded.value && !loading.value) load();
-}
+onMounted(load);
 async function load() {
   loading.value = true;
   error.value = '';
@@ -134,14 +130,8 @@ async function save() {
 .repository-settings {
   min-width: 0;
 }
-summary {
-  cursor: pointer;
-  font-weight: 600;
-  line-height: 1.7;
-}
-summary .hint {
-  font-weight: 400;
-  margin-left: 12px;
+h3 {
+  margin: 0;
 }
 .repository-content {
   display: grid;

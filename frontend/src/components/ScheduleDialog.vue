@@ -62,7 +62,7 @@
           <ScheduleTimingEditor :form="form">
             <SchedulePreview :preview="preview" :preview-loading="previewLoading" :preview-error="previewError" />
           </ScheduleTimingEditor>
-          <section v-if="changes.length" class="schedule-change-review" aria-label="保存前变更摘要"><strong>本次将修改 {{ changes.length }} 项</strong><p class="hint">保存后由调度器应用新配置；请结合上方未来执行时间核对。</p><dl><div v-for="change in changes" :key="change.key"><dt>{{ change.label }}</dt><dd><span class="muted">{{ change.before }}</span><span aria-label="改为"> → </span><strong>{{ change.after }}</strong></dd></div></dl></section>
+          <section v-if="changes.length" class="schedule-change-review" aria-label="保存前变更摘要"><strong>本次将修改 {{ changes.length }} 项</strong><dl><div v-for="change in changes" :key="change.key"><dt>{{ change.label }}</dt><dd><span class="muted">{{ change.before }}</span><span aria-label="改为"> → </span><strong>{{ change.after }}</strong></dd></div></dl></section>
           <p v-else class="hint">{{ firstConfiguration ? '可以保存当前默认配置。' : '尚未修改配置。' }}</p>
         </div>
 

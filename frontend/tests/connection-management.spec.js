@@ -45,8 +45,9 @@ test('staged platform settings preserve active identity and hide saved passwords
   });
   await login(page);await page.getByRole('button',{name:'平台数据库',exact:true}).click();
   const pane=page.locator('.platform-database');
-  await pane.getByRole('button',{name:'自定义平台连接',exact:true}).click();
-  await expect(pane.getByLabel('平台数据库地址')).toBeFocused();
+  await expect(pane.getByRole('button',{name:'自定义平台连接',exact:true})).toHaveCount(0);
+  await pane.getByRole('combobox',{name:'配置来源',exact:true}).selectOption('direct');
+  await expect(pane.getByLabel('平台数据库地址')).toBeVisible();
   await pane.getByLabel('平台数据库地址').fill('database.example.internal');
   await pane.getByLabel('平台数据库名称').fill('workflow');
   await pane.getByLabel('平台数据库账号').fill('scheduler');

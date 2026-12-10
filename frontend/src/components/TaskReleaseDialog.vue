@@ -1,12 +1,26 @@
 <template>
   <ModalShell :embedded="embedded" :open="Boolean(pid)" label="任务代码版本" panel-class="task-release-modal" @close="close">
-    <header class="modal-head release-top"><div><h3 v-if="!$slots.history">{{ record?.task_name || candidate?.task_name || pid }}</h3><p class="hint">当前版本 <strong>{{ short(record?.active_version) }}</strong><template v-if="preview"> → 所选 <strong>{{ short(preview.release.version) }}</strong></template></p></div><div class="filter-actions">
-      <button v-if="canPrepare" class="btn primary" :disabled="busy || !entry" @click="prepare">识别并安装依赖</button>
-      <button v-else-if="canPublish && !blockedChecks.length" class="btn primary" :disabled="busy" @click="publish">{{ preview.release.published_at ? '回滚到此版本' : '发布此版本' }}</button>
-      <span v-else-if="preview?.release.status === 'preparing'" class="tag warning">{{ preview.release.prepare_stage || '正在准备依赖…' }}</span>
-      <button v-else-if="blockedChecks.length" class="btn warning" @click="jump(checklist)">查看阻止项（{{ blockedChecks.length }}）</button>
-      <button v-if="!embedded" class="btn" :disabled="busy" @click="close">关闭</button>
-    </div></header>
+    <header v-if="!embedded || inspectingOtherVersion || canPrepare || blockedChecks.length || preview?.release.status === 'preparing'" class="modal-head release-top">
+      <div>
+        <h3 v-if="!embedded">{{ record?.task_name || candidate?.task_name || pid }}</h3>
+        <p v-if="!embedded" class="hint">
+          当前版本 <strong>{{ short(record?.active_version) }}</strong>
+          <template v-if="inspectingOtherVersion">
+            → 所选 <strong>{{ short(preview.release.version) }}</strong>
+          </template>
+        </p>
+        <p v-else-if="inspectingOtherVersion" class="hint">
+          所选版本 <strong>{{ short(preview.release.version) }}</strong>
+        </p>
+      </div>
+      <div class="filter-actions">
+        <button v-if="canPrepare" class="btn primary" :disabled="busy || !entry" @click="prepare">识别并安装依赖</button>
+        <button v-else-if="canPublish && !blockedChecks.length" class="btn primary" :disabled="busy" @click="publish">{{ preview.release.published_at ? '回滚到此版本' : '发布此版本' }}</button>
+        <span v-else-if="preview?.release.status === 'preparing'" class="tag warning">{{ preview.release.prepare_stage || '正在准备依赖…' }}</span>
+        <button v-else-if="blockedChecks.length" class="btn warning" @click="jump(checklist)">查看阻止项（{{ blockedChecks.length }}）</button>
+        <button v-if="!embedded" class="btn" :disabled="busy" @click="close">关闭</button>
+      </div>
+    </header>
     <div class="modal-body release-body">
       <LoadingStatus :compact="Boolean($slots.history)" :active="loading || busy" :label="busyLabel || '正在读取任务版本…'" />
       <div v-if="error" class="inline-alert danger" role="alert">{{ error }}</div><p v-if="message" class="inline-alert success" role="status">{{ message }}</p>
@@ -53,8 +67,7 @@
         <details v-if="preview.preflight" class="disclosure" aria-label="发布前检查">
           <summary>检查详情</summary>
           <div class="disclosure-body release-checklist">
-            <p>入口 {{ preview.preflight.entry }} · {{ preview.preflight.entry_present ? '文件存在' : '缺少入口' }}</p>
-            <p>依赖{{ preview.preflight.dependencies_changed ? '有变更' : '未变更' }} · 环境{{ preview.preflight.environment_ready ? '检查通过' : '待检查' }}</p>
+            <p>依赖{{ preview.preflight.dependencies_changed ? '有变更' : '未变更' }}</p>
             <p :title="preview.preflight.shared_sdk_candidate">公共 SDK {{ short(preview.preflight.shared_sdk_candidate) }}{{ preview.preflight.shared_sdk_changed ? ' · 有变更，请检查兼容性' : '' }}</p>
             <p>活动实例 {{ preview.preflight.active_instances }} · {{ scheduleImpact }}</p>
           </div>
@@ -78,7 +91,7 @@
         <div class="release-diff"><div class="release-files" aria-label="发布文件清单"><button v-for="file in files" :key="file.path" class="btn" :class="path === file.path ? 'primary' : ''" @click="inspectFile(file.path)">{{ {added:'新增',modified:'修改',deleted:'删除'}[file.kind] || '未修改' }} {{ file.path }}</button></div><div class="release-code"><p v-if="path" class="mono">{{ path }}</p><LoadingStatus :active="diffLoading" label="正在读取差异…" /><pre class="log-pre" tabindex="0">{{ diff || (path ? '' : '选择文件查看差异。') }}</pre></div></div>
       </section>
       <details v-if="allowOperations && record && !record.deleted_at" ref="trialSettings" class="disclosure"><summary>试运行设置与执行请求</summary><div class="disclosure-body"><TaskOperations :pid="pid" :published="Boolean(record.active_version)" :confirm="confirm" @execution="$emit('execution',$event)" /></div></details>
-      <p v-if="!loading && !candidate && !versions.length" class="hint">没有可用代码版本。请配置 GitLab 并完成检查。</p>
+      <p v-if="!loading && !candidate && !versions.length && !$slots.history" class="hint">没有可用代码版本。</p>
     </div>
   </ModalShell>
 </template>
@@ -103,6 +116,7 @@ const label = value => ({ staged:'待检查', preparing:'检查中', ready:'检�
 const counts = computed(() => Object.fromEntries(['added','modified','deleted'].map(kind => [kind, preview.value?.changes.filter(f => f.kind === kind).length || 0])));
 const publishReason=ref('');
 const changedOnly = ref(true);
+const inspectingOtherVersion = computed(() => preview.value && preview.value.release.version !== record.value?.active_version);
 const files = computed(() => { const changes = new Map((preview.value?.changes || []).map(f => [f.path, f.kind])); return [...new Set([...(preview.value?.release.manifest || []).map(f => f.path), ...changes.keys()])].sort().map(path => ({path,kind:changes.get(path)})).filter(file => !changedOnly.value || file.kind); });
 const canPublish = computed(() => preview.value && !record.value?.deleted_at && ['ready','applied'].includes(preview.value.release.status) && record.value?.active_version !== preview.value.release.version && preview.value.preflight?.entry_present !== false);
 const canPrepare=computed(()=>['staged','failed'].includes(preview.value?.release.status) && !record.value?.deleted_at);
@@ -140,9 +154,9 @@ const publicationForm=useUnsavedChanges(()=>({taskName:taskName.value,main_file:
 let configurationId='';
 async function refresh() {
   const token = generation, pid = props.pid;
-  const [state, detail] = await Promise.all([api.gitlabTasks(), api.packages(pid)]);
+  const [detail, state] = await Promise.all([api.packages(pid), props.embedded ? null : api.gitlabTasks()]);
   if (!alive || token !== generation) return;
-  candidate.value = state.items.find(i => i.pid === pid) || null;
+  candidate.value = state?.items.find(i => i.pid === pid) || null;
   if(configurationId!==candidate.value?.id){configurationId=candidate.value?.id || '';taskName.value=candidate.value?.task_name || '';sourceEntry.value=candidate.value?.main_file || '';publicationForm.saved();}
   record.value = detail.task || null;
   versions.value = detail.versions || [];

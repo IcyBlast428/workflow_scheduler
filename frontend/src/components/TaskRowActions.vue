@@ -3,16 +3,12 @@
     <button v-if="row.pending" class="btn primary" type="button" @click="$emit('execution', row)">
       查看执行
     </button>
-    <button v-else-if="needsAttention" class="btn warning" type="button" @click="$emit('detail', row)">
-      查看异常
-    </button>
     <button v-else-if="canRun" class="btn primary" type="button" :disabled="disabled" :title="callTaskTitle(row)" @click="$emit('call', row)">
       手动执行
     </button>
-    <button v-else class="btn" type="button" @click="$emit('detail', row)">详情</button>
 
     <ActionMenu>
-      <button v-if="canRun && (row.pending || needsAttention)" class="btn" type="button" :disabled="disabled" @click="$emit('call', row)">
+      <button v-if="canRun && row.pending" class="btn" type="button" :disabled="disabled" @click="$emit('call', row)">
         手动执行
       </button>
       <button v-if="canOperate && canSchedule && row.schedule_configured && row.state !== 'true' && row.state !== 'invalid'"
@@ -26,7 +22,6 @@
       <button v-if="canOperate && canSchedule && row.state !== 'invalid'" class="btn" type="button" :disabled="disabled" @click="$emit('action', row, 'refresh')">
         {{ pendingAction === 'refresh' ? '刷新中…' : '刷新' }}
       </button>
-      <button class="btn" type="button" :disabled="Boolean(pendingAction)" @click="$emit('log', row)">最新输出</button>
       <button v-if="canSchedule && row.pending" class="btn danger" type="button" :disabled="disabled" @click="$emit('action', row, 'kill')">
         强停
       </button>
@@ -48,7 +43,7 @@
 <script setup>
 import { computed } from 'vue';
 import ActionMenu from './ActionMenu.vue';
-import { callTaskTitle, canTrigger, exitClass } from '../executionLabels';
+import { callTaskTitle, canTrigger } from '../executionLabels';
 
 const props = defineProps({
   row: { type: Object, required: true },
@@ -58,13 +53,10 @@ const props = defineProps({
   pendingAction: [Boolean, String],
   favorite: Boolean,
 });
-defineEmits(['action', 'pause', 'call', 'schedule', 'log', 'detail', 'favorite', 'execution']);
+defineEmits(['action', 'pause', 'call', 'schedule', 'favorite', 'execution']);
 
 const permitted = capability => props.canManage || props.row.permissions?.includes(capability);
 const canSchedule = computed(() => permitted('schedule'));
 const canRun = computed(() => props.canOperate && permitted('run') && canTrigger(props.row));
-const needsAttention = computed(() =>
-  props.row.state === 'invalid' || props.row.application?.status === 'failed' || exitClass(props.row.last_status) === 'danger',
-);
 const disabled = computed(() => props.busy || Boolean(props.pendingAction));
 </script>

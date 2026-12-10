@@ -18,7 +18,6 @@
 <p class="hint">连续 3 次高负载采样后暂停启动；CPU 低于阈值 10 个百分点、内存低于阈值 5 个百分点，连续 3 次后恢复。采样异常时等待。此保护不能限制已运行任务的 CPU，重任务可另设 systemd 资源配额。</p>
 <button class="btn primary" style="justify-self:start" type="submit">保存排队策略</button>
 </fieldset></form>
-<p class="hint">查看等待原因和执行去向，请使用左侧“执行队列”。</p>
 </div></details>
 </template>
 <script setup>

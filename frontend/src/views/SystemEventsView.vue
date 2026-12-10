@@ -1,12 +1,6 @@
 <template>
-  <section class="panel">
-    <div class="panel-head">
-      <div>
-        <h2>平台事件</h2>
-        <p>查看调度器事件、任务异常和系统级报错记录。</p>
-      </div>
-    </div>
-    <form class="filter-grid logs" @submit.prevent="$emit('search')">
+  <section class="panel" aria-label="平台事件列表">
+    <form class="filter-grid logs" aria-label="平台事件筛选" @submit.prevent="$emit('search')">
       <div class="form-row">
         <label for="system-log-id">任务 ID</label>
         <input

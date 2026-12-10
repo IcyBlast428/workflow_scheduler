@@ -2,7 +2,7 @@
   <div class="gitlab-workspace">
     <section class="surface-card gitlab-intro">
       <div class="gitlab-heading">
-        <h2>GitLab 代码更新</h2>
+        <h3>GitLab</h3>
         <div class="gitlab-actions">
           <button class="btn" :disabled="loading" @click="refresh">刷新列表</button>
           <button v-if="canConfigure" class="btn primary" :disabled="!settings?.enabled || state?.scanning || checking" @click="scan">{{ state?.scanning || checking ? '正在检查…' : '立即检查' }}</button>
@@ -13,11 +13,10 @@
       <p v-if="message" class="inline-alert success" role="status">{{ message }}</p>
       <div v-if="state || taskChanges" class="gitlab-status">
         <span v-if="!(state?.enabled ?? taskChanges?.enabled)" class="badge">未连接</span>
-        <template v-if="state?.enabled">
-          <span class="badge">待合并 {{ state.pending_merge }}</span>
-          <span class="badge">版本差异 {{ state.pending_release }}</span>
-        </template>
-        <span v-if="state?.enabled || taskChanges?.enabled" class="hint">最近检查 {{ timeLabel(state?.checked_at || taskChanges?.checked_at) }}</span>
+        <span v-else-if="state?.checked_at || taskChanges?.checked_at" class="hint">最近检查 {{ timeLabel(state?.checked_at || taskChanges?.checked_at) }}</span>
+        <span v-if="state?.enabled && !state.count && !state.error && !state.scanning && !checking" class="hint">
+          {{ state.checked_at ? '暂无版本差异' : '等待首次检查' }}
+        </span>
         <button v-if="state?.unread" class="btn" @click="acknowledge">标记本批已读</button>
       </div>
       <p v-if="state?.error" class="inline-alert danger" role="alert">{{ state.error }}<span v-if="state.count">（保留上次结果）</span></p>
@@ -82,17 +81,19 @@
             <button class="btn" type="button" :aria-label="`移除任务绑定 ${index + 1}`" @click="form.tasks.splice(index, 1)">移除</button>
           </div>
           <button class="btn primary" type="submit">{{ saving ? '保存中…' : '保存 GitLab 设置' }}</button>
+          <p class="hint">推送通知地址为 <code>/api/integrations/gitlab/webhook</code>。在服务配置和 GitLab 中设置同一个独立令牌。</p>
         </fieldset>
       </form>
     </details>
 
     <p v-if="loading && !state && !taskChanges" role="status">正在读取更新…</p>
-    <section v-if="state?.enabled && !state.count && !state.error" class="surface-card gitlab-empty">
-      <h3>{{ state.scanning ? '正在检查版本差异…' : !state.checked_at ? '等待首次检查' : '暂无版本差异' }}</h3>
-    </section>
     <div v-if="state?.count" class="gitlab-review-layout">
       <section class="surface-card gitlab-update-list" aria-label="代码更新列表">
-        <div class="gitlab-filters"><button v-for="choice in filters" :key="choice.id" class="btn" :aria-pressed="filter === choice.id" @click="filter = choice.id">{{ choice.label }}</button></div>
+        <div class="gitlab-filters">
+          <button v-for="choice in filters" :key="choice.id" class="btn" :aria-pressed="filter === choice.id" @click="filter = choice.id">
+            {{ choice.label }} {{ state[choice.count] ?? 0 }}
+          </button>
+        </div>
         <button v-for="item in filtered" :key="item.id" class="gitlab-update-row" :class="{ selected: selected?.id === item.id }" @click="select(item)">
           <span class="gitlab-row-title">{{ kindLabel(item.kind) }} · {{ item.kind === 'task' ? item.pid : item.branch }}</span>
           <span class="hint">{{ short(item.base) }} → {{ short(item.head) }} · {{ item.files.length }} 个文件</span>
@@ -134,7 +135,11 @@ const error = ref(''), settingsError = ref(''), message = ref(''), selected = re
 const form = reactive({ tasks: [] }), taskRoots = ref(''), sharedPaths = ref(''), filter = ref('all');
 const {saved:settingsSaved}=useUnsavedChanges(()=>({form,roots:taskRoots.value,paths:sharedPaths.value}),()=>Boolean(settings.value));
 let sequence = 0, stateSequence = 0, alive = true,refreshInFlight=0,visibleRefreshes=0;
-const filters = [{ id: 'all', label: '全部' }, { id: 'branch', label: '待合并' }, { id: 'release', label: '版本差异' }];
+const filters = [
+  { id: 'all', label: '全部', count: 'count' },
+  { id: 'branch', label: '待合并', count: 'pending_merge' },
+  { id: 'release', label: '版本差异', count: 'pending_release' },
+];
 const filtered = computed(() => (state.value?.items || []).filter(item => filter.value === 'all' || (filter.value === 'branch' ? item.kind === 'branch' : item.kind !== 'branch')));
 const diffLines = computed(() => (fileDiff.value?.diff || '').split('\n'));
 const short = value => value?.slice(0, 8) || '—';
@@ -243,7 +248,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.gitlab-workspace{display:grid;gap:16px;min-width:0}.gitlab-intro,.gitlab-settings,.gitlab-empty,.gitlab-update-list,.gitlab-review{padding:20px;min-width:0}.gitlab-heading,.gitlab-binding-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}.gitlab-heading h2,.gitlab-heading h3{margin:0 0 8px}.gitlab-actions,.gitlab-status,.gitlab-badges,.gitlab-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.gitlab-status{margin-top:14px}.gitlab-warnings{padding-left:22px;color:var(--muted);line-height:1.7}.gitlab-settings summary{cursor:pointer;font-weight:600}.gitlab-settings form{margin-top:18px}.gitlab-settings fieldset{border:0;padding:0;margin:0;min-width:0}.gitlab-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.gitlab-settings label{display:grid;gap:7px;min-width:0;font-size:13px}.gitlab-settings .input,.gitlab-settings .select{width:100%;min-width:0}.gitlab-options{margin:18px 0}.gitlab-options label{display:flex;align-items:center}.gitlab-baseline{display:grid;gap:8px;margin:20px 0}.gitlab-baseline .input{flex:1;min-width:160px}.gitlab-binding{display:grid;grid-template-columns:minmax(140px,1fr) minmax(160px,1fr) minmax(180px,1.4fr) auto;gap:10px;align-items:end;margin:12px 0}.gitlab-review-layout{display:grid;grid-template-columns:minmax(240px,300px) minmax(0,1fr);gap:16px;align-items:start}.gitlab-update-list{display:grid;gap:10px}.gitlab-update-row{display:grid;gap:8px;text-align:left;background:transparent;color:inherit;border:1px solid var(--line);border-radius:12px;padding:14px;cursor:pointer;overflow-wrap:anywhere}.gitlab-update-row.selected{border-color:var(--brand);background:var(--accent-soft)}.gitlab-row-title{font-weight:600}.gitlab-shas{display:grid;gap:6px;margin:16px 0;font-size:12px;overflow-wrap:anywhere}.gitlab-commits{padding-left:18px;line-height:1.8;overflow-wrap:anywhere}.gitlab-file-layout{display:grid;grid-template-columns:minmax(160px,220px) minmax(0,1fr);gap:14px;margin-top:18px}.gitlab-files{display:grid;align-content:start;gap:7px;max-height:600px;overflow:auto}.gitlab-files .btn{display:grid;gap:5px;text-align:left;white-space:normal;overflow-wrap:anywhere}.gitlab-files .btn[aria-pressed=true]{border-color:var(--brand)}.gitlab-diff{min-width:0}.gitlab-diff pre{margin:0;max-height:650px;overflow:auto;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--gitlab-diff-bg);font-size:12px;line-height:1.7;tab-size:4}.diff-add{color:var(--gitlab-diff-add)}.diff-delete{color:var(--gitlab-diff-delete)}.gitlab-empty{padding:30px}.gitlab-empty h3{margin-top:0}.gitlab-review details{margin:12px 0}
+.gitlab-workspace{display:grid;gap:16px;min-width:0}.gitlab-intro,.gitlab-settings,.gitlab-update-list,.gitlab-review{padding:20px;min-width:0}.gitlab-heading,.gitlab-binding-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}.gitlab-heading h3{margin:0 0 8px}.gitlab-actions,.gitlab-status,.gitlab-badges,.gitlab-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.gitlab-status{margin-top:14px}.gitlab-warnings{padding-left:22px;color:var(--muted);line-height:1.7}.gitlab-settings summary{cursor:pointer;font-weight:600}.gitlab-settings form{margin-top:18px}.gitlab-settings fieldset{border:0;padding:0;margin:0;min-width:0}.gitlab-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.gitlab-settings label{display:grid;gap:7px;min-width:0;font-size:13px}.gitlab-settings .input,.gitlab-settings .select{width:100%;min-width:0}.gitlab-options{margin:18px 0}.gitlab-options label{display:flex;align-items:center}.gitlab-baseline{display:grid;gap:8px;margin:20px 0}.gitlab-baseline .input{flex:1;min-width:160px}.gitlab-binding{display:grid;grid-template-columns:minmax(140px,1fr) minmax(160px,1fr) minmax(180px,1.4fr) auto;gap:10px;align-items:end;margin:12px 0}.gitlab-review-layout{display:grid;grid-template-columns:minmax(240px,300px) minmax(0,1fr);gap:16px;align-items:start}.gitlab-update-list{display:grid;gap:10px}.gitlab-update-row{display:grid;gap:8px;text-align:left;background:transparent;color:inherit;border:1px solid var(--line);border-radius:12px;padding:14px;cursor:pointer;overflow-wrap:anywhere}.gitlab-update-row.selected{border-color:var(--brand);background:var(--accent-soft)}.gitlab-row-title{font-weight:600}.gitlab-shas{display:grid;gap:6px;margin:16px 0;font-size:12px;overflow-wrap:anywhere}.gitlab-commits{padding-left:18px;line-height:1.8;overflow-wrap:anywhere}.gitlab-file-layout{display:grid;grid-template-columns:minmax(160px,220px) minmax(0,1fr);gap:14px;margin-top:18px}.gitlab-files{display:grid;align-content:start;gap:7px;max-height:600px;overflow:auto}.gitlab-files .btn{display:grid;gap:5px;text-align:left;white-space:normal;overflow-wrap:anywhere}.gitlab-files .btn[aria-pressed=true]{border-color:var(--brand)}.gitlab-diff{min-width:0}.gitlab-diff pre{margin:0;max-height:650px;overflow:auto;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--gitlab-diff-bg);font-size:12px;line-height:1.7;tab-size:4}.diff-add{color:var(--gitlab-diff-add)}.diff-delete{color:var(--gitlab-diff-delete)}.gitlab-review details{margin:12px 0}
 .gitlab-workspace .badge{display:inline-flex;align-items:center;padding:3px 8px;border-radius:999px;border:1px solid var(--line);background:var(--chip-bg);color:var(--muted-strong);font-size:12px}.gitlab-files .btn{justify-content:stretch}
 .gitlab-warnings { padding-left: 0; }
 .gitlab-warnings summary, .gitlab-review summary { cursor: pointer; }
@@ -260,9 +265,8 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
-.gitlab-task-row h4, .gitlab-empty h3 { margin: 0; }
+.gitlab-task-row h4 { margin: 0; }
 .gitlab-task-row p { margin: 3px 0 0; }
-.gitlab-empty { padding: 16px 20px; }
 @media(max-width:1200px){.gitlab-review-layout{grid-template-columns:1fr}.gitlab-update-list{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}.gitlab-filters{grid-column:1/-1}.gitlab-binding{grid-template-columns:1fr 1fr}}
-@media(max-width:650px){.gitlab-form-grid,.gitlab-binding,.gitlab-file-layout{grid-template-columns:1fr}.gitlab-heading{flex-direction:column}.gitlab-intro,.gitlab-settings,.gitlab-review,.gitlab-update-list,.gitlab-task-list,.gitlab-empty{padding:15px}.gitlab-files{max-height:220px}.gitlab-shas code{word-break:break-all}.gitlab-actions .btn{white-space:normal}.gitlab-binding-head{flex-wrap:wrap}}
+@media(max-width:650px){.gitlab-form-grid,.gitlab-binding,.gitlab-file-layout{grid-template-columns:1fr}.gitlab-heading{flex-direction:column}.gitlab-intro,.gitlab-settings,.gitlab-review,.gitlab-update-list,.gitlab-task-list{padding:15px}.gitlab-files{max-height:220px}.gitlab-shas code{word-break:break-all}.gitlab-actions .btn{white-space:normal}.gitlab-binding-head{flex-wrap:wrap}}
 </style>

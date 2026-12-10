@@ -56,11 +56,10 @@
         </div>
       </div>
     </div>
-    <LoadingStatus class="task-loading" :active="tasks.loading" :compact="narrow || view === 'grid'" label="正在更新任务列表…" />
+    <LoadingStatus compact class="task-loading table-progress" :active="tasks.loading" label="正在更新任务列表…" />
     <div v-if="tasks.error" class="error-state">{{ tasks.error }}</div>
     <div v-if="!tasks.items.length && !tasks.error" class="empty-state">
       <strong>{{ tasks.loading ? '正在读取任务' : '没有匹配的任务' }}</strong>
-      <span v-if="!tasks.loading">{{ canPublish ? '可清空筛选，或在「代码更新」审查待发布任务。' : '可清空筛选后重试。' }}</span>
     </div>
     <TaskTable
       v-else-if="tasks.items.length"
@@ -71,8 +70,6 @@
       :can-manage="canManage"
       :favorites="favorites"
       :selected="selectedTasks"
-      :gitlab-changes="gitlabChanges"
-      @release="$emit('release', $event)"
       @favorite="$emit('favorite', $event)"
       @select="$emit('select', $event)"
       @detail="$emit('detail', $event.id)"
@@ -81,7 +78,6 @@
       @pause="$emit('pause', $event)"
       @call="$emit('call', $event)"
       @schedule="$emit('schedule', $event)"
-      @log="$emit('log', $event)"
     />
     <Pagination
       :class="{ 'task-pagination-grid': view === 'grid' }"
@@ -94,14 +90,12 @@
   </section>
 </template>
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import TaskTable from '../components/TaskTable.vue';
 import LoadingStatus from '../components/LoadingStatus.vue';
 import Pagination from '../components/Pagination.vue';
 import ColumnPicker from '../components/ColumnPicker.vue';
 import { readPreference, writePreference } from '../workspacePreferences.js';
-import { useRefreshLoop } from '../composables/useRefreshLoop.js';
-import { api } from '../api';
 const props = defineProps({
   userKey: { type: String, default: '' },
   tasks: { type: Object, required: true },
@@ -111,7 +105,6 @@ const props = defineProps({
   batchBusy: Boolean,
   pendingActions: Object,
   canManage: Boolean,
-  canPublish: Boolean,
   canOperate: Boolean,
 });
 const emit = defineEmits([
@@ -121,7 +114,6 @@ const emit = defineEmits([
   'page-size',
   'batch',
   'clear-selection',
-  'release',
   'favorite',
   'select',
   'detail',
@@ -130,7 +122,6 @@ const emit = defineEmits([
   'pause',
   'call',
   'schedule',
-  'log',
   'favorites-only',
 ]);
 const optionalColumns = [
@@ -179,24 +170,6 @@ async function clearSelection() {
   await nextTick();
   listViewButton.value?.focus({ preventScroll: true });
 }
-const gitlabChanges = ref([]);
-const gitlabRefresh = useRefreshLoop({
-  async load() {
-    try {
-      const data = await api.gitlabTasks();
-      gitlabChanges.value = data.items || [];
-    } catch {
-      gitlabChanges.value = [];
-      return false;
-    }
-  },
-  enabled: () => props.canPublish,
-  key: () => props.userKey,
-  interval: 15000,
-});
-function refreshGitlabBadges() { gitlabRefresh.refresh(); }
-onMounted(() => window.addEventListener('wfs:task-releases-refresh', refreshGitlabBadges));
-onBeforeUnmount(() => window.removeEventListener('wfs:task-releases-refresh', refreshGitlabBadges));
 const narrowViewport = window.matchMedia('(max-width: 600px)');
 const narrow = ref(narrowViewport.matches);
 const updateViewport = event => { narrow.value = event.matches; };
@@ -210,7 +183,7 @@ const advancedCount = computed(() => {
 </script>
 
 <style scoped>
-.task-loading{height:20px;padding-block:0!important}.task-search{padding:12px 20px;display:grid;gap:12px}.task-search-basic{display:grid;grid-template-columns:minmax(180px,1fr) minmax(140px,.6fr) auto;gap:12px;align-items:end}.task-search label{display:grid;gap:8px}.task-search .checkbox-row{display:flex;align-items:center}.task-search-advanced{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding-top:16px;border-top:1px solid var(--line)}.search-icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2}
+.task-search{padding:12px 20px;display:grid;gap:12px}.task-search-basic{display:grid;grid-template-columns:minmax(180px,1fr) minmax(140px,.6fr) auto;gap:12px;align-items:end}.task-search label{display:grid;gap:8px}.task-search .checkbox-row{display:flex;align-items:center}.task-search-advanced{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding-top:16px;border-top:1px solid var(--line)}.search-icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2}
 @media(max-width:1100px){.task-search-basic{grid-template-columns:1fr 1fr}.task-search-basic>.filter-actions{grid-column:1/-1}}
 .list-control-lane {
   display: flex;
@@ -229,7 +202,6 @@ const advancedCount = computed(() => {
 .list-settings, .batch-toolbar { flex: 1; min-width: 0; }
 .list-view-toolbar { padding-block: 4px; }
 .batch-toolbar { gap: 6px 12px; padding: 4px 0; border-bottom: 0; }
-.task-loading.is-compact { height: 4px; }
 .task-pagination-grid { padding-block: 7px; }
 .task-pagination-grid :deep(.pagination-controls > :is(.btn, .select)) { min-height: 32px; padding-block: 4px; }
 .task-search-basic>.filter-actions{grid-column:1/-1}

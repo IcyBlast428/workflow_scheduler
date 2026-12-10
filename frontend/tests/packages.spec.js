@@ -6,8 +6,7 @@ test('task examples replace ZIP uploads and repository settings have their own n
   await page.getByLabel('用户名', {exact:true}).fill('admin');
   await page.getByLabel('密码', {exact:true}).fill('browser-test-password');
   await page.getByRole('button', {name:'登录',exact:true}).click();
-  await expect(page.locator('.task-examples')).toBeVisible();
-  await expect(page.getByRole('heading', {name:'任务示例',exact:true})).toBeVisible();
+  await expect(page.getByRole('region', {name:'任务示例',exact:true})).toBeVisible();
   await expect(page.locator('input[type=file]')).toHaveCount(0);
   await expect(page.locator('.repository-settings')).toHaveCount(0);
   await navigate(page,'依赖仓库');
