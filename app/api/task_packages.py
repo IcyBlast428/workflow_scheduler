@@ -1,6 +1,5 @@
 """Authenticated package administration and read-only release inspection."""
 from flask import Blueprint, g, request, send_file, Response
-import os
 import requests
 from urllib.parse import urljoin
 from app.bootstrap.global_vars import success_msg, error_msg
@@ -13,8 +12,8 @@ def guard_and_forward():
     if request.method not in ('GET', 'HEAD'):
         if request.content_length is None or request.content_length > 100000:
             return (error_msg('请求内容过大。'), 413)
-        allowed = {name.strip() for name in os.environ.get('WFS_TASK_PUBLISHERS', '').split(',') if name.strip()}
-        if allowed and g.identity['username'] not in allowed:
+        from app.bootstrap.release_controls import publisher_allowed
+        if not publisher_allowed(g.identity['username']):
             return (error_msg('此账户未获得任务发布权限。'), 403)
     from app.api.task.views import _scheduler_control_enabled, _internal_auth_headers, WFS_SCHEDULER_CONTROL_URL
     if not _scheduler_control_enabled():

@@ -365,8 +365,21 @@ class Dashboard(Resource):
                 counters['pending'] += 1
             if is_failure((job_stats.get(pid) or {}).get('last_status')):
                 counters['failed_jobs'] += 1
-        if request.args.get('compact') == 'true':
-            if request.args.get('resource_history') == 'true':
+        data = {'summary': counters}
+        from app.bootstrap.cluster_overview import snapshot
+        compact = request.args.get('compact') == 'true'
+        history = compact and request.args.get('resource_history') == 'true'
+        try:
+            cluster = snapshot(history=history)
+            if cluster is not None:
+                data['cluster'] = cluster
+        except Exception:
+            logging.getLogger(__name__).warning('Cluster overview could not be loaded', exc_info=True)
+            data['cluster'] = {'error': '集群状态暂时无法读取。'}
+        if compact:
+            if history and 'cluster' in data:
+                return success_msg(data)
+            if history:
                 from app.bootstrap.resource_peaks import TIMELINE_HOURS, chart_timeline
                 current = chart_timeline(cpu_monitor_snapshot(hours=TIMELINE_HOURS))
                 latest = shared.get('resource_usage') if shared is not None else None
@@ -381,22 +394,27 @@ class Dashboard(Resource):
                     # Older schedulers publish runtime state without the current sample.
                     metrics = cpu_monitor_snapshot(hours=0)
                     current = {key: metrics[key] for key in ('current', 'current_memory', 'warning')}
-            return success_msg({'summary': counters, 'cpu_timeline': current})
+            data['cpu_timeline'] = current
+            return success_msg(data)
         recent = _load_recent_run_stats()
         cpu_metrics = cpu_monitor_snapshot(hours=CPU_TIMELINE_HOURS, after=request.args.get('after', '')[:19])
-        data = {'summary': counters, 'failure_rank': recent['failure_rank'], 'recent_runs': recent['recent_runs'], 'cpu_timeline': {'samples': cpu_metrics['samples'], 'cursor': cpu_metrics['cursor'], 'incremental': cpu_metrics['incremental'], 'markers': _load_task_start_markers(CPU_TIMELINE_HOURS, shared['task_starts'] if shared is not None else None), 'current': cpu_metrics['current'], 'current_memory': cpu_metrics['current_memory'], 'sample_interval_seconds': cpu_metrics['sample_interval_seconds'], 'retention_hours': cpu_metrics['retention_hours'], 'warning': cpu_metrics['warning']}}
+        data.update({'failure_rank': recent['failure_rank'], 'recent_runs': recent['recent_runs'], 'cpu_timeline': {'samples': cpu_metrics['samples'], 'cursor': cpu_metrics['cursor'], 'incremental': cpu_metrics['incremental'], 'markers': _load_task_start_markers(CPU_TIMELINE_HOURS, shared['task_starts'] if shared is not None else None), 'current': cpu_metrics['current'], 'current_memory': cpu_metrics['current_memory'], 'sample_interval_seconds': cpu_metrics['sample_interval_seconds'], 'retention_hours': cpu_metrics['retention_hours'], 'warning': cpu_metrics['warning']}})
         return success_msg(data)
 
 class ResourcePeak(Resource):
 
     def get(self):
+        from app.bootstrap.cluster_releases import node_names
         from app.bootstrap.resource_peaks import executions_at, sample_window
+        node = request.args.get('node')
         try:
             since, at = sample_window(request.args.get('at'), request.args.get('from'))
+            if node is not None and node not in node_names():
+                raise ValueError('请选择当前集群中的节点。')
         except ValueError as exc:
             return error_msg(str(exc)), 400
         try:
-            return success_msg(executions_at(at, since))
+            return success_msg(executions_at(at, since, node=node))
         except Exception:
             logging.getLogger(__name__).warning('Resource peak execution lookup failed', exc_info=True)
             return error_msg('峰值时的执行记录暂时无法读取。'), 503
@@ -452,8 +470,19 @@ class State(Resource):
                 page.append((spec, display_name, display_pid, task_runtime, config_error))
             matched += 1
         pids = tuple(item[2] for item in page)
+        from app.bootstrap.cluster_overview import placement_nodes
+        from app.bootstrap.cluster_placement import bindings
+        result = {'items': [], 'total': matched}
+        placements = {}
+        try:
+            nodes = placement_nodes()
+            if nodes:
+                placements = bindings(pids)
+                result['placement_nodes'] = nodes
+        except Exception:
+            logging.getLogger(__name__).warning('Task placement could not be loaded', exc_info=True)
         if not pids:
-            return success_msg({'items': [], 'total': matched})
+            return success_msg(result)
         if not tag:
             task_tags = tags_all(pids)
         job_stats = _load_job_stats(pids=pids)
@@ -463,7 +492,6 @@ class State(Resource):
                 f'SELECT pid,version,status,message FROM wfs_config_application WHERE pid IN ({placeholders})',
                 params=pids, return_json=True)
         applications = {row['pid']: row for row in rows}
-        state_list = []
         for spec, display_name, display_pid, task_runtime, config_error in page:
             labels = task_tags.get(display_pid, {}).get('tags', [])
             stats = job_stats.get(display_pid) or {}
@@ -473,8 +501,34 @@ class State(Resource):
                 task_state['config_error'] = config_error
                 task_state['group_name'] = spec.get('group_name') or ''
                 task_state['folder_name'] = spec.get('folder_name') or ''
-            state_list.append(task_state)
-        return success_msg({'items': state_list, 'total': matched})
+            placement = placements.get(display_pid)
+            if placement and (placement['eligible'] or placement['nodes']):
+                task_state['placement'] = placement
+            result['items'].append(task_state)
+        return success_msg(result)
+
+
+class Placement(Resource):
+    def put(self):
+        if _scheduler_control_enabled():
+            return _proxy_scheduler_resource('/api/taskinfo/placement')
+        from app.bootstrap.cluster_placement import set_binding
+        from app.bootstrap.task_packages import IDENTIFIER, PackageError
+        from app.bootstrap.schedule_config import find_task_spec
+        form = request.get_json(silent=True) or {}
+        pid = form.get('pid')
+        if not isinstance(pid, str) or not IDENTIFIER.fullmatch(pid) or ('node' in form) == ('nodes' in form):
+            return error_msg('请提供任务和候选节点。'), 400
+        # Older clients submit one node, with null to restore automatic placement.
+        nodes = form.get('nodes')
+        if 'node' in form:
+            nodes = [] if form['node'] is None else [form['node']]
+        if not find_task_spec(pid):
+            return error_msg('任务不存在。'), 404
+        try:
+            return success_msg(set_binding(pid, nodes, form.get('revision')))
+        except PackageError as exc:
+            return error_msg(str(exc)), exc.status
 
 class Schedule(Resource):
 

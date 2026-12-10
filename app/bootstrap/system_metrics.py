@@ -142,32 +142,35 @@ def _read_memory_percent():
     return _read_proc_meminfo_percent()
 
 
-def _read_proc_stat_cpu_times():
+def _read_proc_stat_cpu_times(path='/proc/stat'):
     try:
-        with open('/proc/stat', 'r', encoding='utf-8') as handle:
+        with open(path, 'r', encoding='utf-8') as handle:
             fields = handle.readline().split()
-    except OSError:
+        # Guest and guest_nice are already counted in user and nice.
+        values = [int(value) for value in fields[1:9]]
+    except (OSError, ValueError):
         return None
-    if not fields or fields[0] != 'cpu':
-        return None
-    values = [int(value) for value in fields[1:]]
-    if len(values) < 4:
+    if len(values) < 4 or fields[0] != 'cpu':
         return None
     idle = values[3] + (values[4] if len(values) > 4 else 0)
     total = sum(values)
     return idle, total
 
 
-def _read_proc_meminfo_percent():
+def _read_proc_meminfo(path='/proc/meminfo'):
     values = {}
     try:
-        with open('/proc/meminfo', 'r', encoding='utf-8') as handle:
+        with open(path, 'r', encoding='utf-8') as handle:
             for line in handle:
                 key, raw_value = line.split(':', 1)
                 values[key] = int(raw_value.strip().split()[0])
     except (OSError, ValueError, IndexError):
-        return None
+        return {}
+    return values
 
+
+def _read_proc_meminfo_percent(path='/proc/meminfo'):
+    values = _read_proc_meminfo(path)
     total = values.get('MemTotal')
     available = values.get('MemAvailable')
     if not total or available is None:

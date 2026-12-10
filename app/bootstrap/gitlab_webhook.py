@@ -16,7 +16,9 @@ def receive(token, event, identifier, body):
         raise ValueError('缺少有效事件编号。')
     config = gitlab_updates.configuration()
     project = body.get('project') or {}
-    if not config['enabled'] or config['project'] not in (str(project.get('id', '')), project.get('path_with_namespace')):
+    sources = {config['project'], config.get('platform_project')} - {'', None}
+    if (not isinstance(project, dict) or not config['enabled'] or
+            not any(source in (str(project.get('id', '')), project.get('path_with_namespace')) for source in sources)):
         raise ValueError('事件项目与平台配置不匹配。')
     with admission.store() as db:
         db.execute('BEGIN')

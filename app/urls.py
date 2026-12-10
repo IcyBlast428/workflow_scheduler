@@ -15,6 +15,8 @@ def init_api(app):
     app.register_blueprint(blueprint)
     from app.api.task_packages import blueprint as packages_blueprint
     app.register_blueprint(packages_blueprint)
+    from app.api.cluster_releases import blueprint as cluster_blueprint
+    app.register_blueprint(cluster_blueprint)
     from app.api.database_connections import blueprint as connections_blueprint
     app.register_blueprint(connections_blueprint)
     from app.api.nacos_management import blueprint as nacos_blueprint

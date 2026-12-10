@@ -26,12 +26,17 @@ def _file(record):
         if item.is_symlink():
             raise ValueError('日志路径包含链接，未列入清理。')
     path.resolve().relative_to(root)
+    remote = record.get('cluster_log_node') and record['cluster_log_node'] != os.environ.get('WFS_ARTIFACT_NODE')
     try:
         info = path.stat()
     except FileNotFoundError:
+        if remote:
+            return path, [record.get('cluster_log_size', 0), 0, 0]
         return path, [0, 0, 0]
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('日志不是普通文件。')
+    if remote:
+        return path, [record.get('cluster_log_size', 0), 0, 0]
     return path, [info.st_size, info.st_mtime_ns, info.st_ino]
 
 

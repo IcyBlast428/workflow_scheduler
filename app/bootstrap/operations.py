@@ -157,32 +157,21 @@ def list_runs(pid=None, limit=50):
 
 
 def read_log(run_id, offset=0):
+    from app.bootstrap import cluster_logs
     record = read_run(run_id)
+    if record.get('log_cleaned_at'):
+        return dict(record=record, **cluster_logs.page(None, offset, True))
+    origin = record.get('cluster_log_node')
+    if origin and origin != os.environ.get('WFS_ARTIFACT_NODE'):
+        return cluster_logs.remote(record, offset)
+    if origin and not cluster_logs._journal_rows([run_id]).get(run_id, ({}, None))[1]:
+        return dict(record=record, **cluster_logs.page(None, offset, True))
     path = run_path(run_id, 'log')
-    size = path.stat().st_size if path.is_file() else 0
-    offset = max(0, size - 64 * 1024) if offset == 'tail' else min(size, max(0, int(offset)))
-    data = b''
-    if path.is_file():
-        with path.open('rb') as source:
-            source.seek(offset)
-            data = source.read(64 * 1024)
-            # A tail/page may begin within a multibyte character.
-            if offset:
-                while data and data[0] & 0xc0 == 0x80:
-                    data = data[1:]
-                    offset += 1
-            # Do not split a valid UTF-8 character between polling responses.
-            import codecs
-            decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
-            content = decoder.decode(data, final=record['status'] in TERMINAL and source.tell() >= path.stat().st_size)
-            pending = decoder.getstate()[0]
-            if pending:
-                data = data[:-len(pending)]
-    if not path.is_file():
-        content = ''
-    return dict(record=record, content=content, start_offset=offset, log_size=size,
-                log_unavailable=not path.is_file(), next_offset=offset + len(data),
-                has_more=path.is_file() and path.stat().st_size > offset + len(data))
+    try:
+        with path.open('rb') as stream:
+            return dict(record=record, **cluster_logs.page(stream, offset, record['status'] in TERMINAL))
+    except FileNotFoundError:
+        return dict(record=record, **cluster_logs.page(None, offset, True))
 
 
 def save_history(record):
@@ -264,6 +253,10 @@ def service_state():
 
 def _recover_record(record):
     if record['status'] in TERMINAL:
+        return
+    if record.get('cluster_job'):
+        from app.bootstrap.cluster_jobs import resume
+        resume(record)
         return
     if record.get('systemd_unit'):
         from app.bootstrap.task_isolation import stop, unit_name
@@ -368,6 +361,12 @@ def maintenance(recover=False):
         for pid, version in db.execute_query_sql('SELECT pid,version FROM wfs_task_config'):
             db.execute_sql('DELETE FROM wfs_config_versions WHERE pid=? AND version<=?', params=(pid,version - versions_to_keep))
     if not recover:
+        if os.environ.get('WFS_JOB_NAMESPACE') or os.environ.get('WFS_JOB_TASKS'):
+            from app.bootstrap.cluster_jobs import reconcile_cleanup
+            try:
+                reconcile_cleanup()
+            except Exception:
+                logger.exception('Kubernetes cleanup deferred')
         from app.bootstrap import receipt_retention, storage_capacity, storage_policy
         storage_capacity.schedule()
         storage_policy.run_cycle()

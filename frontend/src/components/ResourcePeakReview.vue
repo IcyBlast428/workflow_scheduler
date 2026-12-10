@@ -1,8 +1,9 @@
 <template>
-  <section class="surface-card dashboard-resources" aria-labelledby="dashboard-resources-heading">
-    <header class="resource-head">
+  <section class="dashboard-resources" :class="node ? 'node-trend' : 'surface-card'"
+    :aria-label="node ? nodeLabel + ' 资源趋势' : '资源使用'">
+    <header v-if="!node" class="resource-head">
       <div>
-        <h2 id="dashboard-resources-heading">资源使用</h2>
+        <h2>资源使用</h2>
         <span v-if="samples.length" class="muted">最近 1 小时</span>
       </div>
       <dl class="resource-current" aria-label="当前资源使用率">
@@ -13,14 +14,17 @@
     <p v-if="metrics.warning" class="resource-note muted" role="status">{{ metrics.warning }}</p>
     <template v-if="samples.length">
       <div class="resource-timeline">
-        <div v-for="plot in plots" :key="plot.key" class="resource-chart" :class="plot.key">
+        <div v-for="plot in charts" :key="plot.key" class="resource-chart" :class="plot.key">
           <div class="resource-chart-head">
-            <h3>{{ plot.label.trim() }}</h3>
-            <button type="button" class="btn resource-peak" :aria-label="plot.label + '峰值'"
-              :aria-pressed="activeMetric === plot.key && isPeak" :disabled="!peaks[plot.key]" @click="selectPeak(plot.key)">
-              <span>峰值</span>
-              <strong>{{ percent(peaks[plot.key]?.[plot.key]) }}</strong>
-            </button>
+            <h3>{{ node ? '近 1 小时' : plot.label.trim() }}</h3>
+            <div class="peak-actions">
+              <button v-for="line in plot.lines" :key="line.key" type="button" class="btn resource-peak" :class="line.key"
+                :aria-label="line.label + '峰值'" :title="line.label + '峰值 ' + percent(peaks[line.key]?.[line.key])"
+                :aria-pressed="activeMetric === line.key && isPeak" :disabled="!peaks[line.key]" @click="selectPeak(line.key)">
+                <template v-if="node"><i class="line-key" aria-hidden="true"></i>{{ line.label.trim() }}峰值</template>
+                <template v-else><span>峰值</span><strong>{{ percent(peaks[line.key]?.[line.key]) }}</strong></template>
+              </button>
+            </div>
           </div>
           <div class="resource-chart-body">
             <div class="resource-scale muted" aria-hidden="true">
@@ -32,25 +36,27 @@
               @click="selectPointer($event, plot.key)" @keydown="selectKey($event, plot.key)">
               <svg viewBox="0 0 600 100" preserveAspectRatio="none" aria-hidden="true">
                 <path v-for="value in [100, 75, 50, 25, 0]" :key="value" class="plot-guide" :d="'M0 ' + plotY(value) + ' H600'" />
-                <path :d="paths[plot.key]" class="plot-line" />
+                <path v-for="line in plot.lines" :key="line.key" :d="paths[line.key]" class="plot-line" :class="line.key" />
               </svg>
               <span v-if="isSurge" class="surge-window" :style="surgeWindow" aria-hidden="true"></span>
-              <span v-for="surge in surgesByMetric[plot.key]" :key="surge.time" class="surge-marker"
-                :style="{ left: position(surge.at) + '%', top: plotY(surge.after) + '%' }" aria-hidden="true"></span>
               <span v-if="selected" class="plot-cursor" :style="{ left: position(selected.at) + '%' }" aria-hidden="true"></span>
-              <span v-if="selected?.[plot.key] != null" class="plot-point"
-                :style="{ left: position(selected.at) + '%', top: plotY(selected[plot.key]) + '%' }" aria-hidden="true"></span>
+              <template v-for="line in plot.lines" :key="line.key">
+                <span v-for="surge in surgesByMetric[line.key]" :key="surge.time" class="surge-marker"
+                  :style="{ left: position(surge.at) + '%', top: plotY(surge.after) + '%' }" aria-hidden="true"></span>
+                <span v-if="selected?.[line.key] != null" class="plot-point" :class="line.key"
+                  :style="{ left: position(selected.at) + '%', top: plotY(selected[line.key]) + '%' }" aria-hidden="true"></span>
+              </template>
             </div>
             <div v-else class="resource-plot resource-plot-empty muted">暂无采样</div>
           </div>
         </div>
-        <div class="resource-axis resource-aligned muted" :class="{ 'single-sample': samples.length === 1 }" aria-hidden="true">
-          <span>{{ axisTime(samples[0].time) }}</span>
-          <span v-if="samples.length > 1">{{ axisTime(samples.at(-1).time) }}</span>
+        <div class="resource-axis resource-aligned muted" :class="{ 'single-sample': start === end }" aria-hidden="true">
+          <span>{{ axisTime(start) }}</span>
+          <span v-if="start < end">{{ axisTime(end) }}</span>
         </div>
       </div>
-      <section v-if="surges.length" class="resource-surges" aria-labelledby="resource-surges-heading">
-        <h3 id="resource-surges-heading">资源突增</h3>
+      <section v-if="surges.length" class="resource-surges" aria-label="资源突增">
+        <h3>资源突增</h3>
         <div class="surge-choices">
           <button v-for="surge in surges" :key="surge.metric + surge.time" type="button" class="btn surge-choice"
             :aria-pressed="isSurge && selected.metric === surge.metric && selected.time === surge.time" @click="selectSurge(surge)">
@@ -59,9 +65,9 @@
           </button>
         </div>
       </section>
-      <section v-if="selected" class="resource-results" aria-labelledby="resource-peak-heading">
+      <section v-if="selected" class="resource-results" aria-label="关联执行">
         <div class="resource-selection">
-          <h3 id="resource-peak-heading">{{ isSurge ? '突增时运行' : isPeak ? '峰值时运行' : '选中时运行' }}</h3>
+          <h3>{{ isSurge ? '突增时运行' : isPeak ? '峰值时运行' : '选中时运行' }}</h3>
           <span v-if="isSurge" class="muted">
             {{ displayDateTime(selected.from) }} – {{ clockTime(selected.time) }}
             · {{ surgeLabel(selected.metric) }} {{ percent(selected.before) }} → {{ percent(selected.after) }}
@@ -100,13 +106,18 @@ import { computed, ref, watch } from 'vue';
 import { api } from '../api.js';
 import { displayDateTime, timestamp } from '../timebase.js';
 
-const props = defineProps({ metrics: { type: Object, required: true }, loaded: Boolean });
+const props = defineProps({
+  metrics: { type: Object, required: true }, loaded: Boolean, node: String, nodeLabel: String, windowEnd: String,
+});
 defineEmits(['execution']);
 
 const plots = [{ key: 'cpu', label: 'CPU ' }, { key: 'memory', label: '内存' }];
+const charts = computed(() => props.node ? [{ key: 'combined', label: '资源趋势', lines: plots }]
+  : plots.map(plot => ({ ...plot, lines: [plot] })));
 const metric = ref('cpu');
 const point = ref(null);
 const useLatestSurge = ref(true);
+const inspected = ref(false);
 const runs = ref([]);
 const truncated = ref(false);
 const loading = ref(false);
@@ -119,22 +130,25 @@ function percent(value) {
 
 const samples = computed(() => (props.metrics.samples || []).map(sample => ({ ...sample, at: timestamp(sample.time) }))
   .filter(sample => Number.isFinite(sample.at)).sort((left, right) => left.at - right.at));
-const start = computed(() => samples.value[0]?.at);
-const end = computed(() => samples.value.at(-1)?.at);
+const windowEnd = computed(() => timestamp(props.windowEnd));
+const end = computed(() => Number.isFinite(windowEnd.value) ? windowEnd.value : samples.value.at(-1)?.at);
+const start = computed(() => Number.isFinite(windowEnd.value) ? windowEnd.value - 3600000 : samples.value[0]?.at);
 const surges = computed(() => (props.metrics.surges || []).map(surge => ({
   ...surge, at: timestamp(surge.time), fromAt: timestamp(surge.from),
 })).filter(surge => surge.at >= start.value && surge.at <= end.value && surge.fromAt < surge.at));
 const surgesByMetric = computed(() => Object.fromEntries(plots.map(({ key }) => [
   key, surges.value.filter(surge => surge.metric === key),
 ])));
-const series = computed(() => Object.fromEntries(plots.map(({ key }) => [
-  key, samples.value.filter(sample => sample[key] != null && Number.isFinite(sample[key])),
-])));
+const series = computed(() => ({
+  ...Object.fromEntries(plots.map(({ key }) => [key, samples.value.filter(sample => Number.isFinite(sample[key]))])),
+  combined: samples.value.filter(sample => plots.some(({ key }) => Number.isFinite(sample[key]))),
+}));
 const peaks = computed(() => Object.fromEntries(plots.map(({ key }) => [
   key, series.value[key].reduce((peak, sample) => !peak || sample[key] > peak[key] ? sample : peak, null),
 ])));
 const activeMetric = computed(() => peaks.value[metric.value] ? metric.value : 'memory');
 const selected = computed(() => {
+  if (props.node && !inspected.value) return null;
   if (point.value && point.value.at >= start.value && point.value.at <= end.value) return point.value;
   if (useLatestSurge.value && surges.value.length) return surges.value[0];
   return peaks.value[activeMetric.value];
@@ -164,7 +178,7 @@ const paths = computed(() => Object.fromEntries(plots.map(({ key }) => {
     }
     const segment = previous && !sample.gap_before ? 'L' : 'M';
     previous = true;
-    return segment + (position(sample.at) * 6) + ' ' + plotY(sample[key]);
+    return segment + (position(sample.at) * 6) + ' ' + plotY(sample[key]) + (segment === 'M' ? 'l0 0' : '');
   }).join(' ');
   return [key, path];
 })));
@@ -177,23 +191,33 @@ function nearest(list, at) {
   return closest;
 }
 function selectedIndex(key) {
-  return nearest(series.value[key], selected.value?.at);
+  return selected.value ? nearest(series.value[key], selected.value.at) : series.value[key].length - 1;
 }
 function sampleLabel(sample, key) {
-  return displayDateTime(sample.time) + ' · ' + percent(sample[key]);
+  const value = key === 'combined' ? 'CPU ' + percent(sample.cpu) + ' · 内存 ' + percent(sample.memory) : percent(sample[key]);
+  return displayDateTime(sample.time) + ' · ' + value;
 }
 function selectPeak(key) {
+  inspected.value = true;
   useLatestSurge.value = false;
   metric.value = key;
   point.value = null;
 }
 function selectSurge(surge) {
+  inspected.value = true;
   useLatestSurge.value = false;
   metric.value = surge.metric;
   point.value = surge;
 }
-function selectPoint(key, index) {
+function selectPoint(key, index, value) {
+  inspected.value = true;
   const sample = series.value[key][index];
+  if (key === 'combined') {
+    const available = plots.filter(line => Number.isFinite(sample[line.key]));
+    const preferred = available.find(line => line.key === metric.value) || available[0];
+    key = Number.isFinite(value) ? available.reduce((nearest, line) =>
+      Math.abs(sample[line.key] - value) < Math.abs(sample[nearest.key] - value) ? line : nearest, preferred).key : preferred.key;
+  }
   const surge = surgesByMetric.value[key].find(item => item.time === sample.time);
   if (surge) {
     selectSurge(surge);
@@ -206,7 +230,10 @@ function selectPoint(key, index) {
 function selectPointer(event, key) {
   const bounds = event.currentTarget.getBoundingClientRect();
   const at = start.value + (event.clientX - bounds.left) / bounds.width * (end.value - start.value);
-  selectPoint(key, nearest(series.value[key], at));
+  const value = (94 - (event.clientY - bounds.top) / bounds.height * 100) / .88;
+  const index = nearest(series.value[key], at);
+  if (props.node && Math.abs(series.value[key][index].at - at) > (props.metrics.bucket_seconds || 40) * 1000) return;
+  selectPoint(key, index, value);
 }
 function selectKey(event, key) {
   const last = series.value[key].length - 1;
@@ -219,8 +246,8 @@ function selectKey(event, key) {
 function clockTime(time) {
   return displayDateTime(time).slice(11, 19);
 }
-function axisTime(time) {
-  return clockTime(time).slice(0, end.value - start.value >= 60000 ? 5 : 8);
+function axisTime(at) {
+  return clockTime(new Date(at).toISOString()).slice(0, end.value - start.value >= 60000 ? 5 : 8);
 }
 function surgeLabel(key) {
   return plots.find(plot => plot.key === key)?.label.trim() || '';
@@ -241,7 +268,7 @@ function runBar(run) {
   return { left: left + '%', width: Math.max(0, right - left) + '%' };
 }
 
-watch([() => selected.value?.time, () => selected.value?.from, retry], async ([time, from], _, onCleanup) => {
+watch([() => selected.value?.time, () => selected.value?.from, () => props.node, retry], async ([time, from, node], _, onCleanup) => {
   runs.value = [];
   truncated.value = false;
   error.value = '';
@@ -250,7 +277,7 @@ watch([() => selected.value?.time, () => selected.value?.from, retry], async ([t
   const controller = new AbortController();
   onCleanup(() => controller.abort());
   try {
-    const result = await api.resourcePeak(time, from, controller.signal);
+    const result = await api.resourcePeak(time, from, controller.signal, node);
     if (controller.signal.aborted) return;
     runs.value = result.items || [];
     truncated.value = Boolean(result.truncated);
@@ -282,8 +309,10 @@ watch([() => selected.value?.time, () => selected.value?.from, retry], async ([t
 .resource-current dd { margin: 0; color: var(--ink); font-weight: 600; }
 .resource-timeline, .resource-runs, .resource-chart { display: grid; gap: 8px; }
 .resource-chart + .resource-chart { margin-top: 5px; }
-.resource-chart.cpu { --curve-color: var(--brand-strong); }
-.resource-chart.memory { --curve-color: var(--success); }
+.cpu { --curve-color: var(--brand-strong); }
+.memory { --curve-color: var(--success); }
+.combined { --curve-color: var(--brand-strong); }
+.peak-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .resource-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .resource-chart h3 { color: var(--curve-color); }
 .resource-chart-body { display: grid; grid-template-columns: var(--scale-width) minmax(0, 1fr); gap: var(--scale-gap); }
@@ -338,4 +367,34 @@ watch([() => selected.value?.time, () => selected.value?.from, retry], async ([t
 .run-bar { position: absolute; top: 0; bottom: 0; min-width: 2px; border-radius: inherit; background: var(--brand-soft); }
 .run-time, .run-timing { color: var(--muted); font-variant-numeric: tabular-nums; }
 .run-timing.recent-start { color: var(--warning-ink); font-weight: 600; }
+.node-trend {
+  --scale-width: 29px;
+  --scale-gap: 5px;
+  align-content: start;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line);
+}
+.node-trend .resource-chart-head { flex-wrap: wrap; gap: 4px; }
+.node-trend .resource-chart-head h3 { font-size: 12px; font-weight: 500; color: var(--muted-strong); }
+.node-trend .resource-peak {
+  min-height: 26px;
+  padding: 2px 5px;
+  align-items: center;
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink);
+  font-size: 11px;
+}
+.node-trend .resource-peak:hover, .node-trend .resource-peak[aria-pressed='true'] {
+  border-color: var(--line);
+  background: var(--panel-soft);
+}
+.line-key { width: 14px; border-top: 2px solid var(--curve-color); }
+.memory .line-key { border-top-style: dashed; }
+.combined .plot-line.memory { stroke-dasharray: 5 3; }
+.node-trend .resource-plot { height: clamp(128px, 10vw, 175px); background: var(--panel-soft); }
+.node-trend .resource-scale, .node-trend .resource-axis { font-size: 10px; }
+.node-trend .resource-timeline, .node-trend .resource-chart { gap: 5px; }
+.node-trend .resource-surges h3, .node-trend .resource-selection h3 { font-size: 12px; }
 </style>

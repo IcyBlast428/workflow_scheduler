@@ -114,3 +114,44 @@ test('overview counters wait for data and open tasks using their own filters', a
   await expect(page.locator('#taskname')).toHaveValue('ui-review-no-match');
   await expect(page.getByText('没有匹配的任务', { exact: true })).toBeVisible();
 });
+
+test('cluster overview shows placement, fits mobile and opens the selected execution', async ({page}) => {
+  const runId = 'a'.repeat(32);
+  await page.setViewportSize({width:1440,height:900});
+  await page.route('**/api/taskinfo/dashboard?*', route => route.fulfill({json:{code:20000,data:{
+    summary:{total:1,pending:1}, cluster:{
+      leader:'worker-a', pending:1, nodes:[
+        {name:'worker-a',online:true,resources:{cpu:81.5,memory:40,scope:'host'},runs:[]},
+        {name:'worker-b',online:true,resources:{cpu:0,memory:92,scope:'cgroup'},
+          runs:[{run_id:runId,task_name:'正在生成月报',start_time:'2026-12-10 14:00:02'}]},
+        {name:'worker-c',online:false,resources:{cpu:99,memory:99,scope:'host'},runs:[]},
+      ],
+    },
+  }}}));
+  await login(page);
+  const cluster = page.getByRole('region', {name:'集群运行',exact:true});
+  const nodes = cluster.getByRole('article');
+  await expect(cluster).toContainText('在线 2/3');
+  await expect(cluster).toContainText('待启动 1');
+  await expect(cluster.locator('.cluster-hub')).toContainText('节点 A');
+  await expect(nodes.nth(0)).toContainText('暂无运行任务');
+  await expect(nodes.nth(2)).toContainText('未在线');
+  await expect(nodes.nth(0).locator('.load-elevated dd')).toHaveText('81.5%');
+  await expect(nodes.nth(1).locator('.load-high dd')).toHaveText('92%');
+  await expect(nodes.nth(1).locator('.node-load dd').first()).toHaveText('0%');
+  await expect(nodes.nth(2).locator('.node-load dd')).toHaveText(['—', '—']);
+  const run = nodes.nth(1).getByRole('button',{name:/正在生成月报/});
+  await expect(run).toContainText('14:00:02');
+  expect((await nodes.nth(0).boundingBox()).y).toBe((await nodes.nth(1).boundingBox()).y);
+
+  await page.setViewportSize({width:390,height:844});
+  expect((await nodes.nth(0).boundingBox()).y).toBeLessThan((await nodes.nth(1).boundingBox()).y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const executionRead = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/taskinfo/run' && url.searchParams.get('run_id') === runId;
+  });
+  await run.click();
+  await executionRead;
+  await expect(page.locator('.execution-modal')).toBeVisible();
+});

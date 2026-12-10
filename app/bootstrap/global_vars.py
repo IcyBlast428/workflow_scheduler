@@ -65,6 +65,7 @@ class RunningState:
         self._groups = {}
         self._lock = threading.Lock()
         self._cancelled = set()
+        self._remote = set()
 
     def is_running(self, pid):
         with self._lock:
@@ -105,6 +106,19 @@ class RunningState:
         with self._lock:
             return self._capacity_limit_reason(pid, int(limit), group_name) or '执行名额申请失败，本次调度跳过。'
 
+    def adopt(self, pid, group_name):
+        """A Job submitted before takeover already occupies a slot even if limits fell."""
+        with self._lock:
+            reservation = {pid: None}
+            self._reservations.append(reservation)
+            self._groups[id(reservation)] = group_name
+            self._remote.add(id(reservation))
+            return reservation
+
+    def remote(self, reservation):
+        with self._lock:
+            self._remote.add(id(reservation))
+
     def set_process(self, reservation, pid, process_id):
         with self._lock:
             if any(item is reservation for item in self._reservations):
@@ -122,13 +136,15 @@ class RunningState:
 
     def cancel_all(self):
         with self._lock:
-            self._cancelled.update(id(item) for item in self._reservations)
-            return [value for item in self._reservations for value in item.values() if value]
+            local = [item for item in self._reservations if id(item) not in self._remote]
+            self._cancelled.update(id(item) for item in local)
+            return [value for item in local for value in item.values() if value]
 
     def remove(self, obj):
         with self._lock:
             self._reservations = [item for item in self._reservations if item is not obj]
             self._cancelled.discard(id(obj))
+            self._remote.discard(id(obj))
             self._groups.pop(id(obj), None)
 
 

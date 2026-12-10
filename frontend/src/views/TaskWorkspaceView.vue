@@ -64,6 +64,8 @@
     <TaskTable
       v-else-if="tasks.items.length"
       :rows="tasks.items" :columns="columns" :density="density" :view="view"
+      :placement-nodes="tasks.placementNodes" :placement-edits="tasks.placementEdits"
+      @placement="savePlacement"
       :busy="batchBusy"
       :pending-actions="pendingActions"
       :can-operate="canOperate"
@@ -99,6 +101,7 @@ import { readPreference, writePreference } from '../workspacePreferences.js';
 const props = defineProps({
   userKey: { type: String, default: '' },
   tasks: { type: Object, required: true },
+  savePlacement: { type: Function, required: true },
   selectedTasks: Array,
   favorites: Array,
   onlyFavorites: Boolean,

@@ -1,7 +1,12 @@
 """Server-enforced trial and time-window release gates."""
 import json
+import os
 from app.bootstrap import operational_policy as policy
 from app.bootstrap.database import GaussDB
+
+def publisher_allowed(username):
+    names = {name.strip() for name in os.getenv('WFS_TASK_PUBLISHERS', '').split(',') if name.strip()}
+    return not names or username in names
 
 def trial_evidence(pid,version):
     with GaussDB() as db:

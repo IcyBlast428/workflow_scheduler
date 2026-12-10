@@ -1,8 +1,10 @@
-# Workflow Scheduler
+# Workflow Scheduler · Kubernetes 集群版
 
-Python 任务调度与运维平台，使用 Flask、APScheduler 和 Vue。当前稳定版本采用 **root + `/data/workflow_scheduler` + Python 3.12 + systemd + GaussDB/DWS**，业务任务通过 GitLab 审查和显式发布。
+Python 任务调度与运维平台，使用 Flask、APScheduler 和 Vue。集群试点在 `codex/cluster-edition` 分支维护，支持一次发布、多节点执行、离线节点追版和产物补齐。部署与验收见[集群部署手册](deploy/cluster/README.md)，分阶段实施见[改造计划](docs/three-node-migration.md)。
 
-## 全新投产
+单机稳定版在 [main 分支](https://github.com/IcyBlast428/workflow_scheduler/tree/main)维护，采用 **root + `/data/workflow_scheduler` + Python 3.12 + systemd + GaussDB/DWS**。
+
+## 单机版全新投产
 
 从 [START-HERE.md：全新投产操作手册](START-HERE.md) 开始，按顺序准备数据库和 Nacos、交付代码、安装依赖、启动服务、配置代理和发布首个任务。
 

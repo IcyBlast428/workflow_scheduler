@@ -21,7 +21,7 @@ def snapshot(pid=None):
         rows = db.execute('SELECT id,pid,kind,status,payload,created_at,due_at,run_id,message,expires_at FROM work_requests ' + ('WHERE pid=? ' if pid else '') + 'ORDER BY created_at DESC LIMIT 100', (pid,) if pid else ()).fetchall()
     return [dict(zip(('id', 'pid', 'kind', 'status', 'context', 'created_at', 'due_at', 'run_id', 'message', 'expires_at'), r)) for r in rows]
 
-def enqueue(pid, kind, context, actor, identifier=None, delay=0):
+def enqueue(pid, kind, context, actor, identifier=None, delay=0, *, use_active_version=False):
     """先持久化请求及到期时间；入队成功不等同于业务进程已经启动。"""
     policy = load('task', pid)
     if kind not in ('trial', 'backfill', 'manual', 'retry'):
@@ -46,11 +46,14 @@ def enqueue(pid, kind, context, actor, identifier=None, delay=0):
     now = business_now()
     dispatch_policy = load('dispatch')
     with admission.store() as db:
-        encoded = json.dumps(context, ensure_ascii=False)
         db.execute('BEGIN')
         existing = db.execute('SELECT pid,kind,payload FROM work_requests WHERE id=?', (identifier,)).fetchone()
         if existing:
-            if existing != (pid, kind, encoded):
+            saved = json.loads(existing[2])
+            saved.pop('execution_backend', None)
+            if saved.pop('resolved_active_version', False) or use_active_version:
+                saved.pop('version', None)
+            if existing[:2] != (pid, kind) or saved != context:
                 raise RuntimeError('请求编号已被其他内容使用。')
             return identifier
         from app.bootstrap.receipt_retention import EXPIRED_MESSAGE, retired
@@ -58,6 +61,17 @@ def enqueue(pid, kind, context, actor, identifier=None, delay=0):
             raise RuntimeError(EXPIRED_MESSAGE)
         if _full(db, pid, dispatch_policy):
             raise ValueError('执行队列已满，请处理积压后重试。')
+        from app.bootstrap.cluster_placement import selected
+        cluster = selected(pid)
+        if cluster:
+            context['execution_backend'] = 'kubernetes'
+        if (use_active_version or cluster) and not context.get('version'):
+            from app.bootstrap.task_packages import task
+            context['version'] = task(pid).get('active_version')
+            if not context['version']:
+                raise ValueError('任务尚无生效版本。')
+            context['resolved_active_version'] = True
+        encoded = json.dumps(context, ensure_ascii=False)
         due = now + dt.timedelta(seconds=delay)
         db.execute('INSERT INTO work_requests(id,pid,kind,status,payload,created_at,due_at,expires_at) VALUES(?,?,?,?,?,?,?,?)', (identifier, pid, kind, 'pending', encoded, str(now), str(due), str(due + dt.timedelta(seconds=dispatch_policy['max_wait_seconds']))))
     return identifier
@@ -132,6 +146,9 @@ def enqueue_scheduled(job, planned):
     except ValueError:
         pass
     context = dict(source='scheduled', actor='scheduler', scheduled_time=str(planned), version=version, schedule_revision=(job.kwargs.get('limits') or {}).get('_schedule_revision', 0), parameters=task_policy['parameters'], scheduled_args=list(job.args), scheduled_limits=job.kwargs.get('limits') or {})
+    from app.bootstrap.cluster_placement import selected
+    if selected(pid):
+        context['execution_backend'] = 'kubernetes'
     # APScheduler calls this while holding its job-store lock. Serialize with
     # set_maintenance in the same admission-store transaction, so this thread
     # never waits for a process lock held by a caller of scheduler.add_job().
@@ -214,6 +231,17 @@ def _dispatch(recover=False):
         context = json.loads(raw)
         if expiry and str(business_now()) >= expiry:
             continue
+        if context.get('execution_backend') == 'kubernetes' and context.get('version'):
+            from app.bootstrap.cluster_placement import node_label, ready_candidates, required_nodes
+            from app.bootstrap.cluster_releases import ready_nodes
+            allowed = required_nodes(pid)
+            ready = ready_nodes(pid, context['version'])[1]
+            if not ready_candidates(ready, allowed):
+                message = f'等待指定节点 {node_label(allowed)} 准备指定版本。' if allowed else '等待节点准备指定版本。'
+                with admission.store() as db:
+                    db.execute("UPDATE work_requests SET due_at=?,message=? WHERE id=? AND status='pending'",
+                               (str(business_now() + dt.timedelta(seconds=2)), message, identifier))
+                continue
         with admission.store() as db:
             # 条件更新是领取请求的边界；状态已被取消或领取时跳过。
             cursor = db.execute("UPDATE work_requests SET status='dispatching',message=NULL WHERE id=? AND status='pending'", (identifier,))

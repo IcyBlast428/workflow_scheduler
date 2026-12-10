@@ -11,7 +11,7 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 import uuid
 import requests
 SHA = re.compile('(?:[a-f0-9]{40}|[a-f0-9]{64})\\Z')
-DEFAULTS = dict(enabled=False, url='', project='', target='main', token='', ca_bundle='', allow_http=False, interval=300, task_roots=['app/jobs'], shared_paths=['app/common', 'requirements.txt', 'requirements-databases.txt'], platform_commit='', tasks=[], revision=0)
+DEFAULTS = dict(enabled=False, url='', project='', target='main', token='', ca_bundle='', allow_http=False, interval=300, task_roots=['app/jobs'], shared_paths=['app/common', 'requirements.txt', 'requirements-databases.txt'], platform_project='', platform_target='main', platform_token='', platform_commit='', tasks=[], revision=0)
 _start_lock = threading.Lock()
 _started = False
 
@@ -39,7 +39,7 @@ def _config(db):
         value = json.loads(_cipher().decrypt(row[1]))
     except Exception:
         raise GitLabError('GitLab 配置无法解密，请恢复原配置密钥。', 503) from None
-    return {**value, 'revision': row[0]}
+    return {**DEFAULTS, **value, 'revision': row[0]}
 
 def configuration():
     with store() as db:
@@ -49,7 +49,9 @@ def public_configuration():
     value = configuration()
     from app.bootstrap.code_version import _release
     revision = _release()
-    return {**{key: val for key, val in value.items() if key != 'token'}, 'token_set': bool(value['token']), 'running_commit': revision if SHA.fullmatch(revision) else ''}
+    return {**{key: val for key, val in value.items() if key not in ('token', 'platform_token')},
+            'token_set': bool(value['token']), 'platform_token_set': bool(value['platform_token']),
+            'running_commit': revision if SHA.fullmatch(revision) else ''}
 
 def _text(value, label, maximum=200):
     if not isinstance(value, str) or len(value) > maximum or any((ord(c) < 32 for c in value)):
@@ -71,13 +73,25 @@ def _paths(value):
         raise GitLabError('目录规则需要 1 至 20 项。')
     return list(dict.fromkeys((_path(path) for path in value)))
 
+def _project(value):
+    value = _text(value, '项目', 300).strip('/')
+    if not re.fullmatch('[A-Za-z0-9_-][A-Za-z0-9_./-]*', value) or any(p in ('', '.', '..') for p in value.split('/')):
+        raise GitLabError('项目请填写数字 ID 或 group/project。')
+    return value
+
+def _branch(value):
+    value = _text(value, '目标分支')
+    if not value or any(char.isspace() for char in value):
+        raise GitLabError('请填写有效的目标分支。')
+    return value
+
 def save_configuration(form):
     with store() as db:
         db.execute('BEGIN')
         previous = _config(db)
         if type(form.get('revision')) is not int or form['revision'] != previous['revision']:
             raise GitLabError('设置已被修改，请刷新后重试。', 409)
-        value = {**previous, **{key: form[key] for key in DEFAULTS if key in form and key not in ('token', 'revision')}}
+        value = {**previous, **{key: form[key] for key in DEFAULTS if key in form and key not in ('token', 'platform_token', 'revision')}}
         if type(value['enabled']) is not bool or type(value['allow_http']) is not bool:
             raise GitLabError('启用开关格式无效。')
         raw_url = _text(value['url'], 'GitLab 地址', 1000)
@@ -91,18 +105,24 @@ def save_configuration(form):
         if parsed.scheme == 'http' and (not value['allow_http']):
             raise GitLabError('请使用 HTTPS；内网 HTTP 连接需要明确启用对应选项。')
         value['url'] = urlunsplit((parsed.scheme, parsed.netloc, parsed.path.rstrip('/'), '', ''))
-        value['project'] = _text(value['project'], '项目', 300).strip('/')
-        if not re.fullmatch('[A-Za-z0-9_-][A-Za-z0-9_./-]*', value['project']) or any((p in ('', '.', '..') for p in value['project'].split('/'))):
-            raise GitLabError('项目请填写数字 ID 或 group/project。')
-        value['target'] = _text(value['target'], '目标分支')
-        if not value['target'] or any((char.isspace() for char in value['target'])):
-            raise GitLabError('请填写有效的目标分支。')
+        value['project'] = _project(value['project'])
+        value['target'] = _branch(value['target'])
+        value['platform_project'] = _project(value['platform_project']) if value['platform_project'] != '' else ''
+        value['platform_target'] = _branch(value['platform_target'])
+        if value['platform_project'] == value['project']:
+            raise GitLabError('使用同一仓库时请留空独立平台项目。')
         if type(value['interval']) is not int or not 60 <= value['interval'] <= 3600:
             raise GitLabError('自动检查间隔应为 60 至 3600 秒。')
-        token = form.get('token', '')
-        if not isinstance(token, str) or len(token) > 2048 or any((ord(c) <= 32 for c in token)):
-            raise GitLabError('访问令牌格式无效。')
-        value['token'] = '' if form.get('clear_token') is True else token or previous['token']
+        for key in ('token', 'platform_token'):
+            token = form.get(key, '')
+            if not isinstance(token, str) or len(token) > 2048 or any(ord(c) <= 32 for c in token):
+                raise GitLabError('访问令牌格式无效。')
+            if previous['url'] and previous['url'] != value['url'] and not token:
+                value[key] = ''
+            else:
+                value[key] = '' if form.get('clear_' + key) is True else token or previous[key]
+        if not value['platform_project']:
+            value['platform_token'] = ''
         value['ca_bundle'] = _text(value['ca_bundle'], 'CA 路径', 1024)
         if value['ca_bundle'] and (parsed.scheme != 'https' or not Path(value['ca_bundle']).is_file()):
             raise GitLabError('CA 文件需为服务可读的文件，并用于 HTTPS。')
@@ -139,6 +159,8 @@ def _under(path, prefix):
     return path == prefix or path.startswith(prefix + '/')
 
 def _category(path, config):
+    if config.get('repository_role') == 'platform':
+        return ('platform', '')
     for item in config['tasks']:
         if _under(path, item['path']):
             return ('task', item['pid'])
@@ -148,7 +170,7 @@ def _category(path, config):
             return ('task', root + '/' + '/'.join(suffix[:2]))
     if any((_under(path, root) for root in config['shared_paths'])):
         return ('shared', '')
-    return ('platform', '')
+    return ('task' if config.get('repository_role') == 'tasks' else 'platform', '')
 
 class Client:
 
@@ -234,10 +256,37 @@ def _item(config, web, kind, branch, base, head, compared, select=None, pid=''):
         files.append({**source, 'categories': sorted(categories), 'tasks': sorted(tasks)})
     if not files and (not compared['incomplete']):
         return None
-    identifier = hashlib.sha256(json.dumps([kind, branch, base, head, pid]).encode()).hexdigest()[:32]
+    identity = [kind, branch, base, head, pid]
+    if config.get('repository_role'):
+        identity.append(web)
+    identifier = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
     return dict(id=identifier, kind=kind, branch=branch, target=config['target'], base=base, head=head, pid=pid, categories=sorted({c for f in files for c in f['categories']}), tasks=sorted({t for f in files for t in f['tasks']}), files=files, incomplete=compared['incomplete'], commits=compared['commits'], compare_url=web + '/-/compare/' + base + '...' + head + '?straight=' + ('false' if kind == 'branch' else 'true'), merge_url=web + '/-/merge_requests?' + urlencode({'state': 'opened', 'source_branch': branch, 'target_branch': config['target']}) if kind == 'branch' else '')
 
 def scan(config, previous=None):
+    if not config.get('platform_project'):
+        return _scan_repository(config, previous)
+    result = _scan_repository({**config, 'repository_role': 'tasks'}, previous)
+    for item in result['items']:
+        item['repository_role'] = 'tasks'
+    platform = {**config, 'project': config['platform_project'], 'target': config['platform_target'],
+                'token': config['platform_token'], 'repository_role': 'platform', 'tasks': [], 'task_roots': []}
+    cached = (previous or {}).get('platform_cache', {})
+    try:
+        checked = _scan_repository(platform, cached)
+    except GitLabError as exc:
+        # A platform repository outage must not block reviewing the healthy task repository.
+        result['warnings'].append('平台仓库检查失败：' + str(exc))
+        result['items'].extend(item for item in (previous or {}).get('items', []) if item.get('repository_role') == 'platform')
+        result['platform_cache'] = cached
+    else:
+        for item in checked['items']:
+            item['repository_role'] = 'platform'
+        result['items'].extend(checked['items'])
+        result['warnings'].extend('平台仓库：' + warning for warning in checked['warnings'])
+        result['platform_cache'] = {key: checked[key] for key in ('ancestry', 'comparisons')}
+    return result
+
+def _scan_repository(config, previous):
     """Bounded, incremental comparisons pinned to full source and target SHAs."""
     client, warnings, items = (Client(config), [], [])
     cache = (previous or {}).get('comparisons', {})
@@ -296,14 +345,16 @@ def scan(config, previous=None):
                 item = _item(config, web, 'branch', _safe_text(name, 300), target_sha, head, result)
                 if item:
                     items.append(item)
+        role = config.get('repository_role')
         task_baselines = {item['pid']: item for item in config['tasks']}
         from app.bootstrap.gitlab_tasks import project_key
         from app.bootstrap.task_packages import registry
-        for record in registry().values():
+        for record in (registry().values() if role != 'platform' else ()):
             source = record.get('git_source') or {}
             if not record.get('deleted_at') and source.get('project_key') == project_key(config):
                 task_baselines[record['pid']] = dict(pid=record['pid'], path=source['path'], commit=source.get('sha', ''))
-        baselines = [('platform', config['platform_commit'], None)] + [('task', item['commit'], item) for item in task_baselines.values()]
+        baselines = [] if role == 'tasks' else [('platform', config['platform_commit'], None)]
+        baselines.extend(('task', item['commit'], item) for item in task_baselines.values())
         for kind, base, task in baselines:
             if not base:
                 warnings.append('未设置平台部署基线，暂不比较平台已部署版本；任务发现与发布不受影响。' if kind == 'platform' else '任务 ' + task['pid'] + ' 尚未确认已发布提交。')
@@ -334,15 +385,17 @@ def scan(config, previous=None):
                     items.append(item)
             except GitLabError as exc:
                 warnings.append(('平台' if task is None else '任务 ' + task['pid']) + '已部署基线比对失败：' + str(exc))
-        if not config['tasks']:
+        if not config['tasks'] and not role:
             warnings.append('任务新增、修改与删除请在任务列表查看；任务标识由平台自动生成；目录移动请绑定已有任务。')
-        from app.bootstrap.gitlab_tasks import catalog
-        try:
-            task_catalog = catalog(client, config, target_sha, (previous or {}).get('task_catalog'))
-        except GitLabError as exc:
-            task_catalog = dict(complete=False, error=str(exc), tasks=[], sha=target_sha)
-        if not task_catalog['complete']:
-            warnings.append('任务目录检查未完成，已禁止发布和删除：' + task_catalog.get('error', '请重新检查。'))
+        task_catalog = {}
+        if role != 'platform':
+            from app.bootstrap.gitlab_tasks import catalog
+            try:
+                task_catalog = catalog(client, config, target_sha, (previous or {}).get('task_catalog'))
+            except GitLabError as exc:
+                task_catalog = dict(complete=False, error=str(exc), tasks=[], sha=target_sha)
+            if not task_catalog['complete']:
+                warnings.append('任务目录检查未完成，已禁止发布和删除：' + task_catalog.get('error', '请重新检查。'))
         active_baselines = {base + '|' + target_sha for _, base, _ in baselines if base}
         return dict(items=items, comparisons=used, ancestry={key: val for key, val in ancestry.items() if key in active_baselines}, warnings=list(dict.fromkeys(warnings)), error='', checked_at=time.time(), revision=config['revision'], project_url=web, target_sha=target_sha, task_catalog=task_catalog)
     except (KeyError, TypeError, AttributeError):

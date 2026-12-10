@@ -16,5 +16,7 @@ def ext_init(app):
         scheduler.start()
         from app.bootstrap.gitlab_updates import start as start_gitlab_monitor
         start_gitlab_monitor()
+        from app.bootstrap.cluster_releases import start as start_cluster_releases
+        start_cluster_releases()
         from app.bootstrap.ai_precompute import start as start_ai_precompute
         start_ai_precompute()

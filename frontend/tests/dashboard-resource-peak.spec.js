@@ -23,6 +23,60 @@ async function expectChartSpace(resources, minimumHeight) {
   }
 }
 
+test('cluster charts align to their nodes and look up only the selected node', async ({page}) => {
+  await page.setViewportSize({width: 1440, height: 900});
+  const now = Date.now();
+  const time = seconds => displayDateTime(new Date(now + seconds * 1000).toISOString());
+  const nodes = ['a', 'b', 'c'].map((id, index) => ({
+    name: 'worker-' + id, online: id !== 'c',
+    runs: id === 'a' ? [{run_id: cpuRun, task_name: '节点 A 正在执行'}] : [],
+    timeline: {samples: [
+      {time: time(-600 + 10 * index), cpu: 10, memory: 56 - index},
+      {time: time(-200 + 10 * index), cpu: 71 + index, memory: 55 - index, gap_before: true},
+    ]},
+  }));
+  await page.route('**/api/taskinfo/dashboard?*', route => route.fulfill({json: success({
+    summary: {total: 1}, cluster: {nodes, leader: 'worker-a', window_end: time(0)},
+  })}));
+  const lookups = [];
+  await page.route('**/api/taskinfo/resource-peak?**', route => {
+    lookups.push(Object.fromEntries(new URL(route.request().url()).searchParams));
+    return route.fulfill({json: success({items: [{run_id: memoryRun, task_name: 'B 的峰值任务',
+      start_time: time(-290), end_time: time(-150)}]})});
+  });
+  await login(page);
+  const region = id => page.getByRole('region', {name: '节点 ' + id + ' 资源趋势', exact: true});
+  const a = region('A'), b = region('B'), c = region('C');
+  const slider = card => card.getByRole('slider', {name: '资源趋势曲线', exact: true});
+  async function expectTasksBelowTrends() {
+    for (const trend of [a, b, c]) {
+      const node = page.getByRole('article').filter({has: trend});
+      const [chart, tasks] = await Promise.all([trend.boundingBox(), node.locator('.node-workload').boundingBox()]);
+      expect(tasks.y).toBeCloseTo(chart.y + chart.height, 0);
+    }
+  }
+  await expect(slider(c)).toBeVisible();
+  await expectTasksBelowTrends();
+  await expect(page.getByRole('region', {name: '资源使用', exact: true})).toHaveCount(0);
+  const [left, middle, right] = await Promise.all([a,b,c].map(card => slider(card).boundingBox()));
+  expect(left.y).toBe(middle.y);
+  expect(middle.y).toBe(right.y);
+  expect(left.x + left.width).toBeLessThan(middle.x);
+  expect(middle.x + middle.width).toBeLessThan(right.x);
+  expect(await a.locator('.resource-axis').innerText()).toBe(await c.locator('.resource-axis').innerText());
+  expect(await b.locator('path.plot-line.cpu').getAttribute('d')).toMatch(/M.*M/);
+  expect(lookups).toEqual([]);
+  await b.getByRole('button', {name: 'CPU 峰值', exact: true}).click();
+  await expect(b.getByRole('button', {name: 'B 的峰值任务', exact: true})).toBeVisible();
+  expect(lookups).toEqual([{node:'worker-b', at:time(-190)}]);
+  await expect(a.getByRole('region', {name:'关联执行'})).toHaveCount(0);
+  await page.setViewportSize({width: 390, height: 844});
+  await expectTasksBelowTrends();
+  const secondNode = page.getByRole('article').filter({has: b});
+  expect((await a.boundingBox()).y + (await a.boundingBox()).height).toBeLessThanOrEqual((await secondNode.boundingBox()).y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 async function mockResourceHistory(page, { includeSurges = false } = {}) {
   const recent = Math.floor(Date.now() / 5000) * 5000 - 20000;
   const at = seconds => displayDateTime(new Date(recent + seconds * 1000).toISOString());

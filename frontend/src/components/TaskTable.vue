@@ -1,10 +1,11 @@
 <template>
   <div v-if="view === 'grid'" class="task-grid-wrap">
-    <ul class="task-grid" aria-label="任务网格">
+    <ul class="task-grid" :class="{'with-placement': showPlacement}" aria-label="任务网格">
       <li
         v-for="{ row, scheduleState } in gridRows"
         :key="row.id"
         class="task-grid-item"
+        :class="{'has-node-choices': showPlacement && row.placement}"
         :data-result="exitClass(row.last_status)"
         :data-schedule-tone="scheduleState.tone"
         :title="`调度状态：${scheduleState.label}\n最近结果：${gridResult(row.last_status)}`"
@@ -19,6 +20,7 @@
           <span v-if="row.tags?.length" class="task-grid-tags clip" :title="row.tags.join('、')">{{ row.tags.join(' · ') }}</span>
         </div>
         <TaskRowActions v-bind="rowActionProps(row)" v-on="rowActionListeners" />
+        <TaskNodeChoices v-if="showPlacement && row.placement" v-bind="choiceProps(row)" @change="nodes => $emit('placement', row, nodes)" />
       </li>
     </ul>
   </div>
@@ -33,6 +35,7 @@
         <col class="col-failed" />
         <col class="col-next" />
         <col class="col-actions" />
+        <col v-if="showPlacement" class="col-placement" />
       </colgroup>
       <thead>
         <tr>
@@ -44,10 +47,11 @@
           <th>连续 / 累计失败</th>
           <th>下次执行</th>
           <th>操作</th>
+          <th v-if="showPlacement" scope="col">节点</th>
         </tr>
       </thead>
       <tbody>
-        <tr v-for="row in rows" :key="row.id">
+        <tr v-for="row in rows" :key="row.id" :class="{'has-node-choices': showPlacement && row.placement}">
           <td class="task-name-cell">
             <div class="task-identity">
               <input
@@ -122,6 +126,9 @@
           <td class="action-cell">
             <TaskRowActions v-bind="rowActionProps(row)" v-on="rowActionListeners" />
           </td>
+          <td v-if="showPlacement" class="placement-cell">
+            <TaskNodeChoices v-if="row.placement" v-bind="choiceProps(row)" @change="nodes => $emit('placement', row, nodes)" />
+          </td>
         </tr>
       </tbody>
     </table>
@@ -131,12 +138,16 @@
 <script setup>
 import { computed } from 'vue';
 import TaskRowActions from './TaskRowActions.vue';
+import TaskNodeChoices from './TaskNodeChoices.vue';
+import { clusterNodeAliases } from '../clusterNodes.js';
 import { exitLabel, exitClass } from '../executionLabels';
 const props = defineProps({
   columns: { type: Array, default: () => ['group','pending','failed'] },
   density: { type: String, default: 'standard' },
   view: { type: String, default: 'list' },
   rows: { type: Array, required: true },
+  placementNodes: { type: Array, default: null },
+  placementEdits: { type: Object, default: () => ({}) },
   favorites: { type: Array, default: () => [] },
   selected: { type: Array, default: () => [] },
   busy: { type: Boolean, default: false },
@@ -150,6 +161,7 @@ const gridRows = computed(() => props.view === 'grid'
     scheduleState: gridScheduleState(row),
   }))
   : []);
+const showPlacement = computed(() => props.density !== 'compact' && props.placementNodes && props.rows.some(row => row.placement));
 
 const emit = defineEmits([
   'action',
@@ -160,7 +172,17 @@ const emit = defineEmits([
   'favorite',
   'select',
   'execution',
+  'placement',
 ]);
+const nodeChoices = computed(() => {
+  const nodes = props.placementNodes || [];
+  const aliases = clusterNodeAliases(nodes);
+  return nodes.map(node => ({...node, label: aliases.get(node.name)?.replace(/^节点 /, '') || node.name}));
+});
+function choiceProps(row) {
+  return {row, options: nodeChoices.value, edit: props.placementEdits[row.id],
+    editable: !props.busy && permitted(row, 'schedule')};
+}
 const rowActionListeners = Object.fromEntries(
   ['action', 'pause', 'call', 'schedule', 'favorite', 'execution']
     .map(event => [event, (...args) => emit(event, ...args)]),
@@ -228,6 +250,7 @@ function gridScheduleState(row) {
 :global(html:has(.task-table-wrap)) { scrollbar-gutter: stable; }
 .task-table.hide-group .col-group,.task-table.hide-group tr>:nth-child(2),.task-table.hide-pending .col-pending,.task-table.hide-pending tr>:nth-child(4),.task-table.hide-failed .col-failed,.task-table.hide-failed tr>:nth-child(6){display:none}
 .task-table.hide-group.hide-pending.hide-failed { min-width: 720px; }
+.task-table .col-placement { width: 112px; }
 .task-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .task-title-line > .task-name-link { flex: 0 1 auto; max-width: 100%; }
 .task-compact-tags {
@@ -281,6 +304,11 @@ function gridScheduleState(row) {
   box-shadow: inset 4px 0 var(--task-schedule-accent);
 }
 .task-grid-item[data-schedule-tone="warning"] { --task-schedule-accent: var(--warning); }
+.task-grid.with-placement { grid-template-columns: repeat(auto-fill, minmax(min(100%, 222px), 1fr)); }
+.with-placement .task-grid-item { aspect-ratio: auto; min-height: 100px; }
+.task-grid-item.has-node-choices { grid-template-columns: minmax(0, 1fr) minmax(64px, 33%); column-gap: 8px; }
+.task-grid-item.has-node-choices :is(.task-grid-time, .task-grid-content, .task-actions) { grid-column: 1; }
+.task-grid-item.has-node-choices > .node-choices { grid-area: 1 / 2 / 4; border-inline-start: 1px solid var(--line); padding-inline-start: 8px; }
 .task-grid-item[data-schedule-tone="danger"] { --task-schedule-accent: var(--danger); }
 .task-grid-item[data-schedule-tone="info"] { --task-schedule-accent: var(--line-strong); }
 .task-grid-item[data-result="success"] {
@@ -316,6 +344,12 @@ function gridScheduleState(row) {
 }
 @media (max-width: 560px) {
   .task-table.hide-group.hide-pending.hide-failed { min-width: 0; }
+  .task-table tbody tr.has-node-choices { display: grid; grid-template-columns: minmax(0, 1fr) minmax(66px, 25%); column-gap: 10px; }
+  .task-table .has-node-choices > .task-name-cell, .task-table .has-node-choices > .action-cell { grid-column: 1; }
+  .task-table .has-node-choices > .placement-cell {
+    display: block; grid-area: 1 / 2 / 3; position: static; padding: 0 0 0 8px;
+    border: 0; border-inline-start: 1px solid var(--line); box-shadow: none;
+  }
   .task-table.compact tbody tr { padding-block: 10px; }
   .task-table.compact tbody td { padding-block: 0; }
   .task-table.compact tbody .task-identity { align-items: flex-start; }

@@ -19,7 +19,7 @@ SOURCE_DIRS = {'app', 'frontend', 'scripts', 'deploy', 'docs', 'schema', 'exampl
 SOURCE_FILES = {'README.md', 'START-HERE.md', 'DATABASE.md', 'deploy.sh', 'run.py',
                 'gunicorn.conf.py', 'backend_dev_runner.py', 'requirements.txt', 'requirements-test.txt',
                 'requirements-databases.txt', 'requirements-linux-py312.lock', '.gitattributes', '.gitignore',
-                '.gitlab-ci.yml', 'wfs.service'}
+                '.gitlab-ci.yml', 'wfs.service', 'Dockerfile', '.dockerignore'}
 BLOCKED = {'node_modules', '__pycache__', '.git', '.venv', 'test-results', 'playwright-report', '.pytest_cache'}
 # Older checkout leftovers must not restore retired release tooling or JDBC binaries.
 RETIRED_FILES = {'scripts/deploy_release.sh', 'app/config/driver/gsjdbc4.jar', 'deploy/root-test/wfs.service'}

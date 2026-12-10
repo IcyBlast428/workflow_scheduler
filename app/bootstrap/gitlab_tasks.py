@@ -178,6 +178,10 @@ def changes():
         item['configuration_required'] = not bool(item['main_file'])
         if foreign_identity:
             item['error'] = '自动任务标识已被另一来源占用，禁止覆盖。请检查平台目录绑定。'
+            if (explicitly_bound and source and source.get('project_key') != key and record.get('active_version')
+                    and not record.get('pending') and not record.get('deleted_at') and not collision and not remote.get('error')):
+                item['source_migration'] = complete
+                item['error'] = '此任务已绑定旧仓库，需管理员核对并迁移来源。'
         if collision:
             item['error'] = (f'该目录已属于任务 {collision["pid"]}（'
                              + ('已在回收站' if collision.get('deleted_at') else '已有任务')
@@ -270,6 +274,63 @@ def _archive(client, item, remote):
     except (zipfile.BadZipFile, RuntimeError, OSError, EOFError):
         raise packages.PackageError('GitLab 任务归档损坏。') from None
     return result.getvalue()
+
+
+def migrate_source(identifier, confirmation, actor):
+    """Preview a bound cross-project move or commit that exact reviewed mapping."""
+    candidate = next((i for i in changes()['items'] if i['id'] == identifier), None)
+    if not candidate or not candidate.get('source_migration'):
+        raise packages.PackageError('来源映射已变化，请重新检查已绑定的任务。', 409)
+    pid = candidate['pid']
+    config, snapshot = _context()
+    remote = next((r for r in snapshot.get('task_catalog', {}).get('tasks', []) if r['pid'] == pid and r['path'] == candidate['path']), None)
+    if not remote or remote['fingerprint'] != candidate['fingerprint'] or snapshot.get('revision') != config['revision']:
+        raise packages.PackageError('GitLab 目录清单已变化，请重新检查。', 409)
+    record = packages.task(pid)
+    if record['revision'] != candidate['revision']:
+        raise packages.PackageError('任务已变化，请重新检查。', 409)
+    client = updates.Client(config)
+    try:
+        _target(config, candidate['sha'], client)
+        blob = _archive(client, candidate, remote)
+        _target(config, candidate['sha'], client)
+    finally:
+        client.close()
+    active = packages.release(pid, candidate['active_version'])
+    old_files = {f['path']: f['sha256'] for f in active['manifest']}
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        new_files = {f.filename: hashlib.sha256(archive.read(f)).hexdigest() for f in archive.infolist()}
+    differences = [dict(path=path, status='新增' if path not in old_files else '删除' if path not in new_files else '修改')
+                   for path in sorted(old_files.keys() | new_files.keys()) if old_files.get(path) != new_files.get(path)]
+    previous = record['git_source']
+    destination = dict(project_key=project_key(config), path=candidate['path'])
+    preview = dict(pid=pid, task_name=record['task_name'], version=active['version'], old_source=previous,
+                   project=config['project'], path=candidate['path'], sha=candidate['sha'], differences=differences)
+    digest = _digest([identifier, config['revision'], preview])
+    if confirmation is None:
+        return {**preview, 'confirmation': digest}
+    if confirmation != digest:
+        raise packages.PackageError('迁移预览已失效，请重新核对。', 409)
+    from app.bootstrap.timebase import business_now
+    from app.bootstrap.task_loader import invalidate_task_cache
+    with updates.store() as db:
+        db.execute('BEGIN')
+        if updates._config(db)['revision'] != config['revision']:
+            raise packages.PackageError('GitLab 配置已变化，请重新检查。', 409)
+        row = db.execute('SELECT revision,payload FROM wfs_package_tasks WHERE pid=? FOR UPDATE', (pid,)).fetchone()
+        if not row or row[0] != record['revision']:
+            raise packages.PackageError('任务已变化，请重新检查。', 409)
+        current = json.loads(row[1])
+        current['git_source'] = {**destination, 'sha': '' if differences else candidate['sha'],
+                                 'fingerprint': '' if differences else remote['fingerprint']}
+        current['revision'] = row[0] + 1
+        db.execute('UPDATE wfs_package_tasks SET revision=?,payload=? WHERE pid=?',
+                   (current['revision'], json.dumps(current, ensure_ascii=False), pid))
+        details = dict(previous=previous, destination=destination, sha=candidate['sha'], active_version=active['version'])
+        db.execute('INSERT INTO wfs_audit(id,actor,action,target,outcome,details,created_at) VALUES(?,?,?,?,?,?,?)',
+                   (uuid.uuid4().hex, actor, 'migrate_task_source', pid, 'success', json.dumps(details), str(business_now())))
+    invalidate_task_cache()
+    return {'pid': pid, 'version': active['version'], 'migrated': True}
 
 
 def stage(identifier, actor, fields=None):

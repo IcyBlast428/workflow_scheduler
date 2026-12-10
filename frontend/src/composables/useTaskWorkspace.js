@@ -34,6 +34,8 @@ export function useTaskWorkspace(
     loaded: false,
     error: '',
     items: [],
+    placementNodes: null,
+    placementEdits: Object.create(null),
     total: 0,
     groups: [],
     params: defaults(),
@@ -58,6 +60,8 @@ export function useTaskWorkspace(
       tasks.loading = false;
       tasks.loaded = false;
       tasks.items = [];
+      tasks.placementNodes = null;
+      tasks.placementEdits = Object.create(null);
       tasks.total = 0;
       const saved = readPreference(key(), {});
       Object.assign(tasks.params, defaults());
@@ -155,6 +159,7 @@ export function useTaskWorkspace(
       markBackendHealthy();
       tasks.loaded = true;
       tasks.items = data.items || [];
+      tasks.placementNodes = data.placement_nodes ?? null;
       tasks.total = data.total || 0;
     } catch (error) {
       if (serial === taskRequestSerial)
@@ -164,6 +169,37 @@ export function useTaskWorkspace(
       if (serial === taskRequestSerial) {
         tasks.loading = false;
       }
+    }
+  }
+
+  async function savePlacement(task, nodes) {
+    const edits = tasks.placementEdits;
+    const pid = task.id;
+    if (edits[pid]) {
+      edits[pid].nodes = nodes;
+      return;
+    }
+    edits[pid] = { nodes };
+    let revision = task.placement.revision;
+    try {
+      // Send one write per task at a time, including the latest choices made
+      // while that write was in flight. The next write uses its confirmed revision.
+      while (edits === tasks.placementEdits) {
+        const sent = [...edits[pid].nodes];
+        const placement = await api.setTaskPlacement(pid, sent, revision);
+        if (edits !== tasks.placementEdits) return;
+        revision = placement.revision;
+        const row = tasks.items.find(item => item.id === pid);
+        if (row && row.placement?.revision <= revision) row.placement = placement;
+        const desired = edits[pid].nodes;
+        if (sent.length === desired.length && sent.every(name => desired.includes(name))) break;
+      }
+    } catch (error) {
+      if (edits === tasks.placementEdits)
+        await handleRequestFailure(error, {toastTitle: '节点分配未保存'});
+    } finally {
+      delete edits[pid];
+      if (edits === tasks.placementEdits) await loadTasks(false, {silent: true});
     }
   }
 
@@ -249,6 +285,7 @@ export function useTaskWorkspace(
     loadGroups,
     resetTaskFilters,
     searchTasks,
+    savePlacement,
     setFavoritesOnly,
     setTaskOverview,
     setTaskPage,

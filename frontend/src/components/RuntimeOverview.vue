@@ -8,6 +8,8 @@
       <header class="modal-head">
         <h3>需要处理</h3>
         <div class="modal-actions">
+          <button v-if="canManage && issues.length > 1" type="button" class="btn" :disabled="saving || loading"
+            @click="clearIssues(issues)">清理本页</button>
           <button type="button" class="btn" :disabled="loading" @click="refreshLoop.refresh()">刷新</button>
           <button type="button" class="btn icon-only" aria-label="关闭" @click="closeDrawer">×</button>
         </div>
@@ -15,6 +17,7 @@
       <div class="modal-body attention-body">
         <p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p>
         <template v-else>
+          <p v-if="clearError" class="inline-alert danger" role="alert">{{ clearError }}</p>
           <div v-if="schedulerUnhealthy" class="attention-scheduler inline-alert warning">
             <p><strong>调度器异常</strong> · {{ data.scheduler.message || '心跳异常或尚未就绪' }}</p>
             <button v-if="canManage" type="button" class="btn" @click="navigate('admin')">查看运行状态</button>
@@ -36,6 +39,8 @@
                 <button v-else-if="canManage" type="button" class="btn" @click="navigate('admin')">平台设置</button>
                 <button v-if="canManage && !item.resolution?.note" type="button" class="btn" :disabled="saving"
                   @click="openResolution(item.key)">记录处理结果</button>
+                <button v-if="canManage && item.token" type="button" class="btn" :disabled="saving || loading"
+                  @click="clearIssues([item])">清理</button>
               </div>
               <form v-if="canManage && resolving === item.key" class="attention-resolution" @submit.prevent="resolve(item.key)">
                 <input v-model.trim="note" class="input" aria-label="异常处理说明" maxlength="1000" :disabled="saving">
@@ -70,6 +75,7 @@ const resolving = ref('');
 const note = ref('');
 const saving = ref(false);
 const resolutionError = ref('');
+const clearError = ref('');
 const issues = computed(() => data.value.issues || []);
 const schedulerUnhealthy = computed(() => data.value.scheduler?.healthy === false);
 const pendingCount = computed(() => issues.value.filter(item => !item.resolution?.note).length + Number(schedulerUnhealthy.value));
@@ -85,6 +91,7 @@ function closeDrawer() {
   resolving.value = '';
   note.value = '';
   resolutionError.value = '';
+  clearError.value = '';
 }
 
 async function navigate(event, target) {
@@ -126,6 +133,22 @@ async function resolve(key) {
     await refreshLoop.refresh();
   } catch (err) {
     resolutionError.value = err.message;
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function clearIssues(items) {
+  if (saving.value) return;
+  const tokens = items.map(item => item.token);
+  saving.value = true;
+  clearError.value = '';
+  try {
+    await api.clearIssues(tokens);
+    if (loading.value) await refreshLoop.refresh();
+    await refreshLoop.refresh();
+  } catch (err) {
+    clearError.value = err.message;
   } finally {
     saving.value = false;
   }

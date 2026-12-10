@@ -39,6 +39,7 @@
               <span v-if="record.pid">任务 ID：{{ record.pid }}</span>
               <span v-if="record.group_name">组名：{{ record.group_name }}</span>
               <span v-if="record.folder_name">任务目录：{{ record.folder_name }}</span>
+              <span v-if="record.execution_node">执行节点：{{ record.execution_node }}</span>
               <span>来源：{{ executionSource(record) }}<template v-if="record.actor"> · {{ record.actor }}</template></span>
               <span v-if="record.replay_of">原执行：{{ record.replay_of }}</span>
               <span>开始：{{ displayDateTime(record.start_time, '尚未开始') }}</span>

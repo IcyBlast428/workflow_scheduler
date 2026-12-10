@@ -2,6 +2,7 @@
 import csv
 import codecs
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -65,6 +66,14 @@ def list_outputs(run_id, directory='', offset=0):
     except (TypeError, ValueError):
         raise SourceError('文件列表位置无效。')
     record, root, relative, task, parts = _location(run_id, directory, directory=True)
+    from app.bootstrap.cluster_artifacts import enabled, manifest_listing, sealed_manifest
+    manifest = sealed_manifest(record)
+    if manifest is not None:
+        return manifest_listing(manifest, directory, offset, PAGE_SIZE)
+    final = record['status'] not in ('queued', 'running')
+    replica_status = {}
+    if final and record.get('artifact_node') and enabled():
+        replica_status = dict(replicas=0, replica_target=len(json.loads(os.environ['WFS_ARTIFACT_PEERS'])))
     handle = None
     entries, truncated = [], False
     try:
@@ -88,18 +97,27 @@ def list_outputs(run_id, directory='', offset=0):
                 except OSError:
                     continue
     except OSError:
-        raise SourceError('输出目录尚未生成、已清理或无法读取。', 404)
+        if not replica_status or directory:
+            raise SourceError('输出目录尚未生成、已清理或无法读取。', 404)
     finally:
         if isinstance(handle, int):
             os.close(handle)
     entries.sort(key=lambda item: (item['type'] != 'directory', item['name']))
     return {'directory': directory, 'entries': entries[offset:offset+PAGE_SIZE],
             'has_more': len(entries) > offset+PAGE_SIZE, 'next_offset': offset+PAGE_SIZE,
-            'truncated': truncated, 'final': record['status'] not in ('queued', 'running')}
+            'truncated': truncated, 'final': final, **replica_status}
 
 
 def open_output(run_id, filename):
     record, root, relative, task, parts = _location(run_id, filename)
+    from app.bootstrap.cluster_artifacts import sealed_manifest, Replica
+    manifest = sealed_manifest(record)
+    if manifest is not None:
+        metadata = manifest['files'].get(filename)
+        if metadata is None:
+            raise SourceError('产物未收录在本次执行中。', 404)
+        stream = Replica.configured().fetch(manifest, metadata)
+        return record, stream, os.fstat(stream.fileno())
     try:
         stream = _open_relative(root, relative, task, parts)
         info = os.fstat(stream.fileno())

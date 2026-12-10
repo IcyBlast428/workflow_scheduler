@@ -13,6 +13,7 @@
         上级目录
       </button>
       <span class="mono">/{{ directory }}</span>
+      <span v-if="replicaStatus" class="hint" role="status">{{ replicaStatus }}</span>
     </div>
     <p class="hint">
       本次执行独立保存，更新代码不会覆盖。运行中可预览，执行结束后可下载完整文件。
@@ -129,6 +130,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { api } from '../api';
 import CodeBlock from './CodeBlock.vue';
 import LoadingStatus from './LoadingStatus.vue';
+import { useRefreshLoop } from '../composables/useRefreshLoop.js';
 const props = defineProps({
   runId: { type: String, required: true },
   status: String,
@@ -139,6 +141,8 @@ const entries = ref([]),
   hasMore = ref(false),
   truncated = ref(false);
 const final = ref(false),
+  replicas = ref(0),
+  replicaTarget = ref(0),
   loading = ref(false),
   previewLoading = ref(false),
   error = ref(''),
@@ -148,6 +152,8 @@ let serial = 0,
 const parentDirectory = computed(() =>
   directory.value.split('/').slice(0, -1).join('/'),
 );
+const replicaStatus = computed(() => replicaTarget.value
+  ? `产物副本 ${replicas.value}/${replicaTarget.value}` : '');
 const downloadUrl = (file) =>
   '/api/taskinfo/artifact-download?' +
   new URLSearchParams({ run_id: props.runId, file });
@@ -162,11 +168,14 @@ function closePreview() {
   preview.value = null;
   previewLoading.value = false;
 }
-async function load(dir = '', start = 0) {
+async function load(dir = '', start = 0, quiet = false) {
+  if (quiet && loading.value) return;
   const seq = ++serial;
-  closePreview();
-  loading.value = true;
-  error.value = '';
+  if (!quiet) {
+    closePreview();
+    loading.value = true;
+    error.value = '';
+  }
   try {
     const data = await api.artifacts(props.runId, dir, start);
     if (seq !== serial) return;
@@ -176,8 +185,10 @@ async function load(dir = '', start = 0) {
     hasMore.value = data.has_more;
     truncated.value = data.truncated;
     final.value = data.final;
+    replicaTarget.value = data.replica_target ?? 0;
+    replicas.value = data.replicas ?? 0;
   } catch (err) {
-    if (seq === serial) error.value = err.message;
+    if (seq === serial && !quiet) error.value = err.message;
   } finally {
     if (seq === serial) loading.value = false;
   }
@@ -205,6 +216,8 @@ watch(
     hasMore.value = false;
     truncated.value = false;
     final.value = false;
+    replicas.value = 0;
+    replicaTarget.value = 0;
     load();
   },
   { immediate: true },
@@ -216,6 +229,12 @@ watch(
       load(directory.value, offset.value);
   },
 );
+useRefreshLoop({
+  load: () => load(directory.value, offset.value, true),
+  enabled: () => Boolean(props.runId && replicaTarget.value && replicas.value < replicaTarget.value),
+  interval: 5000,
+  immediate: false,
+});
 onBeforeUnmount(() => {
   serial++;
   previewSerial++;

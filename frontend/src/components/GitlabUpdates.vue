@@ -36,10 +36,21 @@
             <h4>{{ item.recovery?.task_name || item.task_name }}</h4>
             <p class="hint">{{ item.group_name }} / {{ item.folder_name }}</p>
             <p v-if="item.error" class="danger-text">{{ item.error }}</p>
+            <template v-if="canConfigure && migration?.id === item.id">
+              <p>{{ migration.old_source.path }} → {{ migration.project }}/{{ migration.path }} @ {{ short(migration.sha) }}</p>
+              <details v-if="migration.differences.length">
+                <summary>与生效代码的差异（{{ migration.differences.length }}）</summary>
+                <ul><li v-for="file in migration.differences" :key="file.path">{{ file.status }} · {{ file.path }}</li></ul>
+              </details>
+              <p v-else>文件与当前生效版本一致。</p>
+            </template>
           </div>
           <div class="gitlab-actions">
             <span class="tag" :class="item.kind === 'delete' ? 'danger' : 'info'">{{ changeLabels[item.kind] || '待审查' }}</span>
-            <span v-if="item.kind === 'recover' && !canConfigure" class="hint">仅管理员可恢复</span>
+            <button v-if="item.source_migration && canConfigure" type="button" class="btn" :disabled="migrating" @click="migrate(item)">
+              {{ migration?.id === item.id ? '确认仅迁移来源' : '预览来源迁移' }}
+            </button>
+            <span v-else-if="item.kind === 'recover' && !canConfigure" class="hint">仅管理员可恢复</span>
             <button v-else class="btn" type="button" :disabled="item.blocked" @click="$emit('release', item.pid)">
               {{ item.kind === 'recover' ? '恢复原任务' : item.kind === 'delete' ? '查看删除变更' : '审查并发布' }}
             </button>
@@ -54,7 +65,7 @@
         <fieldset :disabled="saving">
           <div class="gitlab-form-grid">
             <label>GitLab 地址<input v-model.trim="form.url" class="input" type="url" required placeholder="https://gitlab.example.com" maxlength="1000"></label>
-            <label>项目 ID 或路径<input v-model.trim="form.project" class="input" required placeholder="group/project" maxlength="300"></label>
+            <label>任务项目 ID 或路径<input v-model.trim="form.project" class="input" required placeholder="group/project" maxlength="300"></label>
             <label>目标分支<input v-model.trim="form.target" class="input" required maxlength="200"></label>
             <label>检查间隔（秒）<input v-model.number="form.interval" class="input" type="number" min="60" max="3600" required></label>
             <label>只读访问令牌<input v-model="form.token" class="input" type="password" autocomplete="new-password" maxlength="2048" :placeholder="settings.token_set ? '已保存，留空保留' : '私有项目需要 read_api 权限'"></label>
@@ -67,6 +78,17 @@
             <label><input v-model="form.allow_http" type="checkbox"> 允许内网 HTTP（令牌将通过明文连接传输）</label>
             <label v-if="settings.token_set"><input v-model="form.clear_token" type="checkbox"> 清除已保存令牌</label>
           </div>
+          <details class="gitlab-baseline">
+            <summary>独立平台仓库</summary>
+            <div class="gitlab-form-grid">
+              <label>平台项目 ID 或路径<input v-model.trim="form.platform_project" class="input" placeholder="留空使用任务仓库" maxlength="300"></label>
+              <template v-if="form.platform_project">
+                <label>平台目标分支<input v-model.trim="form.platform_target" class="input" required maxlength="200"></label>
+                <label>平台只读令牌<input v-model="form.platform_token" class="input" type="password" autocomplete="new-password" maxlength="2048" :placeholder="settings.platform_token_set ? '已保存，留空保留' : '私有平台项目需要 read_api 权限'"></label>
+                <label v-if="settings.platform_token_set"><input v-model="form.clear_platform_token" type="checkbox"> 清除平台令牌</label>
+              </template>
+            </div>
+          </details>
           <div class="gitlab-baseline">
             <label for="gitlab-platform-commit">平台已部署提交</label>
             <div class="gitlab-actions"><input id="gitlab-platform-commit" v-model.trim="form.platform_commit" class="input" maxlength="64" placeholder="完整 SHA，可留空"><button v-if="settings.running_commit" class="btn" type="button" @click="form.platform_commit = settings.running_commit">使用当前程序提交</button></div>
@@ -95,7 +117,7 @@
           </button>
         </div>
         <button v-for="item in filtered" :key="item.id" class="gitlab-update-row" :class="{ selected: selected?.id === item.id }" @click="select(item)">
-          <span class="gitlab-row-title">{{ kindLabel(item.kind) }} · {{ item.kind === 'task' ? item.pid : item.branch }}</span>
+          <span class="gitlab-row-title">{{ item.kind === 'branch' && item.repository_role ? (item.repository_role === 'platform' ? '平台仓 · ' : '任务仓 · ') : '' }}{{ kindLabel(item.kind) }} · {{ item.kind === 'task' ? item.pid : item.branch }}</span>
           <span class="hint">{{ short(item.base) }} → {{ short(item.head) }} · {{ item.files.length }} 个文件</span>
           <span class="gitlab-badges"><span v-for="category in item.categories" :key="category" class="badge">{{ categoryLabel(category) }}</span><span v-if="item.incomplete" class="badge">差异不完整</span></span>
         </button>
@@ -131,6 +153,7 @@ const emit = defineEmits(['state', 'release']);
 const taskChanges = ref(null), taskError = ref('');
 const pendingTasks = computed(() => taskChanges.value?.items || []);
 const settings = ref(null), state = ref(null), tasks = ref([]), loading = ref(false), saving = ref(false), checking = ref(false);
+const migration = ref(null), migrating = ref(false);
 const error = ref(''), settingsError = ref(''), message = ref(''), selected = ref(null), fileDiff = ref(null), fileIndex = ref(-1), diffLoading = ref(false), diffError = ref('');
 const form = reactive({ tasks: [] }), taskRoots = ref(''), sharedPaths = ref(''), filter = ref('all');
 const {saved:settingsSaved}=useUnsavedChanges(()=>({form,roots:taskRoots.value,paths:sharedPaths.value}),()=>Boolean(settings.value));
@@ -154,7 +177,7 @@ const categoryLabel = value => ({ platform: '平台代码', task: '任务代码'
 const fileKind = value => ({ added: '新增', modified: '修改', deleted: '删除', renamed: '移动' }[value] || value);
 function applySettings(value) {
   settings.value = value;
-  Object.assign(form, JSON.parse(JSON.stringify(value)), { token: '', clear_token: false });
+  Object.assign(form, JSON.parse(JSON.stringify(value)), { token: '', platform_token: '', clear_token: false, clear_platform_token: false });
   taskRoots.value = value.task_roots.join('\n'); sharedPaths.value = value.shared_paths.join('\n');
   settingsSaved();
 }
@@ -200,6 +223,26 @@ async function save() {
     applySettings(value); message.value = '设置已保存。'; await refresh();
   } catch (exc) { if (alive) error.value = exc.message; }
   finally { if (alive) saving.value = false; }
+}
+async function migrate(item) {
+  if (migrating.value) return;
+  migrating.value = true;
+  error.value = '';
+  try {
+    const confirmation = migration.value?.id === item.id ? migration.value.confirmation : undefined;
+    const result = await api.migrateTaskSource(item.id, confirmation);
+    if (!alive) return;
+    migration.value = result.migrated ? null : { ...result, id: item.id };
+    if (result.migrated) {
+      message.value = '已迁移任务来源。';
+      await refresh();
+    }
+  } catch (exc) {
+    migration.value = null;
+    if (alive) error.value = exc.message;
+  } finally {
+    if (alive) migrating.value = false;
+  }
 }
 async function scan() {
   const current = ++stateSequence;

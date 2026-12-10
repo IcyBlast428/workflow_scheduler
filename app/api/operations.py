@@ -249,10 +249,10 @@ def attention():
     forwarded = _forward()
     if forwarded is not None:
         return forwarded
-    from app.bootstrap.attention import snapshot
+    from app.bootstrap.attention import snapshot, visible
     from app.bootstrap.snapshot_cache import cached
     admin = g.identity['role'] == 'admin'
-    return success_msg(cached(('attention', admin), 10, lambda: snapshot(admin)))
+    return success_msg(visible(cached(('attention', admin), 10, lambda: snapshot(admin))))
 
 @blueprint.get('/api/admin/storage')
 def package_storage():

@@ -84,13 +84,15 @@ def execution_requests():
     elif kind in ('backfill', 'manual'):
         if not record.get('active_version'):
             raise ValueError('任务尚未发布。')
-        context['version'] = record['active_version']
+        context.pop('version', None)
     else:
         raise ValueError('请选择试运行、手动执行或按业务日期补跑。')
     # New requests cannot inject fields from older durable replay receipts.
-    for field in ('replay_of', 'entry', 'entry_sha256', 'test_connections', 'original_source'):
+    for field in ('replay_of', 'entry', 'entry_sha256', 'test_connections', 'original_source',
+                  'execution_backend', 'resolved_active_version'):
         context.pop(field, None)
-    identifier = requests.enqueue(pid, kind, context, g.identity['username'], form.get('request_id'))
+    identifier = requests.enqueue(pid, kind, context, g.identity['username'], form.get('request_id'),
+                                  use_active_version=kind in ('backfill', 'manual'))
     audit('request_' + kind, pid, identifier)
     return success_msg({'id': identifier, 'message': '请求已保存，调度器将按容量派发。'})
 
@@ -155,6 +157,17 @@ def cleanup():
     value = execute(request.get_json(silent=True) or {}, g.identity['username'])
     audit('version_cleanup', 'platform', json.dumps(value, ensure_ascii=False))
     return success_msg(value)
+
+@blueprint.post('/api/admin/operational/issue/clear')
+def clear_issues():
+    from app.bootstrap.attention import clear
+    from app.bootstrap.snapshot_cache import invalidate
+    form = request.get_json(silent=True)
+    count = clear(form.get('tokens') if isinstance(form, dict) else None)
+    invalidate()
+    audit('issue_clear', 'platform', f'清理通知 {count} 项')
+    return success_msg({'cleared': count})
+
 
 @blueprint.post('/api/admin/operational/issue')
 def resolve_issue():

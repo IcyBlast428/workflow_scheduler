@@ -111,3 +111,30 @@ test('overview opens a right drawer to resolve issues and inspect affected tasks
   await expect(attention).toBeHidden();
   await expect(page.getByRole('dialog', { name: /任务详情/ })).toBeVisible();
 });
+
+test('attention clears the displayed notifications and retains a failure that arrives during clearing', async ({page}) => {
+  const make = id => ({key:'run-'+id, token:id.repeat(64), title:'报表 '+id+' 执行失败', run_id:id});
+  let items = [make('a'), make('b')];
+  const batches = [];
+  await page.route('**/api/taskinfo/attention', route => route.fulfill({json:{code:20000,
+    data:{scheduler:{healthy:true}, issues:items}}}));
+  await page.route('**/api/admin/operational/issue/clear', route => {
+    const {tokens} = route.request().postDataJSON();
+    batches.push(tokens);
+    if (batches.length === 1) items.push(make('c'));
+    items = items.filter(item => !tokens.includes(item.token));
+    return route.fulfill({json:{code:20000,data:{cleared:tokens.length}}});
+  });
+  await login(page, 'dashboard');
+  await page.getByRole('button', {name:'待处理 2 项',exact:true}).click();
+  const drawer = page.getByRole('dialog', {name:'需要处理',exact:true});
+  await drawer.getByRole('button', {name:'清理本页',exact:true}).click();
+  await expect(drawer.getByRole('listitem')).toHaveCount(1);
+  await expect(drawer).toContainText('报表 c 执行失败');
+  await drawer.getByRole('button', {name:'清理',exact:true}).click();
+  await expect(drawer).toContainText('当前没有待处理事项');
+  expect(batches).toEqual([['a'.repeat(64), 'b'.repeat(64)], ['c'.repeat(64)]]);
+  await page.reload();
+  await expect(page.locator('.app-shell')).toBeVisible();
+  await expect(page.getByRole('button', {name:/待处理 \d+ 项/})).toHaveCount(0);
+});

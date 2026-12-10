@@ -1,0 +1,16 @@
+{
+  "namespace": "workflow-scheduler",
+  "hostname": "wfs.example.internal",
+  "ingress_class": "nginx",
+  "cluster_domain": "cluster.local",
+  "nodes": {
+    "a": "worker-a",
+    "b": "worker-b",
+    "c": "worker-c"
+  },
+  "image": "registry.example.internal/platform/wfs@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "image_pull_secret": "wfs-image-pull",
+  "release_registry": "https://gitlab.example.internal/api/v4/projects/123/packages/generic/wfs-release",
+  "pilot_tasks": [],
+  "pinned_tasks": {}
+}

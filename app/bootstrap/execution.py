@@ -80,6 +80,26 @@ def _drain_output(pipe, chunks, run_id, flags):
         pipe.close()
 
 
+def _finish_local_execution(pid, current, run_id, state, output, start, flags, started):
+    end = business_now()
+    if started and current.get('source') != 'trial':
+        try:
+            record_task_end(pid, start, end)
+        except Exception:
+            logger.exception('timeline completion failed')
+    status = {0: 'success', -9: 'timed_out', -15: 'cancelled', SKIPPED: 'skipped',
+              MISSED: 'missed'}.get(state, 'failed')
+    reason = output or (f'Process exited with code {state}.' if state else '')
+    try:
+        record = update_run(run_id, status=status, state=state, start_time=str(start), end_time=str(end),
+                            reason=reason, log_truncated=flags['truncated'], log_error=flags['error'])
+        from app.bootstrap.execution_requests import retry_result
+        retry_result(record)
+        save_history(record)
+    except Exception:
+        logger.exception('execution completion journal failed: %s', run_id)
+
+
 def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_name='', folder_name='', python_executable='', max_instances=1, reservation=None, run_id=None, limits=None, scheduled_time=None):
     from app.bootstrap import admission
     from app.bootstrap.operations import touch_run, forget_run_heartbeat
@@ -100,6 +120,8 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
     start = business_now()
     output = ''
     state = 1
+    remote_finished = False
+    current = {}
     process = reader = None
     chunks = []
     flags = {'truncated': False, 'error': False}
@@ -119,7 +141,9 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
                 from app.bootstrap.task_packages import storage_root
                 relative_entry = entry.relative_to(storage_root().resolve())
                 task_root = storage_root().resolve().joinpath(*relative_entry.parts[:4])
-            child_env = os.environ.copy()
+            child_env = {key: val for key, val in os.environ.items()
+                         if not key.startswith(('WFS_CLUSTER_', 'WFS_ARTIFACT_', 'WFS_SCHEDULER_LEASE_', 'WFS_JOB_'))
+                         and key != 'KUBECONFIG'}
             from app.bootstrap.operational_policy import load as operational_policy
             runtime_policy=operational_policy('task',PID)
             import json
@@ -150,6 +174,9 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
             database_key = task_database_key()
             for key in ('WFS_SECRET_KEY', 'WFS_CONNECTIONS_KEY', 'WFS_TASK_DATABASE_KEY', 'WFS_ADMIN_PASSWORD_HASH', 'WFS_USERS_JSON','WFS_GITLAB_WEBHOOK_TOKEN'):
                 child_env.pop(key, None)
+            for key in tuple(child_env):
+                if key.startswith(('WFS_ARTIFACT_', 'WFS_CLUSTER_', 'WFS_JOB_')):
+                    child_env.pop(key)
             restricted = admission.connection_environment(PID)
             if current.get('source')=='trial':
                 from app.bootstrap.connection_settings import business_profile
@@ -186,6 +213,23 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
                 child_env['WFS_TASK_CONFIG_DIR']=str(CONFIG_DIR)
             else: child_env.pop('WFS_TASK_CONFIG_DIR',None)
             child_env['PYTHONPATH'] = '' if provenance.get('shared_sdk_package') else str(sdk_root) if sdk_root else os.pathsep.join(filter(None,(str(BASE_DIR.parent),child_env.get('PYTHONPATH'))))
+            if current.get('execution_backend') == 'kubernetes':
+                from app.bootstrap import cluster_jobs
+                current['code_version'] = provenance
+                bound = {'memory_mb': _resource_limit(limits, 'memory_mb', 'WFS_TASK_MEMORY_MB', 0),
+                         'cpu_seconds': _resource_limit(limits, 'cpu_seconds', 'WFS_TASK_CPU_SECONDS', 0),
+                         'file_mb': _resource_limit(limits, 'file_mb', 'WFS_TASK_FILE_MB', 100)}
+                cluster_jobs.run(current, reservation, child_env, runtime_policy, bound, timeout_seconds)
+                remote_finished = True
+                return
+            from app.bootstrap import cluster_artifacts
+            private_workspace = False
+            if cluster_artifacts.enabled() and provenance.get('task_release'):
+                from app.bootstrap.artifact_workspace import prepare
+                cluster_artifacts.declare(run_id, PID, current.get('source') == 'trial', os.environ['WFS_ARTIFACT_NODE'])
+                task_root, entry = prepare(os.environ['WFS_ARTIFACT_ROOT'], run_id, task_root, entry, output_dir)
+                child_env['WFS_TASK_ROOT'] = str(task_root)
+                private_workspace = True
             command = [python_executable or sys.executable, '-u', str(Path(__file__).with_name('worker.py')),
                        '--memory-mb', str(_resource_limit(limits, 'memory_mb', 'WFS_TASK_MEMORY_MB', 0)),
                        '--cpu-seconds', str(_resource_limit(limits, 'cpu_seconds', 'WFS_TASK_CPU_SECONDS', 0)),
@@ -195,10 +239,15 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
             isolated_unit=None
             if runtime_policy['isolation']=='systemd':
                 from app.bootstrap.task_isolation import wrapper
-                command,child_env,isolated_unit=wrapper(command,child_env,task_root,sdk_root,data_dir,output_dir,run_id,runtime_policy['resources'])
+                command,child_env,isolated_unit=wrapper(command,child_env,task_root,sdk_root,data_dir,output_dir,run_id,runtime_policy['resources'],
+                                                        private_workspace=private_workspace)
                 update_run(run_id,systemd_unit=isolated_unit)
             from app.bootstrap.dispatch_control import wait_for_launch
             def launch():
+                from app.bootstrap.cluster_placement import node_label, required_nodes
+                allowed = required_nodes(PID)
+                if allowed:
+                    raise ValueError(f'任务已限定在节点 {node_label(allowed)}，不能在本机执行。')
                 child = subprocess.Popen(command, cwd=str(task_root), stdin=subprocess.DEVNULL,
                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, shell=False, env=child_env, **kwargs)
                 runnings.set_process(reservation, PID, child.pid)
@@ -255,6 +304,9 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
     except admission.MaintenanceClosed:
         state, output = SKIPPED, '维护模式：本次计划未启动，恢复后不会自动补跑。'
     except Exception as exc:
+        from app.bootstrap.scheduler_lease import LeaseLost
+        if isinstance(exc, LeaseLost) and current.get('cluster_job'):
+            remote_finished = True  # New owner will reconcile the persisted intent.
         state = 1
         output += str(exc)
         logger.exception('task execution failed: %s', PID)
@@ -268,24 +320,8 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
                 logger.exception('process cleanup failed: %s', PID)
             if reader:
                 reader.join(timeout=5)
-        end = business_now()
         runnings.remove(reservation)
-        try:
-            if process is not None and current.get('source') != 'trial':
-                record_task_end(PID, start, end)
-        except Exception:
-            logger.exception('timeline completion failed')
-        status = {0: 'success', -9: 'timed_out', -15: 'cancelled', SKIPPED:'skipped', MISSED:'missed'}.get(state, 'failed')
-        if not output and state:
-            output = f'Process exited with code {state}.'
-        try:
-            record = update_run(run_id, status=status, state=state, start_time=str(start), end_time=str(end), reason=output,
-                                log_truncated=flags['truncated'], log_error=flags['error'])
-            from app.bootstrap.execution_requests import retry_result
-            retry_result(record)
-            save_history(record)
-        except Exception:
-            logger.exception('execution completion journal failed: %s', run_id)
-        finally:
-            forget_run_heartbeat(run_id)
+        if not remote_finished:
+            _finish_local_execution(PID, current, run_id, state, output, start, flags, process is not None)
+        forget_run_heartbeat(run_id)
     return state

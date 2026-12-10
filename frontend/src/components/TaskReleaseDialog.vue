@@ -22,6 +22,8 @@
       </div>
     </header>
     <div class="modal-body release-body">
+      <p v-if="clusterVersionStatus" class="hint" role="status">{{ clusterVersionStatus }}</p>
+      <p v-else-if="clusterRelease?.state === 'blocked'" class="inline-alert danger" role="alert">{{ clusterRelease.message }}</p>
       <LoadingStatus :compact="Boolean($slots.history)" :active="loading || busy" :label="busyLabel || '正在读取任务版本…'" />
       <div v-if="error" class="inline-alert danger" role="alert">{{ error }}</div><p v-if="message" class="inline-alert success" role="status">{{ message }}</p>
       <section v-if="checkGroups.length" ref="checklist" tabindex="-1" class="surface-card release-check-summary" aria-label="发布检查摘要">
@@ -113,12 +115,19 @@ const path = ref(''), diff = ref(''), diffLoading = ref(false);
 let generation = 0, alive = true, diffSequence = 0, previewSequence = 0;
 const short = value => value?.slice(0, 8) || '—';
 const label = value => ({ staged:'待检查', preparing:'检查中', ready:'检查通过', applied:'已发布', failed:'检查失败',cleaned:'已清理' }[value] || value);
+const clusterRelease = computed(() => record.value?.cluster_release);
+const clusterVersionStatus = computed(() => {
+  const state = clusterRelease.value;
+  if (!state?.node_count || !['waiting', 'active'].includes(state.state)) return '';
+  const label = state.state === 'waiting' ? '等待节点就绪' : '版本就绪';
+  return `${label} · ${state.ready_count}/${state.node_count}`;
+});
 const counts = computed(() => Object.fromEntries(['added','modified','deleted'].map(kind => [kind, preview.value?.changes.filter(f => f.kind === kind).length || 0])));
 const publishReason=ref('');
 const changedOnly = ref(true);
 const inspectingOtherVersion = computed(() => preview.value && preview.value.release.version !== record.value?.active_version);
 const files = computed(() => { const changes = new Map((preview.value?.changes || []).map(f => [f.path, f.kind])); return [...new Set([...(preview.value?.release.manifest || []).map(f => f.path), ...changes.keys()])].sort().map(path => ({path,kind:changes.get(path)})).filter(file => !changedOnly.value || file.kind); });
-const canPublish = computed(() => preview.value && !record.value?.deleted_at && ['ready','applied'].includes(preview.value.release.status) && record.value?.active_version !== preview.value.release.version && preview.value.preflight?.entry_present !== false);
+const canPublish = computed(() => preview.value && !record.value?.deleted_at && ['ready','applied'].includes(preview.value.release.status) && record.value?.active_version !== preview.value.release.version && preview.value.preflight?.entry_present !== false && !(record.value?.cluster_release?.state === 'waiting' && record.value.cluster_release.version === preview.value.release.version));
 const canPrepare=computed(()=>['staged','failed'].includes(preview.value?.release.status) && !record.value?.deleted_at);
 const canRebuild=computed(()=>['ready','applied'].includes(preview.value?.release.status) && record.value && !record.value.deleted_at && !record.value.pending);
 const dependencySource=computed(()=>({auto:'自动识别',file:'requirements.txt',manual:'页面配置'}[preview.value?.release.requirements_source] || '原版本依赖'));
@@ -194,7 +203,7 @@ async function publish() {
   const rollback = Boolean(publishedAt);
   if (!await props.confirm({title:rollback ? '回滚任务代码' : '发布任务代码',message:`确认${rollback ? '回滚' : '发布'} ${taskName}？`,details:[`所选版本 ${short(version)}。${scheduleImpact.value}。`,'新的执行使用所选版本。已排队或运行的实例继续使用原版本。','保留调度配置、历史版本和业务输出。'],confirmText:rollback ? '确认回滚' : '确认发布',danger:rollback})) return;
   if (pid !== props.pid || version !== preview.value?.release.version) return;
-  await work('正在发布并等待调度器确认…', async () => { await api.packageAction({action:rollback ? 'rollback' : 'publish',pid,version,revision,reason:publishReason.value}); await refresh(); await inspect(version); message.value = rollback ? '代码已回滚。' : '任务代码已发布。'; changed(); });
+  await work('正在提交版本…', async () => { const result = await api.packageAction({action:rollback ? 'rollback' : 'publish',pid,version,revision,reason:publishReason.value}); await refresh(); await inspect(version); message.value = result?.cluster_release?.state === 'waiting' ? '' : rollback ? '代码已回滚。' : '任务代码已发布。'; changed(); });
 }
 async function trial(){if(!await props.confirm({title:'试运行候选版本',message:'此操作会执行候选代码，只提供运行策略中配置的测试连接。',details:['请先确认脚本不会自行连接生产系统或产生外部副作用。','试运行结果单独记录，不替换当前发布版本。'],confirmText:'提交试运行',danger:true}))return;await work('正在提交试运行…',async()=>{await api.submitExecutionRequest(props.pid,{kind:'trial',context:{version:preview.value.release.version}});message.value='试运行请求已保存，可在下方“试运行设置与执行请求”中刷新结果。';});}
 async function remove() {
@@ -220,6 +229,13 @@ watch(() => props.pid, async pid => {
   finally { if (alive && token === generation) loading.value = false; }
 }, { immediate:true });
 useRefreshLoop({load:()=>work('正在读取依赖检查结果…',async()=>{await inspect(preview.value?.release.version);await refresh();}),enabled:()=>Boolean(props.pid && preview.value?.release.status==='preparing'),interval:2000,immediate:false});
+useRefreshLoop({
+  load: refresh,
+  enabled: () => Boolean(props.pid && (clusterRelease.value?.state === 'waiting' ||
+    (clusterRelease.value?.state === 'active' && clusterRelease.value.ready_count < clusterRelease.value.node_count))),
+  interval: 5000,
+  immediate: false,
+});
 onBeforeUnmount(() => { alive = false; generation++; });
 </script>
 <style>

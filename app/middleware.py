@@ -1,5 +1,6 @@
 import secrets
 import time
+import os
 from flask import request, session, g
 
 from app.bootstrap.global_vars import error_msg
@@ -24,6 +25,14 @@ def init_middleware(app):
     @app.before_request
     def print_request_info():
         g.request_started = time.monotonic()
+        if os.getenv('WFS_SCHEDULER_HA') == 'true' and (
+                request.path == '/api/user/ready' or request.method in WRITE_METHODS):
+            from app.bootstrap.scheduler_lease import dispatch_fence
+            try:
+                with dispatch_fence():
+                    pass
+            except Exception:
+                return error_msg('调度服务正在切换，请稍后重试。'), 503
         unsupported = reject_unsupported_browser(app)
         if unsupported is not None:
             return unsupported

@@ -1,6 +1,7 @@
 """Bounded resource timelines and executions overlapping a sampled instant."""
 import datetime as dt
 import json
+import os
 import re
 from collections import deque
 
@@ -68,10 +69,10 @@ def _chart_point(at, row):
     return {'time': at.isoformat(' ', timespec='seconds'), 'cpu': row.get('cpu'), 'memory': row.get('memory')}
 
 
-def chart_timeline(snapshot):
+def chart_timeline(snapshot, *, now=None):
     """Keep both peaks from each bucket and retain the real sample timestamps."""
     points = [(business_time(row['time']), row) for row in snapshot['samples']]
-    now = business_now()
+    now = now or business_now()
     cutoff = now - dt.timedelta(hours=TIMELINE_HOURS)
     points = sorted(((at, row) for at, row in points if cutoff <= at <= now), key=lambda point: point[0])
     buckets = {}
@@ -81,15 +82,22 @@ def chart_timeline(snapshot):
         start = (at - midnight) // bucket
         buckets.setdefault(start, []).append(index)
 
+    interval = snapshot['sample_interval_seconds']
+    gap = dt.timedelta(seconds=2 * interval)
     selected = {0, len(points) - 1}
+    # Keep interruptions of an individual metric even if the other metric
+    # stays available and a later sample supplies the peak of this bucket.
+    for index in range(1, len(points)):
+        if (points[index][0] - points[index - 1][0] >= gap
+                or any((points[index - 1][1].get(metric) is None) != (points[index][1].get(metric) is None)
+                       for metric in ('cpu', 'memory'))):
+            selected.update((index - 1, index))
     for indexes in buckets.values():
         for metric in ('cpu', 'memory'):
             valid = [index for index in indexes if points[index][1].get(metric) is not None]
             if valid:
                 selected.add(max(valid, key=lambda index: points[index][1][metric]))
 
-    interval = snapshot['sample_interval_seconds']
-    gap = dt.timedelta(seconds=2 * interval)
     surges = []
     for end, _, start, metric in _surges(points, gap):
         selected.update((start, end))
@@ -98,18 +106,12 @@ def chart_timeline(snapshot):
                        'from': points[start][0].isoformat(' ', timespec='seconds'),
                        'before': points[start][1][metric], 'after': sample[metric]})
     samples = []
-    previous = None
-    gap_before = False
     for index, (at, row) in enumerate(points):
-        if previous is not None and at - previous >= gap:
-            gap_before = True
-        previous = at
         if index not in selected:
             continue
         sample = _chart_point(at, row)
-        if gap_before:
+        if index and at - points[index - 1][0] >= gap:
             sample['gap_before'] = True
-            gap_before = False
         samples.append(sample)
     return {key: snapshot[key] for key in ('current', 'current_memory', 'warning')} | {
         'samples': samples, 'sample_interval_seconds': interval, 'bucket_seconds': BUCKET_SECONDS,
@@ -146,10 +148,16 @@ def _record(payload):
     return value if isinstance(value, dict) else {}
 
 
+def _on_sampled_node(record):
+    if record.get('cluster_job'):
+        return bool(record.get('execution_node')) and record['execution_node'] == os.getenv('WFS_ARTIFACT_NODE')
+    return 'process_id' not in record or record['process_id'] is not None
+
+
 def _live_interval(payload, since, at):
     record = _record(payload)
     if (not record.get('pid') or not record.get('start_time') or record.get('status') in ('queued', 'skipped', 'missed')
-            or ('process_id' in record and record['process_id'] is None)):
+            or not _on_sampled_node(record)):
         return None
     try:
         start = business_time(record['start_time'])
@@ -161,9 +169,38 @@ def _live_interval(payload, since, at):
     return record['pid'], record.get('task_name'), start, end
 
 
-def executions_at(at, since=None):
+def _node_executions(db, node, since, at):
+    # The journal includes short-lived trial Jobs as well as published runs.
+    # Scope by the observed container interval before limiting crowded peaks.
+    rows = db.execute_query_sql("""
+        WITH placed AS (
+            SELECT run_id,pid,status,CAST(payload AS json) AS record
+            FROM wfs_state_journal_journal
+            WHERE created_at<=? AND status NOT IN ('queued','skipped','missed')
+        ), intervals AS (
+            SELECT run_id,pid,record->>'task_name' AS name,status,record->>'cluster_pod_state' AS phase,
+                CAST(NULLIF(record->>'cluster_started_at','') AS timestamp) AS started,
+                CAST(COALESCE(NULLIF(record->>'cluster_finished_at',''),
+                              NULLIF(record->>'end_time','')) AS timestamp) AS ended
+            FROM placed WHERE record->>'execution_node'=?
+        )
+        SELECT run_id,pid,name,started,ended FROM intervals
+        WHERE started<=? AND (ended>? OR (ended IS NULL AND status='running' AND phase='running'))
+        ORDER BY started DESC,run_id DESC LIMIT ?
+    """, params=(at.isoformat(' ', timespec='microseconds'), node, at, since, RESULT_LIMIT + 1))
+    return {'items': [
+        {'run_id': run_id, 'pid': pid, 'task_name': name or pid,
+         'start_time': start.isoformat(' ', timespec='seconds'),
+         'end_time': end.isoformat(' ', timespec='seconds') if end else ''}
+        for run_id, pid, name, start, end in rows[:RESULT_LIMIT]
+    ], 'truncated': len(rows) > RESULT_LIMIT}
+
+
+def executions_at(at, since=None, *, node=None):
     since = at if since is None else since
     with GaussDB() as db:
+        if node is not None:
+            return _node_executions(db, node, since, at)
         # Read before history so a completion racing the two reads appears in at least one.
         active = db.execute_query_sql("""
             SELECT run_id,payload FROM wfs_state_journal_journal
@@ -187,7 +224,7 @@ def executions_at(at, since=None):
             truncated |= len(rows) > RESULT_LIMIT
             for run_id, pid, name, start, end, payload in rows:
                 record = _record(payload)
-                if 'process_id' in record and record['process_id'] is None:
+                if not _on_sampled_node(record):
                     continue
                 if run_id not in results or not results[run_id][4]:
                     results[run_id] = (pid, name, business_time(start), business_time(end), True)

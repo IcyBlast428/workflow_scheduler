@@ -140,6 +140,7 @@ export const api = {
   cleanupPlan(keep) { return request('/api/admin/operational/cleanup',{params:{keep},timeout:20000}); },
   cleanupVersions(body) { return request('/api/admin/operational/cleanup',{method:'POST',body,timeout:65000}); },
   resolveIssue(body) { return request('/api/admin/operational/issue',{method:'POST',body}); },
+  clearIssues(tokens) { return request('/api/admin/operational/issue/clear', {method: 'POST', body: {tokens}}); },
   backupStatus() { return request('/api/admin/operational/backup'); },
   isolationProbe() { return request('/api/admin/operational/isolation-probe',{method:'POST',body:{},timeout:20000}); },
   taskAccess(username) { return request('/api/admin/task-access',{params:{username}}); },
@@ -147,6 +148,7 @@ export const api = {
   admission() { return request('/api/admin/admission'); },
   setAdmission(body) { return request('/api/admin/admission', {method:'POST',body}); },
   gitlabConfiguration() { return request('/api/admin/gitlab-updates/configuration'); },
+  migrateTaskSource(id, confirmation) { return request('/api/admin/gitlab-updates/migrate-task-source', { method: 'POST', body: { id, confirmation } }); },
   saveGitlabConfiguration(body) { return request('/api/admin/gitlab-updates/configuration', { method: 'POST', body }); },
   gitlabState(brief = false) { return request('/api/admin/gitlab-updates/state', { params: { brief } }); },
   scanGitlab() { return request('/api/admin/gitlab-updates/scan', { method: 'POST', body: {} }); },
@@ -191,11 +193,14 @@ export const api = {
   taskState(params) {
     return request('/api/taskinfo/state', { params });
   },
+  setTaskPlacement(pid, nodes, revision) {
+    return request('/api/taskinfo/placement', { method: 'PUT', body: { pid, nodes, revision } });
+  },
   dashboard(params = {}) {
     return request('/api/taskinfo/dashboard', { params });
   },
-  resourcePeak(at, from, signal) {
-    return request('/api/taskinfo/resource-peak', { params: { at, from }, signal });
+  resourcePeak(at, from, signal, node) {
+    return request('/api/taskinfo/resource-peak', { params: { at, from, node }, signal });
   },
   events() {
     return request('/api/taskinfo/events');

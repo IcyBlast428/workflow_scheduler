@@ -44,7 +44,9 @@ test('unread code nav opens real GitLab diff review, read state persists and mob
 test('configuration masks the token, validates relative directories and saves with CSRF', async ({ page }) => {
   await login(page, 'admin', 'gitlab');
   const details = page.locator('.gitlab-settings');
-  await details.locator('summary').click();
+  await details.getByText('GitLab 设置', { exact: true }).click();
+  await details.getByText('独立平台仓库', { exact: true }).click();
+  await expect(details.getByLabel('平台项目 ID 或路径')).toHaveValue('');
   await expect(page.getByLabel('只读访问令牌', { exact: true })).toHaveValue('');
   await expect(page.getByLabel('只读访问令牌', { exact: true })).toHaveAttribute('placeholder', '已保存，留空保留');
   await page.getByLabel('任务代码根目录（每行一项）').fill('../jobs');

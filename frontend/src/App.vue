@@ -234,6 +234,7 @@
         <template v-else-if="view === 'tasks'">
           <TaskWorkspaceView
             :tasks="tasks" :user-key="user.name"
+            :save-placement="savePlacement"
             :selected-tasks="selectedTasks"
             :favorites="favorites"
             :only-favorites="onlyFavorites"
@@ -523,6 +524,7 @@ const {
   loadGroups,
   resetTaskFilters,
   searchTasks,
+  savePlacement,
   setFavoritesOnly,
   setTaskOverview,
   setTaskPage,

@@ -107,6 +107,41 @@ class GitLabTests(unittest.TestCase):
         self.assertEqual(second['items'], first['items'])
         self.assertFalse([call for call in self.fixture.calls if call[0] in ('/repository/compare', '/repository/merge_base')])
 
+    def test_independent_platform_project_uses_own_token_baseline_and_cache(self):
+        self.config(platform_project='team/platform', platform_token='test-platform-read')
+        public = updates.public_configuration()
+        self.assertNotIn('platform_token', public)
+        self.assertTrue(public['platform_token_set'])
+        observed = []
+        def get(client, suffix='', params=None):
+            config = client.config
+            observed.append((config['project'], config['token'], suffix))
+            value, headers = self.fixture.get(client, suffix, params)
+            if not suffix:
+                value = {**value, 'path_with_namespace': config['project']}
+            return value, headers
+        with patch.object(updates.Client, 'get', get):
+            first = updates.scan(updates.configuration())
+            used_tokens = {(repo, token) for repo, token, _ in observed}
+            self.assertEqual(used_tokens, {('team/project', SECRET), ('team/platform', 'test-platform-read')})
+            self.assertNotIn(('team/platform', 'test-platform-read', '/repository/tree'), observed)
+            observed.clear()
+            second = updates.scan(updates.configuration(), first)
+        self.assertFalse([row for row in observed if row[2] in ('/repository/compare', '/repository/merge_base')])
+        self.assertEqual(first['items'], second['items'])
+        self.assertEqual(len({item['id'] for item in first['items']}), len(first['items']))
+        self.assertTrue(any(i['kind'] == 'platform' and 'team/platform/' in i['compare_url'] for i in first['items']))
+        self.assertTrue(any(i['kind'] == 'task' and 'team/project/' in i['compare_url'] for i in first['items']))
+        def offline(client, suffix='', params=None):
+            if client.config['repository_role'] == 'platform':
+                raise updates.GitLabError('offline')
+            return get(client, suffix, params)
+        with patch.object(updates.Client, 'get', offline):
+            result = updates.scan(updates.configuration(), first)
+        self.assertTrue(result['task_catalog']['complete'])
+        self.assertEqual(result['items'], first['items'])
+        self.assertTrue(any('平台仓库检查失败' in text for text in result['warnings']))
+
     def test_encryption_masking_preservation_and_configuration_cas(self):
         public = self.config()
         self.assertTrue(public['token_set'])

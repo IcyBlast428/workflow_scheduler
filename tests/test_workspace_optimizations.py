@@ -67,3 +67,50 @@ class WorkspaceOptimizations(unittest.TestCase):
         self.assertTrue(result['scheduler']['healthy'])
         self.assertEqual(result['timezone'],'Asia/Shanghai')
         self.assertFalse(any(item['key'].startswith(('alerts','journal','disk')) for item in result['issues']))
+
+    def test_clearing_only_seen_notices_keeps_new_failures_and_execution_records(self):
+        from app import create_app
+        from app.bootstrap.snapshot_cache import invalidate
+        from app.bootstrap.permissions import allowed
+        pid = 'notify-' + uuid.uuid4().hex
+        earlier, changed, later = (uuid.uuid4().hex for _ in range(3))
+        now = business_now() - dt.timedelta(hours=2)
+        payload = json.dumps({'created_at': now.isoformat(), 'reason': 'example failure', 'task_name': '日报'})
+        def insert(run_id, status):
+            with GaussDB() as db:
+                db.execute_sql('INSERT INTO wfs_executions(run_id,pid,status,created_at,payload) VALUES(?,?,?,?,?)',
+                               params=(run_id, pid, status, now, payload))
+        client = create_app().test_client()
+        login = client.post('/api/user/login', json={'username':'admin','password':'test-password'})
+        headers = {'X-CSRF-Token':login.json['data']['csrf_token']}
+        endpoint = '/api/admin/operational/issue/clear'
+        self.assertFalse(allowed(endpoint, 'POST', 'viewer'))
+        def notices():
+            rows = client.get('/api/taskinfo/attention').json['data']['issues']
+            return {i['run_id']: i['token'] for i in rows if i.get('pid') == pid}
+        try:
+            insert(earlier, 'failed')
+            insert(changed, 'running')
+            invalidate()
+            seen = notices()
+            self.assertEqual(set(seen), {earlier, changed})
+            insert(later, 'failed')
+            with GaussDB() as db:
+                db.execute_sql("UPDATE wfs_executions SET status='failed' WHERE run_id=?", params=(changed,))
+            batch = {'tokens': list(seen.values())}
+            self.assertEqual(client.post(endpoint, json=batch).status_code, 403)
+            self.assertEqual(client.post(endpoint, headers=headers, json={'tokens': []}).status_code, 400)
+            result = client.post(endpoint, headers=headers, json=batch)
+            self.assertEqual(result.json['data']['cleared'], 1)
+            remaining = notices()
+            self.assertEqual(set(remaining), {changed, later})
+            self.assertNotEqual(remaining[changed], seen[changed])
+            self.assertEqual(client.post(endpoint, headers=headers, json={'tokens': list(remaining.values())}).status_code, 200)
+            self.assertEqual(notices(), {})
+            with GaussDB() as db:
+                rows = db.execute_query_sql('SELECT payload FROM wfs_executions WHERE pid=?', params=(pid,))
+                self.assertEqual(rows, [(payload,)] * 3)
+        finally:
+            with GaussDB() as db:
+                db.execute_sql('DELETE FROM wfs_executions WHERE pid=?', params=(pid,))
+            invalidate()

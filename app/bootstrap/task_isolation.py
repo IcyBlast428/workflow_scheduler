@@ -15,7 +15,7 @@ def unit_name(run_id):
     if not re.fullmatch(r'[a-f0-9]{32}',run_id): raise ValueError('执行编号无效。')
     return 'wfs-task-'+run_id+'.service'
 
-def wrapper(command,environment,task_root,sdk_root,data_dir,output_dir,run_id,limits):
+def wrapper(command,environment,task_root,sdk_root,data_dir,output_dir,run_id,limits,private_workspace=False):
     if os.name=='nt' or not sdk_root: raise ValueError('systemd 隔离仅用于 Linux 上已准备并冻结 SDK 的版本。')
     if not os.environ.get('XDG_RUNTIME_DIR'): raise ValueError('未检测到 systemd 用户会话；请配置任务用户管理器。')
     if 'WFS_TASK_CONNECTIONS_JSON' not in environment: raise ValueError('systemd 隔离要求启用任务的指定连接授权。')
@@ -33,13 +33,15 @@ def wrapper(command,environment,task_root,sdk_root,data_dir,output_dir,run_id,li
         if hidden.is_dir(): properties.append('TemporaryFileSystem='+str(hidden)+':ro')
     secrets=[Path('/etc/wfs'),project/'.git',project/'app/config',project/'logs']+list(project.glob('.env*'))
     properties.append('InaccessiblePaths='+' '.join('-'+str(p) for p in secrets))
-    readonly=[Path(task_root),Path(sdk_root),Path(command[0]).absolute().parent.parent,Path(__file__).with_name('worker.py')]
+    readonly=[Path(sdk_root),Path(command[0]).absolute().parent.parent,Path(__file__).with_name('worker.py')]
+    writable=[Path(data_dir),Path(output_dir)]
+    (writable if private_workspace else readonly).append(Path(task_root))
     readonly.extend(Path(p['ssl_ca']).resolve() for p in profiles.values() if p.get('ssl_ca'))
     def path_value(paths):
         return ' '.join('"'+str(p).replace('\\','\\\\').replace('"','\\"')+'"' for p in paths)
     properties.append('BindReadOnlyPaths='+path_value(readonly))
-    properties.append('BindPaths='+path_value([Path(data_dir),Path(output_dir)]))
-    properties.append('ReadWritePaths='+path_value([Path(data_dir),Path(output_dir)]))
+    properties.append('BindPaths='+path_value(writable))
+    properties.append('ReadWritePaths='+path_value(writable))
     # Remove all manager-imported variables which are not explicitly passed.
     manager=subprocess.check_output(['systemctl','--user','show-environment'],timeout=5,text=True)
     remove=[line.split('=',1)[0] for line in manager.splitlines() if '=' in line and line.split('=',1)[0] not in environment]

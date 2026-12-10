@@ -30,7 +30,7 @@ def connection_options():
     return dict(host=host, port=port, dbname="wfstest", user="wfstest", password=password)
 
 
-def configure(root=None):
+def configure(root=None, *, register_cleanup=None):
     import psycopg
 
     connection = connection_options()
@@ -72,7 +72,7 @@ def configure(root=None):
         with psycopg.connect(**connection, autocommit=True) as database:
             database.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE")
 
-    atexit.register(cleanup)
+    (register_cleanup or atexit.register)(cleanup)
     return root
 
 

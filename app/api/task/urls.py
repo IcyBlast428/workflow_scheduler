@@ -1,5 +1,5 @@
 from app.api.task.views import (
-    Action, CallTask, Dashboard, DetailLog, Events, Groups, ResourcePeak, Schedule, State,
+    Action, CallTask, Dashboard, DetailLog, Events, Groups, Placement, ResourcePeak, Schedule, State,
     SystemLogs, TaskIds, TaskLogDetail, TaskLogs,
 )
 
@@ -8,6 +8,7 @@ def task_api(api):
     api.add_resource(Dashboard, '/dashboard')
     api.add_resource(ResourcePeak, '/resource-peak')
     api.add_resource(State, '/state')
+    api.add_resource(Placement, '/placement')
     api.add_resource(Schedule, '/schedule')
     api.add_resource(Events, '/events')
     api.add_resource(Action, '/editTask')

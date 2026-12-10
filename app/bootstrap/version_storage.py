@@ -43,6 +43,8 @@ def snapshot(keep=20, full_references=None, scan_seconds=3, max_entries=100000):
             applied_counts[pid] = applied_counts.get(pid,0)+1
         reasons = []
         if version == task.get('active_version'): reasons.append('当前使用')
+        if version in (task.get('cluster_release') or {}).get('versions', {}):
+            reasons.append('集群版本使用中')
         pending_intent = task.get('pending') or {}
         if version in (pending_intent.get('version'), (pending_intent.get('previous') or {}).get('active_version')): reasons.append('发布中')
         if data.get('status') == 'preparing': reasons.append('正在准备')

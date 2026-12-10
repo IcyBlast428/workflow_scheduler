@@ -70,6 +70,9 @@ def request_allowed(user):
     if method in ('GET', 'HEAD') and path in VIEWER_GETS or (method == 'POST' and path in VIEWER_POSTS):
         return True
     pid = request.args.get('pid') or body.get('pid') or request.args.get('id')
+    if path == '/api/taskinfo/placement' and method == 'PUT':
+        target = body.get('pid')
+        return isinstance(target, str) and 'schedule' in for_task(user, target)
     if path == '/api/taskinfo/description' and method == 'POST':
         from app.bootstrap.task_description import can_edit
         return isinstance(body.get('pid'), str) and can_edit(for_task(user, body['pid']))

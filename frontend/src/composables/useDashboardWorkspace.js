@@ -14,6 +14,7 @@ export function useDashboardWorkspace({
     error: '',
     summary: {},
     cpu_timeline: {},
+    cluster: null,
   });
   const dashboard = reactive(initialState());
   function loadDashboard({silent = false} = {}) {
@@ -39,6 +40,7 @@ export function useDashboardWorkspace({
       markBackendHealthy();
       dashboard.summary = data.summary || {};
       dashboard.cpu_timeline = data.cpu_timeline || {};
+      dashboard.cluster = data.cluster || null;
       return true;
     } catch (error) {
       if (current !== serial) return;

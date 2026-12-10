@@ -190,6 +190,15 @@ def call_task_once(pid, actor='admin', context=None):
     from app.bootstrap.admission import ensure_open
     ensure_open()
     context=context or {}
+    from app.bootstrap.cluster_placement import selected
+    # A queued request keeps its original execution backend across a pilot cutover.
+    queued = bool(context.get('source') or context.get('scheduled_time'))
+    backend = context.get('execution_backend') or ('kubernetes' if not queued and selected(pid) else 'local')
+    if backend == 'local' and os.environ.get('WFS_SCHEDULER_HA') == 'true':
+        raise ValueError('此任务尚未切换到集群执行；请先排空原单机队列。')
+    if backend == 'kubernetes' and context.get('version'):
+        from app.bootstrap.cluster_releases import ensure_scheduler_release
+        ensure_scheduler_release(pid, context['version'])
     specs = discover_task_specs(TASK_DIR)
     replay = context.get('replay_of')
     # Only persisted requests accepted before removal can still carry this snapshot.
@@ -257,6 +266,7 @@ def call_task_once(pid, actor='admin', context=None):
                 history['test_connections'] = context['test_connections']
         try:
             run_id = create_run(pid, spec.get('task_name') or spec.get('folder_name'), source=context.get('source','manual'), actor=actor,
+                                execution_backend=backend,
                                 parameters=context.get('parameters',policy['parameters']),business_date=context.get('business_date',''),
                                 retry_attempt=context.get('retry_attempt',0),retry_of=context.get('retry_of',''),
                                 requested_version=context.get('version',''),request_id=context.get('request_id',''),

@@ -571,6 +571,10 @@ def _prepare_worker(pid, version, token):
                 path.chmod(365 if path.is_dir() else 292)
             code.chmod(365)
         data.update(status='ready', prepare_stage='环境检查通过', message='语法与依赖环境检查通过；尚未执行业务代码。', python=env.name + '/' + ('Scripts/python.exe' if os.name == 'nt' else 'bin/python'))
+        from app.bootstrap import cluster_releases
+        if cluster_releases.node_names():
+            from app.bootstrap.cluster_bundle import upload
+            data['cluster_bundle'] = upload(root, data)
         if release(pid, version).get('prepare_token') == token:
             _write_release(data)
     except Exception as exc:
@@ -588,11 +592,17 @@ def _prepare_worker(pid, version, token):
                 _preparing.pop((pid, version), None)
         _slots.release()
 
-def publish(pid, version, revision, actor, rollback=False, reason=''):
+def publish(pid, version, revision, actor, rollback=False, reason='', *, cluster_generation=None):
     if not isinstance(reason, str) or len(reason) > 500:
         raise PackageError('发布说明最多 500 字。')
     from app.bootstrap.core import _configuration_lock, aps_start
     from app.bootstrap.schedule_config import load_schedule
+    from app.bootstrap import cluster_releases
+    clustered = bool(cluster_releases.node_names())
+    if clustered and cluster_generation is None:
+        current = task(pid)
+        if cluster_releases.same_request(current, version, revision, actor, rollback, reason):
+            return current
     if not rollback:
         from app.bootstrap.gitlab_tasks import validate_release
         validate_release(release(pid, version))
@@ -601,6 +611,8 @@ def publish(pid, version, revision, actor, rollback=False, reason=''):
     receipt = enforce(release(pid, version))
     with _configuration_lock:
         record, data = (task(pid), release(pid, version))
+        if clustered and cluster_generation is None and cluster_releases.same_request(record, version, revision, actor, rollback, reason):
+            return record
         if record['revision'] != revision or record.get('deleted_at') or record.get('pending'):
             raise PackageError('任务状态已变化，请刷新后重新发布。', 409)
         if data['status'] not in ('ready', 'applied'):
@@ -619,6 +631,8 @@ def publish(pid, version, revision, actor, rollback=False, reason=''):
         if selected not in {f['path'] for f in data['manifest'] if f['path'].endswith('.py')}:
             raise PackageError('任务包缺少当前调度配置使用的入口文件，请保留入口后重新上传。', 409)
         root = release_dir(pid, version)
+        if clustered and data.get('cluster_bundle'):
+            root = cluster_releases.ensure_scheduler_release(pid, version)
         if not rollback:
             from app.bootstrap.business_db_policy import enforce as enforce_database_access
             try:
@@ -631,12 +645,24 @@ def publish(pid, version, revision, actor, rollback=False, reason=''):
                 raise PackageError('公共 SDK 快照校验失败。', 409)
         if _checksum(_manifest(root / 'code')) != data['checksum'] or not (root / data['python']).is_file():
             raise PackageError('版本文件或环境校验失败，请重新准备或上传。', 409)
+        if clustered and cluster_generation is None:
+            with admission.lock:
+                recheck(receipt)
+            return cluster_releases.request(record, data, actor, rollback, reason)
+        if cluster_generation is not None:
+            state = record.get('cluster_release', {})
+            if not clustered or state.get('generation') != cluster_generation or state.get('version') != version or state.get('state') != 'waiting':
+                raise PackageError('节点确认已过期。', 409)
         # 数据库指针和内存调度器无法共享事务：先持久化 previous/pending，
         # 再请调度器确认。确认前进程中断时，启动恢复根据意图回到旧版本。
         previous = {**record}
         record['pending'] = {'previous': previous, 'version': version, 'actor': actor}
         record['active_version'] = version
-        if data.get('git_source'):
+        source = data.get('git_source') or {}
+        tracking = record.get('git_source') or {}
+        returning_to_other_source = rollback and tracking and (
+            tracking.get('project_key') != source.get('project_key') or tracking.get('path') != source.get('path'))
+        if source and not returning_to_other_source:
             record['git_source'] = data['git_source']
             record['task_name'] = data.get('task_name') or record['task_name']
             record['git_defaults'] = dict(main_file=data['main_file'], task_name=record['task_name'])
@@ -647,13 +673,23 @@ def publish(pid, version, revision, actor, rollback=False, reason=''):
         # Take the admission lock only when the validated release is committed.
         with admission.lock:
             recheck(receipt)
-            record = _write_task(record, expected=revision)
+            from contextlib import nullcontext
+            from app.bootstrap.scheduler_lease import dispatch_fence
+            fence = dispatch_fence if cluster_generation is not None else nullcontext
+            with fence():
+                if cluster_generation is not None:
+                    cluster_releases.check_publisher(record)
+                    if not cluster_releases.quorum(record['cluster_release']):
+                        raise PackageError('可用的版本副本不足，等待节点恢复。', 503)
+                record = _write_task(record, expected=revision)
             try:
                 aps_start(task_pid=pid, action='refresh')
                 # 只有调度器刷新成功才能清除 pending，清除结果随后也必须持久化。
                 record.pop('pending', None)
                 record['last_published_at'] = str(business_now())
                 record['last_published_by'] = actor
+                if cluster_generation is not None:
+                    record['cluster_release'] = {**record['cluster_release'], 'state': 'active'}
                 if not previous.get('active_version'):
                     record['generate_initial_description'] = True
                 data.update(status='applied', message='调度器已确认此版本。', published_at=record['last_published_at'], published_by=actor, publish_reason=reason.strip())
@@ -661,10 +697,12 @@ def publish(pid, version, revision, actor, rollback=False, reason=''):
                     data['schedule_snapshot'] = load_schedule(pid)
                 except ValueError:
                     data['schedule_snapshot'] = None
-                _write_release(data)
-                record = _write_task(record, expected=record['revision'])
+                with fence():
+                    _write_release(data)
+                    record = _write_task(record, expected=record['revision'])
             except Exception as exc:
-                _write_task(previous, expected=record['revision'])
+                with fence():
+                    _write_task(previous, expected=record['revision'])
                 try:
                     if previous.get('active_version'):
                         aps_start(task_pid=pid, action='refresh')
@@ -705,6 +743,11 @@ def recycle(pid, revision, actor, restore=False):
 def recover():
     """Run only on scheduler bootstrap, never from API reads."""
     for pid, record in registry().items():
+        from app.bootstrap.cluster_releases import ensure_scheduler_release, node_names
+        if node_names() and record.get('active_version') and not record.get('deleted_at'):
+            stable = (record.get('pending') or {}).get('previous', record)
+            if stable.get('active_version') and release(pid, stable['active_version']).get('cluster_bundle'):
+                ensure_scheduler_release(pid, stable['active_version'])
         if record.get('pending'):
             intent = record['pending']
             _write_task(intent['previous'], expected=record['revision'])
@@ -775,6 +818,13 @@ def overview(pid=None):
             raise PackageError('任务尚未纳入版本管理。', 404)
         rows = db.execute_query_sql('SELECT payload FROM wfs_task_releases WHERE pid=? ORDER BY created_at DESC LIMIT 50', params=(pid,))
     versions = [json.loads(row[0]) for row in rows]
+    state = tasks[0].get('cluster_release', {})
+    if state.get('state') in ('waiting', 'active'):
+        from app.bootstrap.cluster_releases import _ready, node_names
+        nodes = node_names()
+        if nodes:
+            state['ready_count'] = len(_ready(state['digest'], state['generation']))
+            state['node_count'] = len(nodes)
     for data in versions:
         data['file_count'] = len(data.pop('manifest', []))
     return {'task': tasks[0], 'versions': versions, 'limits': limits()}

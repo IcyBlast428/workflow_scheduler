@@ -28,7 +28,7 @@
   .top-actions { gap: 8px 12px; }
 }
 .task-table th:first-child, .task-table .task-name-cell { position: sticky; left: 0; z-index: 1; background: var(--panel); }
-.task-table th:last-child, .task-table .action-cell { position: sticky; right: 0; z-index: 2; background: var(--panel); box-shadow: -7px 0 12px -12px var(--table-edge-shadow); }
+.task-table th:last-child, .task-table td:last-child { position: sticky; right: 0; z-index: 2; background: var(--panel); box-shadow: -7px 0 12px -12px var(--table-edge-shadow); }
 .task-table .task-actions { display: flex; gap: 6px; justify-content: flex-start; flex-wrap: nowrap; }
 .task-table .task-actions > .btn { min-width: 0; padding: 8px 10px; white-space: nowrap; }
 .task-table tbody tr { background: var(--panel); }

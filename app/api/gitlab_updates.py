@@ -66,3 +66,17 @@ def diff():
     except ValueError:
         return error_msg('请选择有效文件。'), 400
     return success_msg(updates.diff(request.args.get('id'), index))
+
+
+@blueprint.post(BASE + '/migrate-task-source')
+def migrate_task_source():
+    from app.bootstrap.gitlab_tasks import migrate_source
+    from app.bootstrap.task_packages import PackageError
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get('id'), str):
+        return error_msg('请选择需要迁移的任务。'), 400
+    try:
+        result = migrate_source(body['id'], body.get('confirmation'), g.identity['username'])
+    except PackageError as exc:
+        return error_msg(str(exc)), exc.status
+    return success_msg(result)

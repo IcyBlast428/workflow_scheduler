@@ -92,6 +92,44 @@ class GitLabTaskTests(unittest.TestCase):
         self.assertEqual(core.execute_py(first['main_file_path'], self.pid, python_executable=first['python_executable']), 0)
         self.assertTrue(all(method == 'GET' for method, _, _ in self.calls))
 
+    def test_migrate_repo_preserves_pid_and_rollback_keeps_new_source(self):
+        self.connect()
+        first = self.ready(tasks.stage(self.candidate()['id'], 'admin'))
+        pid = first['pid']
+        self.activate(first)
+        old_source = packages.task(pid)['git_source']
+        second_server, url, _ = serve()
+        self.addCleanup(second_server.server_close)
+        self.addCleanup(second_server.shutdown)
+        path = old_source['path']
+        second_server.repository[path + '/helper.py'] = b'value="new-repo"\n'
+        second_server.head = 'e' * 40
+        updates.save_configuration({**updates.public_configuration(), 'url': url, 'token': TOKEN,
+                                    'tasks': [dict(pid=pid, path=path, commit='')]})
+        self.scan()
+        candidate = self.candidate(pid)
+        self.assertTrue(candidate['blocked'])
+        self.assertTrue(candidate['source_migration'])
+        endpoint = '/api/admin/gitlab-updates/migrate-task-source'
+        def request(**extra):
+            return self.client.post(endpoint, headers=self.headers, json={'id': candidate['id'], **extra})
+        preview = request().json['data']
+        self.assertEqual(preview['differences'], [{'path': 'helper.py', 'status': '修改'}])
+        self.assertEqual(packages.task(pid)['git_source'], old_source)
+        self.assertEqual(request(confirmation='stale').status_code, 409)
+        self.assertTrue(request(confirmation=preview['confirmation']).json['data']['migrated'])
+        self.assertEqual(request(confirmation=preview['confirmation']).status_code, 409)
+        self.assertEqual(packages.task(pid)['active_version'], first['version'])
+        self.assertEqual(packages.release(pid, first['version'])['git_source'], old_source)
+        second = self.ready(tasks.stage(self.candidate(pid)['id'], 'admin'))
+        self.activate(second)
+        self.activate(first, rollback=True)
+        tracking = packages.task(pid)['git_source']
+        self.assertEqual(tracking['project_key'], tasks.project_key(updates.configuration()))
+        self.assertNotEqual(tracking['project_key'], old_source['project_key'])
+        self.assertFalse(tracking['fingerprint'])
+        self.assertEqual(self.candidate(pid)['kind'], 'update')
+
     def test_incomplete_stale_or_failed_inventory_cannot_delete(self):
         self.connect()
         data = self.ready(tasks.stage(self.candidate()['id'], 'admin')); self.activate(data)
