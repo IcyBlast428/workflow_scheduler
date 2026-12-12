@@ -2,6 +2,12 @@ export const statusLabels = {
   queued: '排队中', running: '执行中', success: '成功', failed: '脚本失败',
   timed_out: '超时或资源终止', cancelled: '已取消', interrupted: '重启中断', skipped: '已跳过', missed:'错过调度窗口', unknown:'未知',pending:'待执行',
 };
+const finished = new Set(['success', 'failed', 'timed_out', 'interrupted', 'cancelled', 'skipped', 'missed']);
+export function canCompareExecution(record, id = record?.run_id) {
+  return Boolean(record?.pid) && typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)
+    && (record.run_id == null || record.run_id === id) && finished.has(record.status)
+    && record.source !== 'trial' && record.original_source !== 'trial';
+}
 export function statusLabel(status) { return statusLabels[status] || status || '未知'; }
 export function executionSource(record) {
   if (record.replay_of) return record.source === 'trial' ? '历史试运行重跑' : '历史重跑';

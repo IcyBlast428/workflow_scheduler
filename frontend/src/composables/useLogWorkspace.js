@@ -191,9 +191,17 @@ export function useLogWorkspace({
     return applyTaskLogFilters();
   }
 
-  function searchTaskLogs() {
-    matrixLogRange.value = [];
-    updateTaskLogFilters(taskLogs.draft);
+  function searchTaskLogs({ remove } = {}) {
+    if (remove) {
+      if (!['taskid', 'taskname', 'taskstate', 'scope'].includes(remove)) return;
+      // 单独移除已生效的条件，保留精确时间段和输入框中尚未提交的修改。
+      const value = remove === 'scope' ? 'online' : '';
+      if (taskLogs.draft[remove] === taskLogs.params[remove]) taskLogs.draft[remove] = value;
+      taskLogs.params[remove] = value;
+    } else {
+      matrixLogRange.value = [];
+      updateTaskLogFilters(taskLogs.draft);
+    }
     return applyTaskLogFilters();
   }
 

@@ -148,6 +148,75 @@ test('execution history keeps essential filters visible and supports archive sea
   expect(requests).not.toContain('/api/taskinfo/taskids');
 });
 
+test('removing an applied log filter preserves drafts and the exact matrix interval', async ({ page }) => {
+  const from = '2026-11-18 07:00:00.000001', to = '2026-11-18 07:59:59.999999';
+  const queries = [];
+  await page.route('**/api/taskinfo/taskLogs?**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    queries.push(params);
+    const first = params.get('currentPage') === '1';
+    return route.fulfill({ json: { code: 20000, data: {
+      data: [{ id: 'job', name: '原名称', state: '失败', datetime: '2026-11-18 07:30:00' }],
+      has_more: first, next_cursor: first ? 'next' : '',
+    } } });
+  });
+  await login(page, 'matrix?' + new URLSearchParams({
+    tab: 'logs', taskid: 'job', taskname: '原名称', state: '失败', scope: 'all',
+    start: '2026-11-18', end: '2026-11-18', from, to,
+  }));
+  const form = page.getByRole('search', { name: '筛选执行记录' });
+  const name = form.getByLabel('任务名称', { exact: true });
+  const state = form.getByLabel('执行状态');
+  await page.getByRole('button', { name: '下一页', exact: true }).click();
+  await expect.poll(() => queries.at(-1)?.get('cursor')).toBe('next');
+  await name.fill('尚未提交');
+  await state.selectOption('成功');
+  await form.getByRole('button', { name: '移除筛选 名称 · 原名称' }).click();
+  await expect.poll(() => queries.at(-1)?.has('taskname')).toBe(false);
+  const query = queries.at(-1);
+  expect(query.get('currentPage')).toBe('1');
+  expect(query.has('cursor')).toBe(false);
+  expect(query.get('taskstate')).toBe('失败');
+  expect(query.get('taskid')).toBe('job');
+  expect(query.get('scope')).toBe('all');
+  expect(query.getAll('datetimeval[]')).toEqual([from, to]);
+  const route = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
+  expect(route.has('taskname')).toBe(false);
+  expect(route.get('to')).toBe(to);
+  await expect(name).toHaveValue('尚未提交');
+  await expect(state).toHaveValue('成功');
+  const reads = queries.length;
+  await form.getByRole('button', { name: '撤销修改' }).click();
+  await expect(name).toBeEmpty();
+  await expect(state).toHaveValue('失败');
+  await expect(form).not.toContainText('筛选条件尚未应用');
+  expect(queries).toHaveLength(reads);
+});
+
+test('log date validation rejects reversed dates and includes the entire last day', async ({ page }) => {
+  const ranges = [];
+  await page.route('**/api/taskinfo/taskLogs?**', route => {
+    ranges.push(new URL(route.request().url()).searchParams.getAll('datetimeval[]'));
+    return route.fulfill({ json: { code: 20000, data: { data: [], total: 0 } } });
+  });
+  await login(page, 'taskLogs?scope=archive&start=2026-01-01&end=2026-01-02');
+  const form = page.getByRole('search', { name: '筛选执行记录' });
+  const end = form.getByLabel('结束日期');
+  const search = form.getByRole('button', { name: '搜索', exact: true });
+  await expect.poll(() => ranges.length).toBe(1);
+  await end.fill('2025-12-31');
+  await expect(form.getByRole('alert')).toContainText('结束日期不能早于开始日期');
+  await expect(search).toBeDisabled();
+  await end.fill('2026-04-04');
+  await expect(form.getByRole('alert')).toContainText('93 天');
+  await expect(search).toBeDisabled();
+  await form.getByLabel('任务名称', { exact: true }).press('Enter');
+  await end.fill('2026-04-03');
+  await expect(form.getByRole('alert')).toHaveCount(0);
+  await search.click();
+  await expect.poll(() => ranges).toEqual([['2026-01-01', '2026-01-02'], ['2026-01-01', '2026-04-03']]);
+});
+
 test('platform settings loading feedback stays compact and preserves navigation position', async ({ page }) => {
   const requests = [];
   page.on('request', request => requests.push(new URL(request.url()).pathname));

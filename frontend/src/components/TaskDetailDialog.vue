@@ -103,7 +103,7 @@
           <TaskVersionHistory v-else-if="permitted('schedule')" :configs="sections.history" :current-config="data.schedule?.version"
             :loading="sectionLoading.history" @restore="restore" />
         </section>
-        <div v-if="tab === 'runs' && selectedRun"><ExecutionDialog embedded :run-id="selectedRun" @close="selectedRun = ''" /></div>
+        <div v-if="tab === 'runs' && selectedRun"><ExecutionDialog embedded :run-id="selectedRun" :runs="sections.runs" @close="selectedRun = ''" /></div>
         <div v-show="tab === 'audit'" role="region" tabindex="0" class="table-wrap detail-tab-panel" aria-label="操作记录"><table><thead><tr><th>操作人</th><th>操作</th><th>结果</th><th>时间</th></tr></thead><tbody><tr v-for="(item,index) in sections.audit || []" :key="index"><td>{{ item.actor }}</td><td>{{ actionLabel(item.action) }}</td><td>{{ item.outcome === 'success' ? '成功' : '失败' }}</td><td :title="item.created_at">{{ displayDateTime(item.created_at) }}</td></tr></tbody></table></div>
         <div v-if="codeVisited && data.pid === pid && permitted('view_code')" v-show="tab === 'source'" role="tabpanel"
           :id="`${dialogId}-panel-source`" :aria-labelledby="`${dialogId}-source`" tabindex="0" class="detail-tab-panel">

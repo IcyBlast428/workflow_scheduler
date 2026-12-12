@@ -18,7 +18,9 @@ async function login(page,hash) {
 }
 async function checkLogLayout(dialog) {
   const panel=dialog.locator('.execution-log-panel');
-  await expect(panel.locator(':scope > *')).toHaveCount(1);
+  await expect(panel.getByLabel('日志阅读工具')).toBeVisible();
+  await expect(panel.getByLabel('日志分段导航')).toHaveCount(0);
+  await expect(panel.locator(':scope > .execution-output')).toHaveCount(1);
   await expect(panel.locator('.execution-output')).toBeVisible();
   await expect(panel.locator('.execution-output')).toHaveText(logText);
   expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
@@ -93,6 +95,9 @@ test('new output leaves a manually scrolled log in place', async ({page}) => {
   finished = true;
   await expect(output).toContainText(latest.trim());
   expect(await output.evaluate(el => el.scrollTop)).toBe(0);
+  await page.getByRole('button', { name: '跳到新输出' }).click();
+  await expect.poll(() => output.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2);
+  await expect(page.getByRole('button', { name: '跳到新输出' })).toBeHidden();
 });
 
 test('the wide execution drawer compares diagnosis with verified original log lines', async ({page}) => {
@@ -151,4 +156,95 @@ test('the wide execution drawer compares diagnosis with verified original log li
   expect(narrowDiagnosis.x).toBe(narrowLog.x);
   expect(narrowDiagnosis.y).toBeGreaterThanOrEqual(narrowLog.y + narrowLog.height);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+test('log search and clue navigation preserve the original output and stay local', async ({ page }) => {
+  const original = '初始 [v1.0]\r\n' + '继续处理任务\n'.repeat(65)
+    + 'RuntimeError: 请检查配置 <entry>\r\n任务失败 [V1.0]\n' + '数据'.repeat(320);
+  const size = Buffer.byteLength(original);
+  let reads = 0;
+  await page.route('**/api/taskinfo/run?**', route => {
+    reads++;
+    return route.fulfill({ json: { code: 20000, data: {
+      record: { run_id: runId, pid: 'job', task_name: '报表校验', source: 'scheduled', status: 'failed',
+        start_time: '2026-12-04 11:00:00', end_time: '2026-12-04 11:00:14' },
+      failure_evidence: { category: '进程异常退出', log_available: true,
+        log_clue: 'RuntimeError: 请检查配置 <entry>', next_check: '核对入口文件和配置。',
+        log_offset: Buffer.byteLength(original.slice(0, original.indexOf('RuntimeError'))) },
+      content: original, start_offset: 0, next_offset: size, log_size: size, has_more: false,
+    } } });
+  });
+  await page.route('**/api/ai/status**', route => route.fulfill({ json: { code: 20000, data: { status: 'disabled' } } }));
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: text => { window.copiedText = text; } } });
+  });
+  await page.setViewportSize({ width: 1366, height: 910 });
+  await login(page, 'matrix?run=' + runId);
+  const dialog = page.locator('.execution-modal');
+  const output = dialog.locator('.execution-output');
+  const search = dialog.getByLabel('查找当前段');
+  const current = output.locator('.log-current');
+  await search.fill('[v1.0]');
+  await expect(current).toHaveText('[v1.0]');
+  await expect(current).toBeInViewport();
+  await search.press('Enter');
+  await expect(current).toHaveText('[V1.0]');
+  await expect(current).toBeInViewport();
+  await search.press('Shift+Enter');
+  await expect(current).toHaveText('[v1.0]');
+  await search.fill('.*');
+  await expect(dialog.getByText('无匹配')).toBeVisible();
+  await dialog.getByRole('button', { name: '异常关键词' }).click();
+  await expect(current).toHaveText('RuntimeError');
+  await expect(output.locator('.log-evidence').first()).toHaveText('RuntimeError');
+  await expect(output.locator('entry')).toHaveCount(0);
+  await page.screenshot({ path: 'test-results/log-reading.png' });
+  await dialog.getByRole('button', { name: '下一处' }).click();
+  await expect(current).toHaveText('失败');
+  await dialog.getByRole('button', { name: '复制本段' }).click();
+  await expect(dialog.getByRole('button', { name: '已复制' })).toBeVisible();
+  expect(await page.evaluate(() => window.copiedText)).toEqual(original);
+  await dialog.getByRole('button', { name: '自动换行' }).click();
+  await expect(output).toHaveCSS('white-space', 'pre');
+  await page.setViewportSize({ width: 320, height: 650 });
+  expect(await dialog.locator('.execution-body').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await output.textContent()).toBe(original);
+  expect(reads).toBe(1);
+});
+
+test('paused output ignores a pending response and resumes from the last accepted byte', async ({ page }) => {
+  await page.clock.install();
+  const initial = '已启动\n';
+  const start = Buffer.byteLength(initial);
+  const requests = [];
+  let release;
+  await page.route('**/api/taskinfo/run?**', async route => {
+    requests.push(new URL(route.request().url()).searchParams.get('offset'));
+    const index = requests.length;
+    if (index === 2) await new Promise(resolve => { release = resolve; });
+    const content = index === 1 ? initial : index === 2 ? '迟到的内容' : '执行完成';
+    const from = index === 1 ? 0 : start;
+    const next = from + Buffer.byteLength(content);
+    await route.fulfill({ json: { code: 20000, data: {
+      record: { pid: 'job', task_name: '实时日志', status: index > 2 ? 'success' : 'running' },
+      content, start_offset: from, next_offset: next, log_size: next, has_more: false,
+    } } });
+  });
+  await login(page, 'matrix?run=' + runId);
+  const dialog = page.locator('.execution-modal');
+  const output = dialog.locator('.execution-output');
+  await expect(output).toHaveText(initial);
+  await page.clock.fastForward(1600);
+  await expect.poll(() => requests.length).toBe(2);
+  await dialog.getByRole('button', { name: '暂停刷新' }).click();
+  const response = page.waitForResponse('**/api/taskinfo/run?**');
+  release();
+  await (await response).finished();
+  await page.clock.fastForward(5000);
+  await expect(output).toHaveText(initial);
+  expect(requests).toEqual(['tail', String(start)]);
+  await dialog.getByRole('button', { name: '继续刷新' }).click();
+  await expect(output).toHaveText(initial + '执行完成');
+  await page.clock.fastForward(5000);
+  expect(requests).toEqual(['tail', String(start), String(start)]);
 });

@@ -1,13 +1,15 @@
 <template>
   <ModalShell :embedded="embedded" :open="open" :label="title" panel-class="execution-modal" drawer @close="$emit('close')">
       <header class="modal-head execution-head"><h3>{{ title }}</h3>
-        <button class="btn icon-only" title="关闭" @click="$emit('close')">×</button></header>
+        <button class="btn icon-only" title="关闭" aria-label="关闭" @click="$emit('close')">×</button></header>
       <div class="modal-body execution-body">
         <LoadingStatus compact :active="initialLoading" label="正在读取执行详情与日志…" />
         <div v-if="error" class="inline-alert danger">{{ error }} <button class="btn" @click="refresh(true)">重试</button></div>
         <section v-if="record.status" class="workbench-summary" aria-label="执行摘要">
           <div><small>执行结果</small><strong><span class="tag" :class="statusClass(record.status)">{{ statusLabel(record.status) }}</span></strong></div>
-          <div><small>执行耗时</small><strong>{{ elapsed }}</strong></div>
+          <div><small>{{ record.status === 'running' && record.heartbeat ? '执行耗时 · 截至心跳' : '执行耗时' }}</small><strong>{{ elapsed }}</strong></div>
+          <div><small>开始时间 · 北京时间</small><strong>{{ displayDateTime(record.start_time, record.status === 'queued' ? '尚未开始' : '未记录') }}</strong></div>
+          <div><small>触发来源</small><strong>{{ record.source || record.replay_of ? executionSource(record) : '未记录' }}</strong></div>
         </section>
         <section v-if="evidence" class="failure-evidence inline-alert warning" aria-label="故障证据">
           <div class="failure-heading">
@@ -30,6 +32,8 @@
         <div v-if="record.status" class="filter-actions execution-content-tabs" aria-label="执行内容切换">
           <button class="btn" :class="contentView === 'logs' ? 'primary' : ''" :aria-pressed="contentView === 'logs'" @click="contentView='logs'">执行日志</button>
           <button class="btn" :class="contentView === 'outputs' ? 'primary' : ''" :aria-pressed="contentView === 'outputs'" @click="outputsVisited=true;contentView='outputs'">输出文件</button>
+          <button v-if="canCompare" class="btn" :class="{ primary: contentView === 'compare' }" :aria-pressed="contentView === 'compare'"
+            @click="comparisonVisited = true; contentView = 'compare'">历史对比</button>
         </div>
         <details v-if="record.status" class="disclosure">
           <summary>执行与版本信息</summary>
@@ -62,27 +66,28 @@
         </details>
         <p v-if="record.log_truncated" class="hint">保留日志已达到容量上限，后续输出已丢弃。</p>
         <div v-show="contentView === 'logs'" class="execution-comparison" :class="{'has-diagnosis':showDiagnosis}">
-          <div class="execution-log-panel">
-            <p v-if="logUnavailable" class="hint">{{ record.log_cleaned_at ? '日志文件已清理，执行记录和历史摘要仍然保留。' : '日志尚未生成或已超过保留期限。' }}</p>
-            <div v-if="!logUnavailable && (pageStart || historical)" class="filter-actions" aria-label="日志分段导航">
-              <button class="btn" :disabled="initialLoading || inFlight || !pageStart" @click="showPage(0)">日志开头</button>
-              <button class="btn" :disabled="initialLoading || inFlight || !pageStart" @click="showPage(Math.max(0,pageStart-65536))">较早一段</button>
-              <button class="btn" :disabled="initialLoading || inFlight || !historical || offset>=logSize" @click="showPage(offset)">较后一段</button>
-              <button class="btn" :disabled="initialLoading || inFlight" @click="showPage('tail')">最新日志</button>
-            </div>
-            <pre ref="logElement" class="log-pre execution-output" tabindex="0" aria-label="执行日志"><span v-for="part in displayedLog" :key="part.start"
-              :class="{'log-highlight':part.highlight}">{{ part.text }}</span></pre>
-          </div>
+          <ExecutionLogViewer
+            :key="runId || historyRecord?.logid" ref="viewer" :active="contentView === 'logs'"
+            :record="record" :content="content" :page-start="pageStart" :offset="offset" :log-size="logSize"
+            :unavailable="logUnavailable" :historical="historical" :archived="archived"
+            :busy="initialLoading || inFlight" :complete="complete" :paused="paused"
+            :highlights="showDiagnosis ? analysis?.logHighlights : undefined" :evidence="evidence"
+            @page="showPage" @toggle-pause="paused = !paused"
+          />
           <div v-if="diagnosable" v-show="showDiagnosis" class="execution-diagnosis">
             <AiAnalysis :key="runId" ref="analysis" kind="failure" title="AI 分析失败原因" :context="{run_id:runId}"
               :active="contentView === 'logs'" automatic />
           </div>
         </div>
+        <RunComparison v-if="comparisonVisited && canCompare" v-show="contentView === 'compare'"
+          :key="runId" :run-id="runId" :record="record" :runs="runs" :preferred-id="evidence?.previous_success?.run_id" />
         <TaskArtifacts v-if="outputsVisited" v-show="contentView === 'outputs'" :key="runId" :run-id="runId" :status="record.status" />
       </div>
   </ModalShell>
 </template>
 <script setup>
+import ExecutionLogViewer from './ExecutionLogViewer.vue';
+import RunComparison from './RunComparison.vue';
 import ModalShell from './ModalShell.vue';
 import AiAnalysis from './AiAnalysis.vue';
 import TaskArtifacts from './TaskArtifacts.vue';
@@ -92,13 +97,15 @@ import { routeHash } from '../routeLocation';
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
 import { api } from '../api';
 import LoadingStatus from './LoadingStatus.vue';
-import { statusLabel, statusClass, emptyExecutionLog, executionSource } from '../executionLabels';
-const props = defineProps({ embedded: Boolean, runId: { type: String, default: '' }, historyRecord: Object });
+import { canCompareExecution, statusLabel, statusClass, executionSource } from '../executionLabels';
+const props = defineProps({ embedded: Boolean, runId: { type: String, default: '' }, historyRecord: Object, runs: Array });
 const emit = defineEmits(['close', 'run-loaded', 'history-loaded', 'history-error']);
-const record = ref({}), content = ref(''), error = ref(''), logElement = ref(null);
+const record = ref({}), content = ref(''), error = ref(''), viewer = ref(null);
+const comparisonVisited = ref(false), paused = ref(false);
 const evidence = ref(null);
 const analysis = ref(null);
 const archived = ref(false);
+const canCompare = computed(() => !archived.value && canCompareExecution(record.value, props.runId));
 const open = computed(() => Boolean(props.runId || props.historyRecord));
 const title = computed(() => {
   if (archived.value) return `任务日志：${props.historyRecord?.id || ''}`;
@@ -108,67 +115,45 @@ const diagnosable = computed(() => ['failed','timed_out','interrupted'].includes
 const showDiagnosis = computed(() => diagnosable.value && analysis.value?.serviceStatus === 'ready' &&
   analysis.value.$props.context.run_id === props.runId);
 const reason = computed(() => String(record.value.reason || '').trim());
-const elapsed=computed(()=>{const seconds=(timestamp(record.value.end_time)-timestamp(record.value.start_time))/1000;return Number.isFinite(seconds)&&seconds>=0?`${seconds.toFixed(1)} 秒`:'—';});
-const initialLoading = ref(false), contentView=ref('logs'),outputsVisited=ref(false);
-const pageStart=ref(0), logSize=ref(0), logUnavailable=ref(false), historical=ref(false), offset=ref('tail'), inFlight=ref(false);
+const elapsed = computed(() => {
+  const { status, start_time, end_time, heartbeat } = record.value;
+  if (status === 'queued') return '排队中';
+  if (['missed', 'skipped'].includes(status)) return '未启动';
+  const seconds = (timestamp(status === 'running' ? heartbeat : end_time) - timestamp(start_time)) / 1000;
+  if (Number.isFinite(seconds) && seconds >= 0) return `${seconds.toFixed(1)} 秒`;
+  return status === 'running' ? '进行中' : '—';
+});
+const initialLoading = ref(false), contentView = ref('logs'), outputsVisited = ref(false);
+const pageStart = ref(0), logSize = ref(0), logUnavailable = ref(false);
+const historical = ref(false), offset = ref('tail'), inFlight = ref(false);
 let generation = 0;
-const complete=ref(false);
+const complete = ref(false);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-const displayedLog = computed(() => {
-  const status = archived.value && complete.value ? 'success' : record.value.status;
-  const plain = [{ start: 0, text: content.value || emptyExecutionLog(status) }];
-  const highlights = showDiagnosis.value && analysis.value.logHighlights;
-  if (!Array.isArray(highlights) || !highlights.length || !content.value) return plain;
-  const bytes = encoder.encode(content.value);
-  // Re-encoding a replacement character can change offsets, so keep that page plain.
-  if (bytes.length !== offset.value - pageStart.value || content.value.includes('\ufffd')) return plain;
-
-  const parts = [];
-  const append = (start, end, highlight = false) => {
-    if (start < end) parts.push({ start, text: decoder.decode(bytes.subarray(start, end)), highlight });
-  };
-  let cursor = 0;
-  const ranges = highlights.filter(span => Number.isSafeInteger(span?.start) && Number.isSafeInteger(span?.end));
-  for (const span of ranges.sort((a, b) => a.start - b.start)) {
-    const start = span.start - pageStart.value;
-    const end = span.end - pageStart.value;
-    if (start < cursor || end <= start || end > bytes.length) continue;
-    if (start > 0 && bytes[start - 1] !== 10) continue;
-    const newline = bytes.indexOf(10, start);
-    const lineEnd = newline === -1 ? bytes.length : newline;
-    const textEnd = newline !== -1 && bytes[lineEnd - 1] === 13 ? lineEnd - 1 : lineEnd;
-    if (end !== textEnd || (newline === -1 && offset.value < logSize.value)) continue;
-    append(cursor, start);
-    append(start, end, true);
-    cursor = end;
-  }
-  if (!parts.length) return plain;
-  append(cursor, bytes.length);
-  return parts;
-});
-async function applyResult(result, seq) {
+function applyResult(result, seq) {
   if (seq !== generation) return;
-  const output = logElement.value;
-  const atTail = !content.value || (output && output.scrollHeight - output.clientHeight - output.scrollTop <= 2);
   record.value = result.record;
   evidence.value = result.failure_evidence || null;
-  if (!content.value) pageStart.value=result.start_offset;
-  logSize.value=result.log_size; logUnavailable.value=result.log_unavailable;
-  content.value += result.content;
+  if (!content.value) pageStart.value = result.start_offset;
+  logSize.value = result.log_size;
+  logUnavailable.value = result.log_unavailable;
   offset.value = result.next_offset;
-  const encoded=encoder.encode(content.value);
-  if (encoded.length > 256 * 1024) { let start=encoded.length-256*1024;while((encoded[start]&0xc0)===0x80)start++;content.value=decoder.decode(encoded.subarray(start));pageStart.value=offset.value-(encoded.length-start); }
-  error.value = '';
-  complete.value=!['queued','running'].includes(record.value.status) && !result.has_more;
-  await nextTick();
-  if (seq === generation && logElement.value) {
-    if (historical.value) logElement.value.scrollTop = 0;
-    else if (atTail) logElement.value.scrollTop = logElement.value.scrollHeight;
+  if (result.content) {
+    content.value += result.content;
+    const encoded = encoder.encode(content.value);
+    const capacity = 256 * 1024;
+    if (encoded.length > capacity) {
+      let start = encoded.length - capacity;
+      while ((encoded[start] & 0xc0) === 0x80) start++;
+      content.value = decoder.decode(encoded.subarray(start));
+      pageStart.value = offset.value - (encoded.length - start);
+    }
   }
+  error.value = '';
+  complete.value = !['queued', 'running'].includes(record.value.status) && !result.has_more;
 }
 async function refresh(manual=false) {
-  if (!open.value || inFlight.value || historical.value && manual!==true || document.visibilityState === 'hidden') return;
+  if (!open.value || inFlight.value || ((historical.value || paused.value) && manual !== true) || document.visibilityState === 'hidden') return;
   inFlight.value = true;
   const seq = generation;
   const history = props.historyRecord;
@@ -176,7 +161,9 @@ async function refresh(manual=false) {
   try {
     if (!archived.value) {
       try {
-        await applyResult(await api.execution(props.runId, offset.value), seq);
+        const result = await api.execution(props.runId, offset.value);
+        if (paused.value && !manual) return;
+        applyResult(result, seq);
         if (seq === generation && history && opening) emit('run-loaded', props.runId);
         return;
       } catch (err) {
@@ -198,12 +185,18 @@ async function refresh(manual=false) {
     }
     return false;
   }
-  finally { if (seq === generation) {inFlight.value = false;initialLoading.value = false;} }
+  finally {
+    if (seq === generation) {
+      inFlight.value = false;
+      initialLoading.value = false;
+    }
+  }
 }
 function showPage(position) {
   generation++;
   inFlight.value = false;
   complete.value = false;
+  paused.value = false;
   historical.value = position !== 'tail';
   offset.value = position;
   content.value = '';
@@ -217,17 +210,35 @@ async function openEvidenceLog() {
   if (Number.isInteger(position)) await showPage(position);
   else if (historical.value) await showPage('tail');
   await nextTick();
-  if (props.runId === id) logElement.value?.focus();
+  if (props.runId === id) viewer.value?.focusEvidence();
 }
 watch([() => props.runId, () => props.historyRecord], () => {
-  contentView.value='logs';outputsVisited.value=false;
-  generation++; inFlight.value=false;complete.value=false; offset.value = 'tail'; historical.value=false; pageStart.value=0;logSize.value=0;logUnavailable.value=false; content.value = ''; record.value = {}; error.value = '';
+  contentView.value = 'logs';
+  outputsVisited.value = false;
+  comparisonVisited.value = false;
+  paused.value = false;
+  generation++;
+  inFlight.value = false;
+  complete.value = false;
+  offset.value = 'tail';
+  historical.value = false;
+  pageStart.value = 0;
+  logSize.value = 0;
+  logUnavailable.value = false;
+  content.value = '';
+  record.value = {};
+  error.value = '';
   evidence.value = null;
   archived.value = !props.runId;
   initialLoading.value = open.value;
   if (open.value) refresh();
 }, { immediate: true });
-useRefreshLoop({load:refresh,enabled:()=>open.value && !historical.value && !complete.value && (!props.historyRecord || !error.value),interval:1500,immediate:false});
+useRefreshLoop({
+  load: refresh,
+  enabled: () => open.value && !paused.value && !historical.value && !complete.value && (!props.historyRecord || !error.value),
+  interval: 1500,
+  immediate: false,
+});
 onUnmounted(() => { generation++; });
 </script>
 
@@ -243,7 +254,42 @@ onUnmounted(() => { generation++; });
 .failure-reference { color: var(--brand-strong); }
 .execution-version { display: grid; gap: 6px; overflow-wrap: anywhere; }
 .execution-version h4, .execution-version p { margin: 0; }
-.log-highlight { color: var(--danger); }
+.execution-head { flex-direction: row; align-items: center; }
+.execution-head h3 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.execution-head .icon-only { flex: none; }
+.execution-body > .workbench-summary {
+  grid-template-columns: 1fr 1fr 1.4fr 1fr; gap: 0; padding: 14px 4px; border: 0;
+  margin-bottom: 12px; font-variant-numeric: tabular-nums;
+}
+.workbench-summary > div { padding: 0 16px; gap: 6px; align-content: start; }
+.workbench-summary > div + div { border-left: 1px solid var(--line); }
+.execution-body > .execution-content-tabs {
+  gap: 16px; margin: 0 0 8px; border-bottom: 1px solid var(--line); padding-top: 4px;
+}
+.execution-content-tabs .btn {
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 2px 9px;
+  background: transparent; color: var(--muted-strong); font-weight: 600; min-height: 36px; transition: none;
+}
+.execution-content-tabs .btn.primary { border-bottom-color: var(--brand); color: var(--brand-strong); }
+.execution-content-tabs .btn:hover:not(:disabled) { color: var(--brand-strong); background: transparent; box-shadow: none; }
+.execution-content-tabs .btn.primary:hover:not(:disabled) { background: transparent; }
+.execution-body > .disclosure { margin-bottom: 10px; border-color: transparent; background: transparent; }
+.execution-body > .disclosure[open] { border-color: var(--line); }
+.execution-body > .disclosure summary { padding: 6px 0; color: var(--muted-strong); }
+.execution-body > .disclosure[open] summary { padding-inline: 12px; }
+.execution-body > .disclosure summary:focus-visible { outline-offset: -2px; }
+.execution-body > .failure-evidence, .execution-body > .execution-reason { margin-bottom: 8px; }
+@container (max-width: 660px) {
+  .execution-body > .workbench-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
+  .workbench-summary > div { padding: 0 10px; }
+  .workbench-summary > div:nth-child(3) { border: 0; }
+  .workbench-summary strong { font-size: 13px; }
+  .execution-body > .execution-content-tabs { gap: 8px; }
+  .execution-content-tabs .btn { font-size: 13px; }
+}
+@media (max-width: 600px) {
+  .execution-body { padding: 12px; }
+}
 @media (max-width: 520px) {
   .failure-facts div { grid-template-columns: 1fr; gap: 1px; }
 }

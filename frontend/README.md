@@ -63,6 +63,13 @@ npm.cmd run dev
 - 切换规则时会暂存各类策略的输入，保存时只应用当前策略的修改。点击底部变更项数可核对修改前后的内容。
 - 保存反馈区分调度器已应用、待应用和生效失败。版本冲突会保留草稿，重新加载前需确认放弃修改。只有读取成功后才会替换草稿。
 
+### 任务执行与日志排查
+
+- “执行记录”按结束时间查询，每次最多 93 天。可以逐项移除生效的条件，或撤销未提交的筛选草稿。从图表进入时，移除单个条件保留原有精确时间段，点击“搜索”则按整日查询。
+- 打开一条执行的“详情”可查找当前段的原文，使用 Enter 和 Shift + Enter 向后或向前定位。点“异常关键词”可查找常见错误、超时等字样。关键词只提供排查线索，执行结果以摘要为准。查找不区分大小写，最多标出前 500 处。复制本段会保留日志原文。
+- 运行中的日志按字节继续读取，向上滚动后会提示新输出。点击“暂停刷新”可固定当前内容，点击“继续刷新”从上次读取的位置接着显示。暂停刷新不会暂停任务。在线日志保留最近 256 KiB 阅读缓冲，可通过分段导航查看更早的输出。
+- 已结束的正式执行可在“历史对比”中选择同一任务的近期记录。优先选用故障证据中的同版本成功记录，其次选择较早的成功执行。对比只使用已有执行列表或按需查询最近 50 条记录。试运行和仅保留日志的旧记录不参与对比，缺失值不推断为差异。
+
 ### 回归检查
 
 修改公共样式后，分别检查亮色、深色、宽屏和窄屏。项目的 Playwright 默认配置通过临时服务和隔离测试数据验证页面，需要先构建前端。
@@ -70,6 +77,7 @@ npm.cmd run dev
 ```powershell
 npm.cmd test
 npm.cmd run build
+npx.cmd playwright test tests/log-filter-layout.spec.js tests/execution-layout.spec.js tests/execution-prefetch.spec.js tests/execution-comparison.spec.js tests/failure-evidence.spec.js
 npx.cmd playwright test tests/dialog-layout.spec.js tests/task-description.spec.js tests/schedule-recovery.spec.js
 npx.cmd playwright test tests/task-workspace.spec.js tests/task-scheduling.spec.js tests/workflow.spec.js tests/ui-refinement.spec.js
 npx.cmd playwright test tests/dashboard-insights.spec.js tests/dashboard-trend.spec.js tests/dashboard-stability.spec.js tests/dashboard-workspace.spec.js tests/dashboard-resource-peak.spec.js tests/dashboard-resource-layout.spec.js tests/ui-refinement.spec.js
