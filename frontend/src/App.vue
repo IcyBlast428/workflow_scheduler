@@ -915,7 +915,12 @@ function openTaskHistory(record) {
   window.location.hash=routeHash('taskLogs',{taskid:record.pid,scope:'all',start:end<dates.start?end:dates.start,end:end<dates.start?end:dates.end});
 }
 function openMatrixLogs(record) {
-  window.location.hash=routeHash('taskLogs',{taskid:record.pid,taskname:'',state:'',scope:record.scope || 'online',start:record.start_time.slice(0,10),end:record.end_time.slice(0,10),from:record.query_start,to:record.query_end});
+  // A bucket can end at midnight, while its inclusive query ends on the previous day.
+  const { query_start: from, query_end: to } = record;
+  window.location.hash = routeHash('taskLogs', {
+    taskid: record.pid, scope: record.scope || 'online', from, to,
+    start: (from || record.start_time).slice(0, 10), end: (to || record.end_time).slice(0, 10),
+  });
 }
 function showFilteredTasks(status) {
   window.location.hash = routeHash('tasks', { overview: status || 'all' });

@@ -63,6 +63,13 @@ npm.cmd run dev
 - 切换规则时会暂存各类策略的输入，保存时只应用当前策略的修改。点击底部变更项数可核对修改前后的内容。
 - 保存反馈区分调度器已应用、待应用和生效失败。版本冲突会保留草稿，重新加载前需确认放弃修改。只有读取成功后才会替换草稿。
 
+### 最近结果与当日轨迹
+
+- “最近结果”从在线和归档历史中为每个任务取最近 10 或 25 次已结束的执行，序号 1 在底部。同一行的不同任务可能在不同时间完成。按名称、编号或分类筛选后，勾选“仅看有失败或超时的任务”仍会保留这些任务的完整结果列，方便观察恢复情况。
+- “失败与超时”按失败和超时合计次数排序。每行的分母是该任务的实际记录数，空格不计入。点击列表项定位该任务最近一次失败或超时。宽屏下任务较少时，旁边的“最近一次执行”可查看最新结果。用方向键在矩阵中移动，Home 和 End 跳到首列和末列，Enter 查看详情，Esc 收起提示。浏览期间有新结果时可点“更新图表”。
+- “当日轨迹”按北京时间查看最近 90 天的在线记录。概览按日期、时间范围、分类和搜索词统计。“仅看异常”只收窄下方图表和轨迹，包含失败、超时、中断、跳过、错过调度及未知状态，取消单独展示。“定位异常任务”可循环定位各任务最近一个有异常的小时。
+- 二维时间图每页 50 个任务，表头统计当前筛选范围内所有页的每小时异常次数。格内默认显示记录数，勾选“仅看异常”后显示异常次数。点击查看代表记录，同小时优先显示失败或超时。数据合并时，整片按最后完成时间筛选和归入小时，查看日志仍使用该片的精确起止范围。三维矩阵支持悬停预览和 Alt 拖动。
+
 ### 任务执行与日志排查
 
 - “执行记录”按结束时间查询，每次最多 93 天。可以逐项移除生效的条件，或撤销未提交的筛选草稿。从图表进入时，移除单个条件保留原有精确时间段，点击“搜索”则按整日查询。
@@ -77,6 +84,7 @@ npm.cmd run dev
 ```powershell
 npm.cmd test
 npm.cmd run build
+npx.cmd playwright test tests/matrix-workspace.spec.js tests/matrix-scale.spec.js tests/recent-interactions.spec.js tests/timeline-interactions.spec.js
 npx.cmd playwright test tests/log-filter-layout.spec.js tests/execution-layout.spec.js tests/execution-prefetch.spec.js tests/execution-comparison.spec.js tests/failure-evidence.spec.js
 npx.cmd playwright test tests/dialog-layout.spec.js tests/task-description.spec.js tests/schedule-recovery.spec.js
 npx.cmd playwright test tests/task-workspace.spec.js tests/task-scheduling.spec.js tests/workflow.spec.js tests/ui-refinement.spec.js

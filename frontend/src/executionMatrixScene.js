@@ -9,10 +9,14 @@ export function moveCamera(camera, button, dx, dy) {
   if (button === 1) { camera.x += dx; camera.y += dy; }
 }
 export function layoutTasks(tasks) {
-  const groups = [], positions = new Map();
+  const groups = [], positions = new Map(), byName = new Map();
   for (const task of [...tasks].sort((a,b) => a.group.localeCompare(b.group) || a.pid.localeCompare(b.pid))) {
-    let group = groups.find(g => g.name === task.group);
-    if (!group) { group = { name: task.group, tasks: [] }; groups.push(group); }
+    let group = byName.get(task.group);
+    if (!group) {
+      group = { name: task.group, tasks: [] };
+      byName.set(task.group, group);
+      groups.push(group);
+    }
     group.tasks.push(task);
   }
   let x = 0, depth = 1;
@@ -82,8 +86,10 @@ export function createMatrixScene(canvas, onSelect, options = {}) {
   const safeCamera = value => Object.fromEntries(Object.entries(defaultCamera()).map(([key, fallback]) => [key, Number.isFinite(value?.[key]) ? (key==='zoom' ? clamp(value[key],.4,3) : value[key]) : fallback]));
   let camera = safeCamera(options.camera), data = null, selected = '', selectedKey = '', focused = false, frame = 0, hits = [], drag = null, suppressMenu = false;
   let width=1, height=1;
+  let hoverFrame = 0, pointer = null, hovered = null;
   function schedule() { if (!frame) frame = requestAnimationFrame(draw); }
   function draw() {
+    clearHover();
     frame=0; hits=[];
     if (!data || !width || !ctx) return;
     const style = getComputedStyle(canvas);
@@ -152,12 +158,45 @@ export function createMatrixScene(canvas, onSelect, options = {}) {
       labels.push({x,y,tw});ctx.save();ctx.globalAlpha=.95;ctx.fillStyle=colors.label;ctx.fillRect(x-tw/2,y-13,tw,22);ctx.strokeStyle=colors.line;ctx.strokeRect(x-tw/2,y-13,tw,22);ctx.fillStyle=colors.ink;ctx.textAlign='center';ctx.fillText(text,x,y+2);ctx.restore();
     });
   }
+  // Draw order is back to front. A translucent reference plane must not hide a record.
+  function pick({clientX, clientY}) {
+    const rect = canvas.getBoundingClientRect();
+    const point = [clientX - rect.left, clientY - rect.top];
+    let plane = null;
+    for (let i = hits.length - 1; i >= 0; i--) {
+      const hit = hits[i];
+      if (!inside(point, hit.v)) continue;
+      if (hit.value.key) return hit.value;
+      plane ??= hit.value;
+    }
+    return plane;
+  }
+  function clearHover() {
+    if (hoverFrame) cancelAnimationFrame(hoverFrame);
+    hoverFrame = 0;
+    pointer = null;
+    if (hovered) options.onHover(null);
+    hovered = null;
+  }
+  function preview() {
+    hoverFrame = 0;
+    const hit = pick(pointer);
+    if (hit === hovered) return;
+    hovered = hit;
+    options.onHover(hit, pointer);
+  }
   function down(e) {
+    clearHover();
     suppressMenu=e.altKey&&e.button===2;
     if(e.altKey){e.preventDefault();canvas.setPointerCapture(e.pointerId);}
     drag={id:e.pointerId,button:e.button,alt:e.altKey,x:e.clientX,y:e.clientY,startX:e.clientX,startY:e.clientY};
   }
   function move(e) {
+    if (!drag && options.onHover && e.pointerType !== 'touch') {
+      pointer = e;
+      if (!hoverFrame) hoverFrame = requestAnimationFrame(preview);
+      return;
+    }
     if(!drag||drag.id!==e.pointerId||!drag.alt) return;
     moveCamera(camera,drag.button,e.clientX-drag.x,e.clientY-drag.y);
     camera.x=clamp(camera.x,-width,width);camera.y=clamp(camera.y,-height,height);
@@ -166,18 +205,18 @@ export function createMatrixScene(canvas, onSelect, options = {}) {
   function up(e) {
     if(!drag||drag.id!==e.pointerId) return;
     if(!drag.alt&&drag.button===0&&Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY)<5) {
-      const rect=canvas.getBoundingClientRect(),p=[e.clientX-rect.left,e.clientY-rect.top];
-      // Reference planes are translucent; let visible execution pieces be selected through them.
-      const candidates=[...hits].reverse().filter(h=>inside(p,h.v));
-      const hit=candidates.find(h=>h.value.key)||candidates[0];if(hit) onSelect(hit.value);
+      const hit = pick(e);
+      if (hit) onSelect(hit);
     }
     options.onCamera?.({...camera});
     drag=null;
     if(canvas.hasPointerCapture(e.pointerId))canvas.releasePointerCapture(e.pointerId);
   }
   const menu=e=>{if(e.altKey||suppressMenu)e.preventDefault();};
-  const cancel=()=>{drag=null;};
-  canvas.addEventListener('pointerdown',down);canvas.addEventListener('pointermove',move);canvas.addEventListener('pointerup',up);canvas.addEventListener('pointercancel',cancel);canvas.addEventListener('lostpointercapture',cancel);canvas.addEventListener('contextmenu',menu);
+  const cancel = () => { drag = null; clearHover(); };
+  const handlers = { pointerdown: down, pointermove: move, pointerup: up, pointercancel: cancel,
+    pointerleave: cancel, lostpointercapture: cancel, contextmenu: menu };
+  for (const [event, handler] of Object.entries(handlers)) canvas.addEventListener(event, handler);
   const resize=new ResizeObserver(()=>{const rect=canvas.getBoundingClientRect();width=rect.width;height=rect.height;const dpr=Math.min(2,window.devicePixelRatio||1);canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);ctx?.setTransform(dpr,0,0,dpr,0,0);schedule();});resize.observe(canvas);
   const themeObserver = new MutationObserver(schedule);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
@@ -187,6 +226,12 @@ export function createMatrixScene(canvas, onSelect, options = {}) {
     setCamera(value){camera=safeCamera(value);schedule();},
     restore(){camera=defaultCamera();options.onCamera?.({...camera});schedule();},
     keyboard(e){if(!e.altKey)return;const moves={ArrowRight:[0,25,0],ArrowLeft:[0,-25,0],ArrowUp:[0,0,-20],ArrowDown:[0,0,20],'+':[2,20,0],'-':[2,-20,0]};if(moves[e.key]){e.preventDefault();moveCamera(camera,...moves[e.key]);options.onCamera?.({...camera});schedule();}},
-    dispose(){resize.disconnect();themeObserver.disconnect();cancelAnimationFrame(frame);for(const [event,handler] of [['pointerdown',down],['pointermove',move],['pointerup',up],['pointercancel',cancel],['lostpointercapture',cancel],['contextmenu',menu]])canvas.removeEventListener(event,handler);}
+    dispose() {
+      clearHover();
+      resize.disconnect();
+      themeObserver.disconnect();
+      cancelAnimationFrame(frame);
+      for (const [event, handler] of Object.entries(handlers)) canvas.removeEventListener(event, handler);
+    }
   };
 }

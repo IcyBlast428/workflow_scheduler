@@ -23,6 +23,8 @@ try {
     const script = compileScript(descriptor, { id: name });
     const source = script.content
       .replace("import AiAnalysis from './AiAnalysis.vue';", 'const AiAnalysis = {render:()=>null};')
+      .replace("import MatrixTooltip from './MatrixTooltip.vue';", 'const MatrixTooltip = {render:()=>null};')
+      .replace("'../recentMatrixData.js'", "'../src/recentMatrixData.js'")
       .replace("'../api'", JSON.stringify(mockPath.href))
       .replace("'../composables/useRefreshLoop.js'", "'../src/composables/useRefreshLoop.js'")
       .replace("'../workspacePreferences.js'", "'../src/workspacePreferences.js'")

@@ -7,6 +7,7 @@ export function writePreference(key, value) {
 }
 export function mergeMatrixSnapshot(previous, incoming) {
   if (!incoming.incremental || !previous || incoming.date !== previous.date) return incoming;
+  if (!incoming.records.length && !incoming.removed?.length) return { ...incoming, records: previous.records };
   const records = new Map(previous.records.map(row => [row.key, row]));
   for (const key of incoming.removed || []) records.delete(key);
   for (const row of incoming.records) records.set(row.key, row);
