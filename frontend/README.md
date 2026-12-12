@@ -37,7 +37,13 @@ npm.cmd run dev
 
 四个统计入口均按任务计数。同一任务可能同时有活动实例和上次执行异常。调度分布只使用互斥的启用、暂停、停止或未启用、配置异常四类。接口中的 `running` 表示调度已启用，活动实例看 `pending`。缺少分类或合计与任务总数不符时隐藏分布图。
 
-上次更新显示最近一次成功收到总览响应的业务时间。资源图遇到采样缺口时同时断开曲线与填充，选中时段展示当时运行的任务，时间重合不能说明任务引起了突增。
+总览通过一次 `compact=true&resource_history=true&insights=true` 请求更新。上次更新显示本次快照的业务时间，旧版服务未提供快照时间时使用成功收到响应的时间。旧接口不返回 `insights` 时只展示原有模块。统计暂不可用时显示提示或短横线，避免误报为零。
+
+- 执行趋势按上海时间的结束时刻计算，包含前 23 个完整小时与本小时。失败包含超时，取消、跳过等归入其他。点击柱子或用左右键选择后回车，可以查看对应整点至该小时最后一微秒的在线和归档记录。趋势和最近执行分别缓存 10 秒，前者在跨整点时更新。
+- 异常任务沿用任务列表的最近结果口径，可能早于图表范围。最多预览 4 个任务，超过 32 个异常任务时只核对 32 个候选，优先覆盖最近完成的任务。只有唯一的最新正式执行与记录的状态码一致时才提供日志链接，否则打开任务详情。全部异常可从统计卡或列表入口查看。
+- 最近执行合并在线和归档历史，最多显示 4 条，点击后再按执行编号或历史主键读取日志。即将执行从同一份调度快照取时间最早的 4 个已启用任务，每个任务只展示下一次，忽略过期时间和无效配置。
+
+资源图遇到采样缺口时同时断开曲线与填充，选中时段展示当时运行的任务，时间重合不能说明任务引起了突增。
 
 ### 回归检查
 
@@ -46,5 +52,5 @@ npm.cmd run dev
 ```powershell
 npm.cmd test
 npm.cmd run build
-npx.cmd playwright test tests/dashboard-stability.spec.js tests/dashboard-workspace.spec.js tests/dashboard-resource-peak.spec.js tests/dashboard-resource-layout.spec.js tests/ui-refinement.spec.js
+npx.cmd playwright test tests/dashboard-insights.spec.js tests/dashboard-trend.spec.js tests/dashboard-stability.spec.js tests/dashboard-workspace.spec.js tests/dashboard-resource-peak.spec.js tests/dashboard-resource-layout.spec.js tests/ui-refinement.spec.js
 ```

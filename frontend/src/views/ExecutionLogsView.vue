@@ -56,7 +56,7 @@
         </div>
       </div>
       <p v-if="taskLogs.hasDraft" class="record-filter-note hint" role="status">筛选条件尚未应用</p>
-      <p v-if="matrixRangeText" class="record-filter-note matrix-log-note hint">矩阵时间段 {{ matrixRangeText }}</p>
+      <p v-if="matrixRangeText" class="record-filter-note matrix-log-note hint">结束时间段 {{ matrixRangeText }}</p>
       <p v-if="taskLogs.refreshError" class="record-filter-note hint" role="status">{{ taskLogs.refreshError }}</p>
     </form>
     <LoadingStatus compact class="table-progress" :active="taskLogs.loading && taskLogs.rows.length > 0" label="正在更新执行记录…" />

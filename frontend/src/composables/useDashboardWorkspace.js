@@ -15,6 +15,7 @@ export function useDashboardWorkspace({
     updatedAt: '',
     error: '',
     summary: {},
+    insights: null,
     cpu_timeline: {},
   });
   const dashboard = reactive(initialState());
@@ -35,12 +36,13 @@ export function useDashboardWorkspace({
     const current = ++serial;
     dashboard.error = '';
     try {
-      const data = await api.dashboard({compact: true, resource_history: true});
+      const data = await api.dashboard({compact: true, resource_history: true, insights: true});
       if (current !== serial) return;
       dashboard.loaded = true;
-      dashboard.updatedAt = displayDateTime(new Date().toISOString());
+      dashboard.updatedAt = displayDateTime(data.insights?.as_of || new Date().toISOString());
       markBackendHealthy();
       dashboard.summary = data.summary || {};
+      dashboard.insights = data.insights || null;
       dashboard.cpu_timeline = data.cpu_timeline || {};
       return true;
     } catch (error) {

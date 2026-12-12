@@ -4,6 +4,9 @@
     <div v-if="dashboard.error" class="error-state" role="alert">{{ dashboard.error }}</div>
     <template v-if="!dashboard.error || dashboard.loaded">
       <DashboardSummary :loaded="dashboard.loaded" :summary="dashboard.summary" @tasks="$emit('tasks', $event)" />
+      <DashboardInsights v-if="dashboard.insights" :insights="dashboard.insights" :summary="dashboard.summary"
+        @record="$emit('record', $event)" @detail="$emit('detail', $event)"
+        @tasks="$emit('tasks', $event)" @logs="$emit('logs', $event)" />
       <div class="dashboard-panels" :class="{ 'with-distribution': hasDistribution }">
         <ResourcePeakReview
           :metrics="dashboard.cpu_timeline"
@@ -19,6 +22,7 @@
 <script setup>
 import { computed } from 'vue';
 import DashboardSummary from '../components/DashboardSummary.vue';
+import DashboardInsights from '../components/DashboardInsights.vue';
 import ScheduleDistribution from '../components/ScheduleDistribution.vue';
 import LoadingStatus from '../components/LoadingStatus.vue';
 import ResourcePeakReview from '../components/ResourcePeakReview.vue';
@@ -26,7 +30,7 @@ import ResourcePeakReview from '../components/ResourcePeakReview.vue';
 const props = defineProps({
   dashboard: { type: Object, required: true },
 });
-defineEmits(['tasks', 'execution']);
+defineEmits(['tasks', 'execution', 'record', 'detail', 'logs']);
 
 // Older snapshots can lack the breakdown. Do not show missing counts as zeros.
 const hasDistribution = computed(() => {

@@ -222,7 +222,8 @@
         </div>
 
         <template v-if="view === 'dashboard'">
-          <DashboardView :dashboard="dashboard" @tasks="showFilteredTasks" @execution="openExecution" />
+          <DashboardView :dashboard="dashboard" @tasks="showFilteredTasks" @execution="openExecution"
+            @record="openHistoryRecord" @detail="detailPid = $event" @logs="openDashboardLogs" />
         </template>
 
         <template v-else-if="['matrix','taskLogs','queue'].includes(view)">
@@ -232,7 +233,7 @@
             :confirm="requestConfirm"
             :selected-tab="view==='taskLogs'?'logs':view==='queue'?'queue':matrixTab"
             @select="selectExecutionTab"
-            @record="openMatrixRecord"
+            @record="openHistoryRecord"
             @history="openTaskHistory"
             @task="detailPid = $event"
             @execution="openExecution"
@@ -818,7 +819,18 @@ function syncRoute() {
   values.run = executionRunId.value;
   if (view.value === 'taskLogs') Object.assign(values, logRouteValues());
   const hash = routeHash(view.value, values);
-  if (hash !== window.location.hash) window.history.pushState(null, '', hash);
+  if (hash !== window.location.hash) {
+    const dashboard = current.view === 'dashboard' && view.value === 'dashboard';
+    if (dashboard && (current.pid || current.run) && !values.pid && !values.run) {
+      // Closing an overlay must not put the just-closed run behind the Back button.
+      // A direct link has no known return entry, so keep the user on this page.
+      if (window.history.state?.dashboardReturn === hash) window.history.back();
+      else window.history.replaceState(null, '', hash);
+    } else {
+      const origin = dashboard && !current.pid && !current.run ? { dashboardReturn: window.location.hash } : null;
+      window.history.pushState(origin, '', hash);
+    }
+  }
   acceptedHash = hash;
 }
 function logRouteValues() {
@@ -864,8 +876,19 @@ function selectExecutionTab(tab) {
   const hash=tab==='logs'?routeHash('taskLogs',logRouteValues()):routeHash('matrix',{tab});
   if(hash!==window.location.hash)window.location.hash=hash;
 }
-function openMatrixRecord(record) {
+function openHistoryRecord(record) {
   openTaskLog({id:record.pid,name:record.name,logid:record.run_id,datetime:record.query_end || record.end_time});
+}
+function openDashboardLogs(hour) {
+  if (!hour) {
+    window.location.hash = routeHash('taskLogs', { ...recentDates(), scope: 'all' });
+    return;
+  }
+  const day = hour.slice(0, 10);
+  // The history endpoint accepts inclusive end times, down to microseconds.
+  window.location.hash = routeHash('taskLogs', {
+    scope: 'all', start: day, end: day, from: hour, to: hour.slice(0, 13) + ':59:59.999999',
+  });
 }
 function openTaskHistory(record) {
   const dates=recentDates();

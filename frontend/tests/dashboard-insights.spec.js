@@ -1,0 +1,129 @@
+import { expect, test } from '@playwright/test';
+
+const pid = 'acceptance__slow';
+const failure = { pid, name: '入库检查', run_id: 'b'.repeat(32), last_status: -9, end_time: '2026-11-02 21:20:18.900018' };
+const recent = { ...failure, pid: 'old-job', name: '月报归档', run_id: 'old-id', last_status: 0 };
+const reply = data => ({ json: { code: 20000, data } });
+const fixture = () => ({
+  summary: { total: 3, running: 2, paused: 0, stopped: 0, invalid: 1, pending: 0, failed_jobs: 1 },
+  cpu_timeline: {},
+  insights: {
+    as_of: '2026-11-03 21:41:00',
+    failures: [failure],
+    recent: [recent, failure],
+    upcoming: [{ pid, name: '入库检查', next_run_time: '2026-11-03 22:00:00' }],
+    trend: Array.from({ length: 24 }, (_, i) => ({
+      hour: new Date(Date.UTC(2026, 10, 2, 22 + i)).toISOString().slice(0, 19).replace('T', ' '),
+      success: (i * 7) % 11, failed: i % 4 === 0 ? 1 : 0, other: i === 21 ? 1 : 0,
+    })),
+  },
+});
+
+async function login(page, data) {
+  const requests = [];
+  await page.route('**/api/taskinfo/dashboard*', route => {
+    requests.push(new URL(route.request().url()).searchParams);
+    return route.fulfill(reply(data));
+  });
+  await page.goto('/#dashboard');
+  await page.getByLabel('用户名', { exact: true }).fill('admin');
+  await page.getByLabel('密码', { exact: true }).fill('browser-test-password');
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(page.locator('.dashboard-summary')).toHaveAttribute('aria-busy', 'false');
+  expect(requests[0].get('insights')).toBe('true');
+  expect(requests[0].get('compact')).toBe('true');
+}
+
+test('dashboard opens the verified failure and preserves the archived execution timestamp', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 970 });
+  const calls = [];
+  await page.route('**/api/taskinfo/run?**', route => {
+    calls.push(new URL(route.request().url()).searchParams.get('run_id'));
+    return route.fulfill(reply({
+      record: { pid, run_id: failure.run_id, task_name: failure.name, status: 'timed_out' },
+      content: '本次执行超时', start_offset: 0, next_offset: 0, log_size: 0, has_more: false,
+    }));
+  });
+  await page.route('**/api/taskinfo/taskLogDetail?**', route => route.fulfill(reply('归档正文')));
+  await login(page, fixture());
+  const entry = page.getByRole('region', { name: '异常任务' }).getByRole('button', { name: /查看日志/ });
+  await expect(entry).toContainText('11-02 21:20:18');
+  await expect(page.getByRole('region', { name: '即将执行' })).toContainText('今天 22:00:00');
+  await expect(page.getByRole('region', { name: '即将执行' })).toContainText('约 19 分钟后');
+  await page.screenshot({ path: 'test-results/dashboard-activity.png' });
+  await entry.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('执行日志', { exact: true })).toHaveText('本次执行超时');
+  expect(calls).toEqual([failure.run_id]);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(/#dashboard$/);
+
+  const request = page.waitForRequest('**/api/taskinfo/taskLogDetail?**');
+  await page.getByRole('button', { name: /月报归档/ }).click();
+  expect(Object.fromEntries(new URL((await request).url()).searchParams)).toMatchObject({
+    pid: recent.pid, id: recent.run_id, end_time: recent.end_time,
+  });
+  await expect(dialog.getByLabel('执行日志', { exact: true })).toHaveText('归档正文');
+});
+
+test('unmatched failures and upcoming plans open task details without guessing a run on mobile', async ({ page }) => {
+  const data = fixture();
+  const longName = '采购数据合并'.repeat(14);
+  data.insights.failures = [{ ...failure, name: longName, run_id: '', end_time: '' }];
+  data.insights.upcoming[0].name = longName;
+  data.insights.recent[0] = { ...recent, name: longName };
+  const runs = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/taskinfo/run') runs.push(request.url()); });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await login(page, data);
+  await expect(page.locator('.failure')).toContainText('查看任务');
+  await page.locator('.dashboard-insights').screenshot({ path: 'test-results/dashboard-activity-mobile.png' });
+  for (const selector of ['.failure', '.schedule']) {
+    const entry = page.locator('.dashboard-insights ' + selector);
+    const detail = page.waitForRequest('**/api/taskinfo/detail?**');
+    await entry.click();
+    expect(new URL((await detail).url()).searchParams.get('pid')).toBe(pid);
+    await expect(page.getByRole('dialog', { name: /任务详情/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  }
+  expect(runs).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('button', { name: /配置异常.*查看列表/ }).click();
+  await expect(page.getByLabel('任务状态', { exact: true })).toHaveValue('invalid');
+});
+
+test('partial data shows unavailable counts and leaves schedules and resource review usable', async ({ page }) => {
+  const data = fixture();
+  data.summary.failed_jobs = null;
+  Object.assign(data.insights, { failures: null, recent: null, trend: null });
+  await login(page, data);
+  await expect(page.locator('.metric-card.failed_jobs strong')).toHaveText('—');
+  await expect(page.getByText('暂时无法读取执行趋势')).toBeVisible();
+  await expect(page.getByText('暂时无法读取异常任务')).toBeVisible();
+  await expect(page.getByText('暂时无法读取最近执行')).toBeVisible();
+  await expect(page.getByRole('region', { name: '资源使用' })).toBeVisible();
+  await page.getByRole('button', { name: '已启用的任务' }).click();
+  await expect(page.getByLabel('任务状态', { exact: true })).toHaveValue('enabled');
+});
+
+test('closing an execution restores its entry and Back skips the closed drawer', async ({ page }) => {
+  await page.route('**/api/taskinfo/run?**', route => route.fulfill(reply({
+    record: { pid, run_id: failure.run_id, task_name: failure.name, status: 'timed_out' },
+    content: '超时', start_offset: 0, next_offset: 0, log_size: 0, has_more: false,
+  })));
+  await login(page, fixture());
+  await page.getByRole('button', { name: '异常列表', exact: false }).click();
+  await expect(page.getByLabel('任务状态', { exact: true })).toHaveValue('failed');
+  await page.getByRole('button', { name: '总览', exact: true }).click();
+  const entry = page.locator('.dashboard-insights .failure');
+  await entry.click();
+  await expect(page).toHaveURL(new RegExp('dashboard\\?run=' + failure.run_id));
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/#dashboard$/);
+  await expect(entry).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL(/#tasks\?overview=failed/);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});

@@ -12,6 +12,7 @@ from flask import request, g
 from flask_restful import Resource
 from app.bootstrap.core import aps_start, call_task_once, kill_process
 from app.bootstrap.database import GaussDB
+from app.bootstrap.dashboard_insights import DashboardInsights
 from app.bootstrap.global_vars import TASK_DIR, error_msg, ignores, runnings, success_msg
 from app.bootstrap.schedule_config import load_schedule, preview_schedule, resolve_task_spec, save_schedule, set_schedule_enabled
 from app.bootstrap.system_metrics import cpu_monitor_current, cpu_monitor_snapshot, recent_task_starts
@@ -156,7 +157,7 @@ def _failure_totals():
             _failure_totals_expiry = time.monotonic() + 60
         return dict(_failure_totals_cache)
 
-def _load_job_stats(last_status_only=False, pids=None):
+def _load_job_stats(last_status_only=False, pids=None, *, report_unavailable=False):
     if pids is not None and not pids:
         return {}
     try:
@@ -167,6 +168,9 @@ def _load_job_stats(last_status_only=False, pids=None):
                 query += ' WHERE pid IN (' + ','.join('?' for _ in pids) + ')'
             rows = db.execute_query_sql(query, return_json=True, params=pids)
     except Exception:
+        if report_unavailable:
+            logging.getLogger(__name__).warning('Dashboard job status unavailable', exc_info=True)
+            return None
         return {}
     if not last_status_only and rows:
         try:
@@ -395,7 +399,9 @@ class Dashboard(Resource):
         specs = _view_specs(shared)
         runtime = {item['id']: item for item in shared['tasks']} if shared is not None else None
         local = _local_runtime_index() if runtime is None else None
-        job_stats = _load_job_stats(last_status_only=True)
+        compact = request.args.get('compact') == 'true'
+        insights = DashboardInsights(business_now()) if compact and request.args.get('insights') == 'true' else None
+        job_stats = _load_job_stats(last_status_only=True, report_unavailable=insights is not None)
         counters = {'total': len(specs), 'running': 0, 'pending': 0, 'paused': 0, 'stopped': 0, 'invalid': 0, 'failed_jobs': 0}
         for spec in specs:
             pid = spec.get('pid') or spec.get('folder_name')
@@ -412,9 +418,12 @@ class Dashboard(Resource):
             # instances and a failed previous result, just like the list filters.
             if task_state['pending']:
                 counters['pending'] += 1
-            if _last_run_failed(job_stats, pid):
+            failed = job_stats is not None and _last_run_failed(job_stats, pid)
+            if failed:
                 counters['failed_jobs'] += 1
-        if request.args.get('compact') == 'true':
+            if insights:
+                insights.add(pid, spec, task_state, job_stats[pid]['last_status'] if failed else None)
+        if compact:
             if request.args.get('resource_history') == 'true':
                 from app.bootstrap.resource_peaks import TIMELINE_HOURS, chart_timeline
                 current = chart_timeline(cpu_monitor_snapshot(hours=TIMELINE_HOURS))
@@ -430,7 +439,12 @@ class Dashboard(Resource):
                     # Older schedulers publish runtime state without the current sample.
                     metrics = cpu_monitor_snapshot(hours=0)
                     current = {key: metrics[key] for key in ('current', 'current_memory', 'warning')}
-            return success_msg({'summary': counters, 'cpu_timeline': current})
+            data = {'summary': counters, 'cpu_timeline': current}
+            if insights:
+                if job_stats is None:
+                    counters['failed_jobs'] = None
+                data['insights'] = insights.payload(job_stats is not None)
+            return success_msg(data)
         recent = _load_recent_run_stats()
         cpu_metrics = cpu_monitor_snapshot(hours=CPU_TIMELINE_HOURS, after=request.args.get('after', '')[:19])
         data = {'summary': counters, 'failure_rank': recent['failure_rank'], 'recent_runs': recent['recent_runs'], 'cpu_timeline': {'samples': cpu_metrics['samples'], 'cursor': cpu_metrics['cursor'], 'incremental': cpu_metrics['incremental'], 'markers': _load_task_start_markers(CPU_TIMELINE_HOURS, shared['task_starts'] if shared is not None else None), 'current': cpu_metrics['current'], 'current_memory': cpu_metrics['current_memory'], 'sample_interval_seconds': cpu_metrics['sample_interval_seconds'], 'retention_hours': cpu_metrics['retention_hours'], 'warning': cpu_metrics['warning']}}

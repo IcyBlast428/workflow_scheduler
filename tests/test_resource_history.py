@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from app.bootstrap.resource_history import ResourceHistory, COMPACT_SECONDS
-from app.bootstrap import system_metrics
+from app.bootstrap import resource_history, system_metrics
 
 
 class ResourceHistoryTests(unittest.TestCase):
@@ -111,11 +111,11 @@ class ResourceHistoryTests(unittest.TestCase):
         first, second = self.sample(), self.sample(5)
         self.history.append(first, [first])
         opened, proceed = threading.Event(), threading.Event()
-        original_open = Path.open
+        original_open = resource_history._open_snapshot
         result, errors = [], []
-        def open_file(path, mode='r', *args, **kwargs):
-            stream = original_open(path, mode, *args, **kwargs)
-            if path == self.history.path and mode == 'rb' and threading.current_thread().name == 'history-reader':
+        def open_file(path):
+            stream = original_open(path)
+            if path == self.history.path and threading.current_thread().name == 'history-reader':
                 opened.set()
                 if not proceed.wait(5):
                     stream.close()
@@ -126,7 +126,7 @@ class ResourceHistoryTests(unittest.TestCase):
                 result.append(ResourceHistory(self.path, 6 * 3600).load(self.now)[0])
             except BaseException as exc:
                 errors.append(exc)
-        with patch.object(Path, 'open', open_file):
+        with patch.object(resource_history, '_open_snapshot', open_file):
             thread = threading.Thread(target=read, name='history-reader')
             thread.start()
             self.assertTrue(opened.wait(5))
@@ -138,6 +138,23 @@ class ResourceHistoryTests(unittest.TestCase):
                 thread.join(5)
         self.assertFalse(errors)
         self.assertEqual(result, [[first]])
+        self.assertEqual(self.history.load(self.now)[0], [first, second])
+
+    def test_transient_windows_reader_does_not_lose_a_sample_during_compaction(self):
+        first, second = self.sample(), self.sample(5)
+        self.history.append(first, [first])
+        self.tick = COMPACT_SECONDS
+        replace = resource_history.os.replace
+        busy = PermissionError('temporary sharing violation')
+        busy.winerror = 32
+        def release_reader(_):
+            self.assertEqual(self.history.load(self.now)[0], [first])
+            publish.side_effect = replace
+        with patch.object(resource_history, '_WINDOWS', True), \
+                patch.object(resource_history.os, 'replace', side_effect=busy) as publish, \
+                patch.object(resource_history.time, 'sleep', side_effect=release_reader):
+            self.history.append(second, [first, second])
+        self.assertEqual(publish.call_count, 2)
         self.assertEqual(self.history.load(self.now)[0], [first, second])
 
     def test_web_reader_uses_appended_samples_with_unchanged_cursor_contract(self):

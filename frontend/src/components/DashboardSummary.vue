@@ -7,7 +7,7 @@
         <path :d="item.icon" />
       </svg>
       <span>{{ item.label }}</span>
-      <strong>{{ loaded ? summary[item.key] ?? 0 : '—' }}</strong>
+      <strong>{{ loaded ? summary[item.key] ?? '—' : '—' }}</strong>
       <svg class="metric-arrow" viewBox="0 0 24 24" aria-hidden="true">
         <path d="m9 6 6 6-6 6" />
       </svg>

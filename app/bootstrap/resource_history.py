@@ -1,19 +1,50 @@
 """Append-only resource samples, with atomic bounded compaction and legacy reads.
 
 The Scheduler is the sole writer; Web workers only read complete JSONL records.
-A reader holds one file handle so replacement cannot mix checkpoint generations.
+A reader sees one generation even if the writer compacts during parsing.
 """
 import datetime as dt
 import json
 import math
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import time
 
 from app.bootstrap.timebase import business_now, business_time
 
 COMPACT_SECONDS = 300
+_WINDOWS = os.name == 'nt'
+
+
+def _open_snapshot(path):
+    if not _WINDOWS:
+        return path.open('rb')
+    # Windows blocks os.replace while a reader has the destination open.
+    # Release the source before JSON decoding. Spill unusually large snapshots
+    # to disk instead of allocating the size of an uncompactable file.
+    with path.open('rb') as source:
+        snapshot = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)
+        try:
+            shutil.copyfileobj(source, snapshot)
+            snapshot.seek(0)
+            return snapshot
+        except BaseException:
+            snapshot.close()
+            raise
+
+
+def _publish_snapshot(temporary, path):
+    # A concurrent Windows reader may still be copying. Never truncate in place.
+    for attempt in range(4):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError as exc:
+            if not _WINDOWS or getattr(exc, 'winerror', None) not in (5, 32) or attempt == 3:
+                raise
+            time.sleep(0.01 * (2 ** attempt))
 
 
 def _sample(item):
@@ -47,9 +78,8 @@ class ResourceHistory:
         cutoff = (now or business_now()) - dt.timedelta(seconds=self.retention)
         samples, damaged = [], False
         try:
-            # One open descriptor sees either the complete old or new compacted file.
             try:
-                stream = self.path.open('rb')
+                stream = _open_snapshot(self.path)
             except FileNotFoundError:
                 stream = None
             if stream is not None:
@@ -111,7 +141,7 @@ class ResourceHistory:
                     stream.write(_line(item))
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, self.path)
+            _publish_snapshot(temporary, self.path)
             self._repair = False
             self._compact_at = self.clock() + COMPACT_SECONDS
         except (OSError, ValueError):
