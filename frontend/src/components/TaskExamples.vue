@@ -63,8 +63,20 @@ const exampleConnection = ref('reports'), exampleDialect = ref('postgresql');
 
 <style scoped>
 .examples-body { display: grid; gap: 24px; grid-template-columns: minmax(0,1fr); }
-.task-examples { --guide-offset: 144px; }
-.example-nav { position: sticky; top: 65px; z-index: 4; padding: 10px var(--panel-padding); display: flex; gap: 4px 10px; flex-wrap: wrap; border-bottom: 1px solid var(--line); background: var(--panel-soft); border-radius: var(--panel-radius) var(--panel-radius) 0 0; }
+/* 面板只在页首裁出圆角。吸顶时导航铺满两侧，并压住页头底边，避免缩放后露缝。 */
+.task-examples { --guide-offset: 144px; overflow: clip; }
+.task-examples > .example-nav {
+  position: sticky;
+  top: 64px;
+  z-index: 4;
+  padding: 10px var(--panel-padding);
+  display: flex;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-soft);
+  border-radius: 0;
+}
 .example-nav button { padding: 7px 10px; border: 0; border-radius: var(--radius); color: var(--muted-strong); font-weight: 550; background: transparent; }
 .example-nav button:hover, .example-nav button:focus-visible { background: var(--brand-soft); color: var(--brand-strong); }
 .destination { min-width: 0; scroll-margin-top: var(--guide-offset); }
@@ -78,13 +90,13 @@ article a { margin-top: auto; min-height: 34px; padding: 5px 10px; font-size: 13
 .hint { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 @media (max-width: 980px) {
   .task-examples { --guide-offset: 110px; }
-  .example-nav { top: 0; }
+  .task-examples > .example-nav { top: 0; }
 }
 @media (max-height: 560px) {
-  .example-nav { position: static; }
+  .task-examples > .example-nav { position: static; }
 }
 @media (max-width: 560px) {
-  .example-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+  .task-examples > .example-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
   .example-nav button { padding-inline: 1px; font-size: 13px; }
 }
 </style>

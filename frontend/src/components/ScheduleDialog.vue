@@ -54,6 +54,7 @@
           <ScheduleTaskSettings
             :key="task?.id"
             :form="form"
+            :errors="settingErrors"
             :main-file-options="schedule.main_file_options || []"
             :owner-directory="ownerDirectory"
             :owner-labels="ownerLabels"
@@ -61,7 +62,7 @@
             :saving="saving"
             @load-owners="loadOwners"
           />
-          <ScheduleTimingEditor :key="`rule-${task?.id}-${form.version}`" :form="form">
+          <ScheduleTimingEditor :key="`rule-${task?.id}-${form.version}`" :form="form" :issue="ruleIssue">
             <SchedulePreview
               :enabled="form.enabled"
               :rule="scheduleRuleText(form)"
@@ -87,16 +88,18 @@
           </section>
         </div>
 
-        <footer class="confirm-footer schedule-footer">
+        <footer class="confirm-footer schedule-footer" :class="{ 'has-issue': firstIssue }">
           <div class="schedule-feedback" role="status">
-            <button v-if="problem" class="fix-rule" type="button" @click="jumpTo('.schedule-preview')">检查调度规则</button>
+            <button v-if="firstIssue" class="fix-rule" type="button" @click="focusIssue">
+              {{ settingErrors[firstIssue.id] ? '检查任务设置' : '检查调度规则' }}
+            </button>
             <button v-else-if="previewError" class="fix-rule" type="button" @click="jumpTo('.schedule-preview')">预览失败</button>
             <button v-else-if="changes.length" type="button" @click="jumpTo('.schedule-change-review')">
               查看 {{ changes.length }} 项变更
             </button>
             <span v-else>{{ firstConfiguration ? '可以保存当前默认配置。' : '尚未修改配置。' }}</span>
-            <span v-if="changes.length || problem" class="feedback-note">
-              {{ problem || (previewError ? '请核对规则或重新预览' : form.enabled ? '保存后将按此规则自动调度' : '自动调度关闭，仅可手动触发') }}
+            <span v-if="changes.length || firstIssue" class="feedback-note">
+              {{ firstIssue?.message || (previewError ? '请核对规则或重新预览' : form.enabled ? '保存后将按此规则自动调度' : '自动调度关闭，仅可手动触发') }}
             </span>
           </div>
           <button class="btn" type="button" @click="requestClose">取消</button>
@@ -120,7 +123,7 @@ import { timestamp } from '../timebase.js';
 import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import {
   resetScheduleForm, defaultScheduleForm as defaultForm, familyForType, scheduleRule,
-  scheduleRuleText, scheduleRuleProblem, scheduleDraft,
+  scheduleRuleText, scheduleRuleIssue, scheduleSettingErrors, scheduleDraft,
 } from '../scheduleForm.js';
 import ScheduleTaskSettings from './ScheduleTaskSettings.vue';
 import ScheduleTimingEditor from './ScheduleTimingEditor.vue';
@@ -193,13 +196,21 @@ watch(
   },
   { immediate: true },
 );
-const problem = computed(() => scheduleRuleProblem(form, now.value));
+// 预览只校验当前调度规则。资源等设置错误阻止保存，但不干扰有效的预览。
+const ruleIssue = computed(() => scheduleRuleIssue(form, now.value));
+const problem = computed(() => ruleIssue.value?.message || '');
+const settingErrors = computed(() => scheduleSettingErrors(form));
+const firstIssue = computed(() => {
+  const id = Object.keys(settingErrors.value)[0];
+  return id ? { id, message: settingErrors.value[id] } : ruleIssue.value;
+});
 const changes = computed(() => {
   const saved = baseline.value;
+  const draft = scheduleDraft(form, saved);
   const items = Object.entries(fieldLabels)
-    .filter(([key]) => JSON.stringify(form[key]) !== JSON.stringify(saved[key]))
+    .filter(([key]) => JSON.stringify(draft[key]) !== JSON.stringify(saved[key]))
     .map(([key, label]) => ({
-      key, label, before: displayChange(key, saved[key]), after: displayChange(key, form[key]),
+      key, label, before: displayChange(key, saved[key]), after: displayChange(key, draft[key]),
     }));
   if (ruleKey.value !== JSON.stringify(scheduleRule(saved))) {
     items.push({
@@ -214,7 +225,7 @@ const firstConfiguration = computed(() => Boolean(props.schedule)
   && !props.schedule.configured
   && Number(props.schedule.version ?? props.schedule.form?.version ?? 0) === 0);
 const canSave = computed(() => props.open && props.schedule && !props.loading
-  && !props.saving && !problem.value && props.errorStage !== 'conflict'
+  && !props.saving && !firstIssue.value && props.errorStage !== 'conflict'
   && (firstConfiguration.value || changes.value.length > 0));
 function requestClose() {
   if (!props.saving) emit('close', { dirty: changes.value.length > 0 });
@@ -224,6 +235,15 @@ function jumpTo(selector) {
   const section = layout.value?.querySelector(selector);
   section?.focus({ preventScroll: true });
   section?.scrollIntoView({ block: 'start' });
+}
+
+function focusIssue() {
+  const field = layout.value?.querySelector('#' + firstIssue.value.id);
+  if (!field) return;
+  const details = field.closest('details');
+  if (details) details.open = true;
+  field.focus({ preventScroll: true });
+  field.scrollIntoView({ block: 'center' });
 }
 
 watch([() => props.open, () => props.task?.id], () => {
@@ -292,6 +312,7 @@ onUnmounted(() => { ownerRequest += 1; });
 
 function submit() {
   now.value = Date.now();
+  if (firstIssue.value) return focusIssue();
   if (!canSave.value) return;
   emit('save', JSON.parse(JSON.stringify(scheduleDraft(form, baseline.value))));
 }
@@ -314,7 +335,9 @@ function submit() {
 .schedule-error > div { flex: 1 1 320px; min-width: 0; }
 .schedule-feedback { display: flex; align-items: center; gap: 12px; margin-right: auto; font-size: 13px; color: var(--muted); }
 .schedule-feedback button:hover { text-decoration: underline; }
-.schedule-feedback .fix-rule { color: var(--danger); background: var(--danger-soft); }
+.schedule-feedback .fix-rule { flex: none; color: var(--danger); background: var(--danger-soft); }
+.schedule-layout :deep(input[aria-invalid="true"]) { border-color: var(--danger); }
+.schedule-layout :deep(input[aria-invalid="true"]:focus) { outline: 2px solid var(--danger); outline-offset: 1px; }
 .schedule-change-review {
   border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px;
   background: var(--panel-soft); overflow-wrap: anywhere;
@@ -328,6 +351,9 @@ function submit() {
   .schedule-links { gap: 0; }
   .schedule-links button { padding: 8px; font-size: 12px; }
   .feedback-note { display: none; }
+  .schedule-footer.has-issue { flex-wrap: wrap; }
+  .has-issue .schedule-feedback { flex: 1 1 100%; gap: 8px; }
+  .has-issue .feedback-note { display: block; overflow-wrap: anywhere; }
   .schedule-change-review dl > div { grid-template-columns: 1fr; gap: 4px; }
 }
 @media (max-width: 560px) {
@@ -341,5 +367,7 @@ function submit() {
 }
 @media (max-height: 480px) {
   .schedule-links, .modal-subtitle { display: none; }
+  .has-issue .schedule-feedback { flex: auto; }
+  .has-issue .feedback-note { display: none; }
 }
 </style>

@@ -34,6 +34,12 @@ assert.deepEqual(scheduleRule(edited), { schedule_type: 'weekly_fixed', weekday:
 assert.equal(scheduleRuleText(edited), '周一至周五 07:30');
 assert.equal(scheduleRuleProblem(edited), '');
 const submitted = scheduleDraft(edited, original);
+const blankLimits = { ...edited, max_instances: '', timeout_seconds: '' };
+const normalized = scheduleDraft(blankLimits, { ...original, max_instances: 4, timeout_seconds: 120 });
+assert.equal(normalized.max_instances, 1);
+assert.equal(normalized.timeout_seconds, 0);
+assert.equal(blankLimits.max_instances, '', 'Reviewing a change should not overwrite the input draft');
+assert.equal(blankLimits.timeout_seconds, '');
 assert.deepEqual(submitted, { ...original, schedule_type: 'weekly_fixed', weekday: 'mon-fri', fixed_time: '07:30' });
 assert.equal(edited.interval_minutes, 15);
 assert.equal(scheduleRuleText({ schedule_type: 'daily_times', daily_times: ['09:30', '06:15', '09:30'] }), '每天 06:15、09:30');

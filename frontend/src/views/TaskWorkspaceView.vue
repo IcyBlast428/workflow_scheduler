@@ -10,6 +10,7 @@
         {{ item.message }}
       </li></ul>
     </details>
+    <div ref="resultStart" class="result-start" tabindex="-1" role="group" :aria-label="'任务结果，第 ' + tasks.params.currentPage + ' 页'"></div>
     <div class="list-control-lane" :class="{ 'is-grid': view === 'grid', 'is-selecting': selecting }">
       <div class="task-view-switch" role="group" aria-label="任务视图" :inert="narrow && selecting">
         <button ref="listViewButton" type="button" :aria-pressed="view === 'list'" @click="view = 'list'">
@@ -26,6 +27,12 @@
         </button>
       </div>
       <span v-if="tasks.loaded && !selecting" class="result-count">{{ tasks.total }} 个任务</span>
+      <button v-if="!selecting && pages > 1" type="button" class="page-link" :disabled="tasks.loading"
+        :aria-label="`跳至任务分页，当前第 ${tasks.params.currentPage} 页，共 ${pages} 页`"
+        title="跳至任务分页" @click="pager.focusPage()">
+        <span>{{ tasks.params.currentPage }}/{{ pages }} 页</span>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 4 4 4-4M4 9l4 4 4-4"/></svg>
+      </button>
       <button v-if="view !== 'list' && selectedTasks.length" type="button" class="return-selection" @click="view = 'list'">
         已选 {{ selectedTasks.length }} 项 · 返回列表
       </button>
@@ -105,13 +112,14 @@
       @schedule="$emit('schedule', $event)"
     />
     <Pagination
+      ref="pager" label="任务分页"
       :class="{ 'task-pagination-grid': view === 'grid' }"
       :busy="tasks.loading"
       :page="tasks.params.currentPage"
       :page-size="tasks.params.pagesize"
       :total="tasks.total"
-      @page="$emit('page', $event)"
-      @page-size="$emit('page-size', $event)"
+      @page="paginate('page', $event)"
+      @page-size="paginate('page-size', $event)"
     />
   </section>
 </template>
@@ -198,6 +206,17 @@ const otherPages = computed(() => {
 });
 const selecting = computed(() => view.value === 'list' && props.canOperate && props.selectedTasks.length > 0);
 const listViewButton = ref(null);
+const pager = ref(null), resultStart = ref(null);
+const pages = computed(() => Math.ceil(props.tasks.total / props.tasks.params.pagesize));
+function paginate(event, value) {
+  // Only an explicit paging action moves the viewport. Live updates leave it alone.
+  emit(event, value);
+  const start = resultStart.value;
+  start.focus({ preventScroll: true });
+  if (start.getBoundingClientRect().top < parseFloat(getComputedStyle(start).scrollMarginTop)) {
+    start.scrollIntoView({ block: 'start' });
+  }
+}
 async function clearSelection() {
   emit('selection', []);
   // The cancel button disappears with the toolbar. Keep keyboard focus in this row.
@@ -221,6 +240,25 @@ const hasFilters = computed(() => props.onlyFavorites ||
 .batch-failures button, .return-selection { border: 0; background: transparent; color: inherit; padding: 0; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .return-selection { margin-left: auto; font-size: 13px; color: var(--brand-strong); min-height: 36px; }
 .result-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.result-start { height: 0; scroll-margin-top: 65px; outline: none; }
+.result-start:focus-visible + .list-control-lane { box-shadow: inset 0 -2px var(--brand); }
+.page-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+  color: var(--muted-strong);
+  padding: 4px 9px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.page-link:hover { border-color: var(--brand); color: var(--brand-strong); }
+.page-link svg { width: 15px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: round; }
 .list-control-lane {
   display: flex;
   flex-wrap: wrap;
@@ -316,6 +354,7 @@ const hasFilters = computed(() => props.onlyFavorites ||
 .list-settings > summary { display: none; }
 @media (max-width: 980px) {
   .list-control-lane { top: 0; }
+  .result-start { scroll-margin-top: 0px; }
 }
 @media (max-width: 850px) {
   .result-count { display: none; }
@@ -327,6 +366,7 @@ const hasFilters = computed(() => props.onlyFavorites ||
   .batch-toolbar > .filter-actions { width: auto; flex: none; flex-wrap: nowrap; }
 }
 @media (max-width: 600px) {
+  .page-link { padding-inline: 6px; }
   .list-settings > summary {
     display: list-item;
     padding: 11px 14px;
@@ -356,9 +396,20 @@ const hasFilters = computed(() => props.onlyFavorites ||
   .batch-toolbar .btn { min-height: 34px; padding: 6px 8px; font-size: 12px; }
   .batch-toolbar .filter-actions { gap: 6px; }
 }
+@media (max-width: 440px) {
+  .page-link svg { display: none; }
+  .page-link { font-size: 12px; padding-inline: 5px; }
+  .list-control-lane:has(.page-link) .task-view-switch svg { display: none; }
+  .list-control-lane:has(.page-link) .task-view-switch > button { padding-inline: 8px; }
+}
 @media (max-width: 380px) {
   .task-view-switch svg { display: none; }
   .task-view-switch > button { padding-inline: 8px; }
   .batch-toolbar .btn { padding-inline: 6px; }
+}
+@media (max-width: 360px) {
+  .list-control-lane:has(.page-link) { padding-inline: 9px; gap: 4px; }
+  .list-control-lane:has(.page-link) .task-view-switch > button { padding-inline: 5px; }
+  .list-settings { min-width: 66px; }
 }
 </style>

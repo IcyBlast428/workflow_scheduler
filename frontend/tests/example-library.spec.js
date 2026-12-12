@@ -53,6 +53,34 @@ async function openLibrary(page, count = 6) {
   return {state,guide,button,topics,query,code,source};
 }
 
+for (const [width, theme] of [[1600, 'light'], [981, 'dark'], [980, 'light'], [390, 'dark']]) {
+  test('任务示例导航吸顶后完整覆盖两侧顶角，回到页首仍保留面板圆角 ' + width, async ({page}) => {
+    await page.setViewportSize({width, height:900});
+    await page.addInitScript(value => localStorage.setItem('workflow_scheduler_theme', value), theme);
+    await openLibrary(page);
+    const nav = page.getByRole('navigation', {name:'任务接入导航'});
+    const corners = () => nav.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return [rect.left + 2, rect.right - 2].map(x => el.contains(document.elementFromPoint(x, rect.top + 2)));
+    });
+    await expect.poll(corners).toEqual([false, false]);
+    await page.evaluate(() => window.scrollTo(0, 440));
+    const header = await page.locator('.topbar').boundingBox();
+    const edge = Math.max(0, header.y + header.height);
+    const bar = await nav.boundingBox();
+    await page.screenshot({path:'test-results/sticky-examples-' + width + '.png',
+      clip:{x:0, y:0, width, height:Math.ceil(bar.y + bar.height + 86)}});
+    expect(bar.y).toBeLessThanOrEqual(edge);
+    expect(bar.y).toBeGreaterThanOrEqual(edge - 1);
+    expect(await corners()).toEqual([true, true]);
+    await page.evaluate(() => window.scrollBy(0, -120));
+    await expect.poll(corners).toEqual([true, true]);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect.poll(corners).toEqual([false, false]);
+    await expect(nav.getByRole('button', {name:'接入向导'})).toBeInViewport();
+  });
+}
+
 test('100 long examples stay bounded on mobile and preserve the chosen example through filters and refresh', async ({page}) => {
   const {guide,button,state,topics,query,code} = await openLibrary(page,100);
   await expect(button('新增示例类型')).toBeDisabled();

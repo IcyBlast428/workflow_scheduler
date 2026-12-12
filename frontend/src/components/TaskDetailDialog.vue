@@ -36,7 +36,7 @@
               :tabindex="tab === item.id || (activeAdvanced && index === 0) ? 0 : -1" class="btn" :class="{primary:tab === item.id}"
               @keydown="tabKey($event,index)" @click="selectTab(item.id)">{{ item.label }}</button>
           </div>
-          <details ref="moreMenu" class="detail-more">
+          <details ref="moreMenu" class="detail-more" @keydown="moreKey">
             <summary tabindex="0" class="btn" :class="{primary:activeAdvanced}">更多</summary>
             <div class="detail-more-items" role="group" aria-label="其他任务操作">
               <button v-for="item in advancedTabs" :key="item.id" class="btn" :disabled="!data.pid || loading"
@@ -186,6 +186,30 @@ const selectedRun = ref('');
 const codeVisited = ref(false);
 watch(tab, id => { if (id === 'source') codeVisited.value = true; });
 async function close(){if(await confirmUnsaved(props.confirm))emit('close');}
+function moreKey(event) {
+  if (event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+    event.ctrlKey || event.metaKey || event.altKey) return;
+  const menu = moreMenu.value;
+  if (event.key === 'Escape' && menu.open) {
+    event.preventDefault();
+    menu.open = false;
+    menu.querySelector('summary').focus();
+    return;
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  const buttons = [...menu.querySelectorAll('button:enabled')];
+  if (!buttons.length) return;
+  event.preventDefault();
+  menu.open = true;
+  const i = buttons.indexOf(event.target);
+  const last = buttons.length - 1;
+  const next = {
+    Home: 0, End: last,
+    ArrowUp: i <= 0 ? last : i - 1,
+    ArrowDown: i === last ? 0 : i + 1,
+  }[event.key];
+  buttons[next].focus();
+}
 async function selectTab(id) {
   if (id !== tab.value && !await confirmUnsaved(props.confirm)) return false;
   tab.value = id;

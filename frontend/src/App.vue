@@ -34,7 +34,7 @@
         <h1>定时任务调度</h1>
         <p>使用已分配的账户登录，系统会根据账户权限进入相应工作区。</p>
       </div>
-      <form class="login-form" @submit.prevent="handleLogin">
+      <form class="login-form" :aria-busy="loginLoading" @submit.prevent="handleLogin" @input="loginError = ''">
         <div class="login-form-head">
           <div>
             <h2>登录工作区</h2>
@@ -66,6 +66,8 @@
             v-model.trim="loginForm.username"
             class="input"
             autocomplete="username"
+            :readonly="loginLoading"
+            :aria-describedby="loginError ? 'login-error' : undefined"
             required
           />
         </div>
@@ -73,12 +75,19 @@
           <label for="password">密码</label>
           <input
             id="password"
+            ref="passwordInput"
             v-model="loginForm.password"
             class="input"
             type="password"
             autocomplete="current-password"
+            :readonly="loginLoading"
+            :aria-describedby="loginError ? 'login-error' : undefined"
             required
           />
+        </div>
+        <div v-if="loginError" id="login-error" role="alert" class="inline-alert danger">
+          <strong>登录失败</strong>
+          <span>{{ loginError }}</span>
         </div>
         <button
           class="btn primary"
@@ -95,6 +104,7 @@
   </main>
 
   <div v-else class="app-shell" :class="{ 'nav-expanded': navExpanded }">
+    <button type="button" class="btn primary skip-navigation" @click="focusContent">跳过导航，进入主内容</button>
     <aside class="sidebar" :class="{ open: mobileNavOpen }" @keydown.esc="closeMobileNav">
       <div class="brand">
         <BrandLogo />
@@ -210,7 +220,7 @@
         </div>
       </header>
 
-      <section class="content">
+      <main ref="content" class="content" tabindex="-1" :aria-label="activeNav.label">
         <div
           v-if="backendStatus.error"
           class="inline-alert danger content-alert"
@@ -313,7 +323,7 @@
             @page-size="setSystemLogPageSize"
           />
         </template>
-      </section>
+      </main>
     </div>
   </div>
 
@@ -354,17 +364,7 @@
       {{ navHint.label }}
     </div></Teleport
   >
-  <div class="toast-root" aria-live="polite">
-    <div
-      v-for="toast in toasts"
-      :key="toast.id"
-      class="toast glass-surface glass-floating"
-      :class="toast.type"
-    >
-      <strong>{{ toast.title }}</strong>
-      <span>{{ toast.message }}</span>
-    </div>
-  </div>
+  <ToastStack ref="toastStack" />
 
   <ConfirmDialog :model-value="confirmState" @resolve="resolveConfirm" />
   <TaskReleaseDialog v-if="packagePid && (canManage || user.roles.includes('maintainer'))" :pid="packagePid" :allow-operations="canManage" :confirm="requestConfirm" @execution="openExecution" @close="packagePid = ''" @changed="refreshPackageTasks" />
@@ -407,6 +407,7 @@
 <script setup>
 import ServiceStatus from './components/ServiceStatus.vue';
 import ThemeToggle from './components/ThemeToggle.vue';
+import ToastStack from './components/ToastStack.vue';
 import DashboardView from './views/DashboardView.vue';
 import RuntimeOverview from './components/RuntimeOverview.vue';
 import TaskWorkspaceView from './views/TaskWorkspaceView.vue';
@@ -421,6 +422,7 @@ import {
   defineAsyncComponent,
   onErrorCaptured,
   computed,
+  nextTick,
   onMounted,
   onUnmounted,
   reactive,
@@ -521,7 +523,12 @@ const drawerRunId = computed(() => {
   const id = executionHistory.value?.logid;
   return executionRunId.value || (/^[a-f0-9]{32}$/.test(id) ? id : '');
 });
-const toasts = ref([]);
+const toastStack = ref(null);
+const content = ref(null);
+function focusContent() {
+  content.value?.focus({ preventScroll: true });
+  content.value?.scrollIntoView({ block: 'start' });
+}
 const { confirmState, requestConfirm, resolveConfirm } = useConfirm();
 
 
@@ -537,6 +544,7 @@ const loginForm = reactive({
   username: '',
   password: '',
 });
+const passwordInput = ref(null), loginError = ref('');
 
 
 const user = reactive({
@@ -654,12 +662,9 @@ const activeNav = computed(
 );
 
 function pushToast(type, title, message) {
-  const id = Date.now() + Math.random();
-  toasts.value.push({ id, type, title, message: String(message || '') });
-  window.setTimeout(() => {
-    toasts.value = toasts.value.filter((toast) => toast.id !== id);
-  }, 4200);
+  toastStack.value?.show(type, title, message);
 }
+watch(token, () => toastStack.value?.clear(), { flush: 'sync' });
 
 function isAuthError(error) {
   return String(error?.code) === '50008';
@@ -764,6 +769,7 @@ async function loadUser() {
 
 async function handleLogin() {
   if (loginLoading.value) return;
+  loginError.value = '';
   loginLoading.value = true;
   workspaceReady.value = false;
   try {
@@ -777,7 +783,15 @@ async function handleLogin() {
     await applyRoute();
     workspaceReady.value = true;
   } catch (error) {
-    await handleRequestFailure(error, { toastTitle: '登录失败' });
+    const expired = await handleRequestFailure(error);
+    if (!expired && !backendStatus.error) {
+      loginError.value = error.message;
+      if (error.code === 'HTTP_401') {
+        loginForm.password = '';
+        await nextTick();
+        passwordInput.value?.focus();
+      }
+    }
   } finally {
     loginLoading.value = false;
   }
@@ -815,8 +829,10 @@ async function switchView(nextView, params = {}) {
   matrixTab.value = route.params.get('tab') || 'logs';
   acceptedHash = hash;
   window.location.hash = acceptedHash;
+  const fromMenu = mobileNavOpen.value;
   mobileNavOpen.value = false;
   if (changedTaskScope && route.view === 'tasks') loadTasks();
+  if (fromMenu) await nextTick(focusContent);
 }
 
 function openPackages(pid) {
@@ -1027,6 +1043,13 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.skip-navigation { position: fixed; inset: 10px auto auto 12px; z-index: 99; transform: translateY(-180%); }
+.skip-navigation:focus { transform: none; }
+.content { scroll-margin-top: 65px; }
+.content:focus { outline: none; }
+.content:focus-visible { outline: 2px solid var(--brand); outline-offset: -3px; }
+#login-error { overflow-wrap: anywhere; }
+@media (max-width: 980px) { .content { scroll-margin-top: 0; } }
 .nav-unread { position: absolute; inset-block-start: 3px; inset-inline-end: 4px; padding: 1px 5px; border-radius: 10px; background: var(--brand-fill); color: var(--on-brand); font-size: 11px; }
 .topbar > .page-title { margin-inline-end: auto; }
 .dashboard-updated { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }

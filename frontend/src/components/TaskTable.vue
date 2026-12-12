@@ -411,6 +411,7 @@ input:enabled { cursor: pointer; }
   .task-table .next-run-value { white-space: normal; }
 }
 @media (max-width: 560px) {
+  .task-grid { justify-content: center; }
   .task-table.hide-group.hide-pending.hide-failed { min-width: 0; }
   .task-table thead:has(input) { display: block; }
   .task-table thead th { display: none; }

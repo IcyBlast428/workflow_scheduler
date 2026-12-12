@@ -108,6 +108,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', focusSearch));
 .task-search {
   container: search / inline-size;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   padding: 18px var(--panel-padding);
   border-bottom: 1px solid var(--line);
@@ -137,7 +138,8 @@ kbd { right: 10px; padding: 2px 6px; font: 12px var(--mono); border-radius: 4px;
 .checkbox-row { display: flex; align-items: center; min-height: var(--control-height); cursor: pointer; margin-left: 6px; }
 .checkbox-row.active { color: var(--brand-strong); }
 .conditions, .conditions button { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.conditions { flex-wrap: wrap; color: var(--muted); gap: 6px 8px; }
+.conditions { flex-wrap: wrap; min-width: 0; color: var(--muted); gap: 6px 8px; }
+.condition .clip { min-width: 0; }
 .conditions button { max-width: 100%; border: 1px solid transparent; border-radius: 6px; min-height: 27px; padding: 3px 8px; }
 .conditions svg { width: 14px; height: 14px; }
 .conditions .condition { background: var(--brand-soft); color: var(--brand-strong); }

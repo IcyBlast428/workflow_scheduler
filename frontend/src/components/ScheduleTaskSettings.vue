@@ -14,16 +14,19 @@
         <label for="task-name">任务名称</label>
         <input
           id="task-name"
+          v-bind="validation('task-name')"
           v-model.trim="form.task_name"
           class="input"
           placeholder="展示名称"
         />
+        <small v-if="errors['task-name']" id="task-name-error" class="field-error">{{ errors['task-name'] }}</small>
       </div>
       <div class="form-row">
         <span class="field-label">当前执行入口</span><code class="entry-summary">{{ form.main_file || '沿用发布入口' }}</code>
         <details class="entry-override"><summary>高级：覆盖执行入口</summary><p class="hint">通常在代码发布时设置。仅可切换到已发布的文件。此项不会安装依赖或发布代码。</p><label for="main-file">入口文件</label>
         <input
           id="main-file"
+          v-bind="validation('main-file')"
           v-model.trim="form.main_file"
           class="input"
           list="main-file-options"
@@ -36,26 +39,21 @@
             :value="item"
           ></option>
         </datalist></details>
+        <small v-if="errors['main-file']" id="main-file-error" class="field-error">{{ errors['main-file'] }}</small>
       </div>
-      <div class="form-row">
-        <label for="max-instances">同时执行上限</label>
+      <div class="form-row" v-for="field in runFields" :key="field.id">
+        <label :for="field.id">{{ field.label }}</label>
         <input
-          id="max-instances"
-          v-model.number="form.max_instances"
+          :id="field.id"
+          v-model.number="form[field.key]"
           class="input"
           type="number"
-          min="1"
+          :min="field.min"
+          :max="field.max"
+          v-bind="validation(field.id)"
         />
-      </div>
-      <div class="form-row">
-        <label for="timeout-seconds">超时秒数</label>
-        <input
-          id="timeout-seconds"
-          v-model.number="form.timeout_seconds"
-          class="input"
-          type="number"
-          min="0"
-        />
+        <small v-if="errors[field.id]" class="field-error" :id="field.id + '-error'">{{ errors[field.id] }}</small>
+        <small v-else-if="form[field.key] === ''" class="hint">留空时将按 {{ field.fallback }} 保存。</small>
       </div>
     </div>
   </div>
@@ -89,45 +87,18 @@
     <details class="resource-settings">
       <summary>执行资源与延迟容忍<span>{{ resourceHint }}</span></summary>
       <div class="schedule-grid">
-        <div class="form-row">
-          <label for="task-memory">内存地址空间上限（MiB）</label>
+        <div class="form-row" v-for="field in resourceFields" :key="field.id">
+          <label :for="field.id">{{ field.label }}</label>
           <input
-            id="task-memory"
-            v-model.number="form.memory_mb"
+            :id="field.id"
+            v-model.number="form[field.key]"
             class="input"
             type="number"
-            min="0"
+            :min="field.min"
+            required
+            v-bind="validation(field.id)"
           />
-        </div>
-        <div class="form-row">
-          <label for="task-cpu">CPU 时间上限（秒）</label>
-          <input
-            id="task-cpu"
-            v-model.number="form.cpu_seconds"
-            class="input"
-            type="number"
-            min="0"
-          />
-        </div>
-        <div class="form-row">
-          <label for="task-file">单文件大小上限（MiB）</label>
-          <input
-            id="task-file"
-            v-model.number="form.file_mb"
-            class="input"
-            type="number"
-            min="0"
-          />
-        </div>
-        <div class="form-row">
-          <label for="task-misfire">调度延迟容忍（秒）</label>
-          <input
-            id="task-misfire"
-            v-model.number="form.misfire_grace_seconds"
-            class="input"
-            type="number"
-            min="1"
-          />
+          <small v-if="errors[field.id]" class="field-error" :id="field.id + '-error'">{{ errors[field.id] }}</small>
         </div>
       </div>
       <p class="hint">
@@ -139,11 +110,13 @@
 </template>
 <script setup>
 import { computed } from 'vue';
+import { runFields, resourceFields } from '../scheduleForm.js';
 import ScheduleOwnerPicker from './ScheduleOwnerPicker.vue';
 
 // All sections edit the same draft; saving, dirty checks and resets belong to ScheduleDialog.
 const props = defineProps({
   form: { type: Object, required: true },
+  errors: { type: Object, default: () => ({}) },
   mainFileOptions: { type: Array, default: () => [] },
   ownerDirectory: { type: Object, required: true },
   ownerLabels: { type: Map, required: true },
@@ -152,7 +125,13 @@ const props = defineProps({
 });
 defineEmits(['load-owners']);
 
+function validation(id) {
+  return props.errors[id] ? { 'aria-invalid': 'true', 'aria-describedby': id + '-error' } : {};
+}
+
 const resourceHint = computed(() => {
+  const invalid = resourceFields.filter(field => props.errors[field.id]);
+  if (invalid.length) return `${invalid.length} 项需要修正`;
   const { memory_mb, cpu_seconds, file_mb, misfire_grace_seconds } = props.form;
   const limits = [
     memory_mb && `内存 ${memory_mb} MiB`,
@@ -171,6 +150,7 @@ function updateOwners(ids) {
 }
 </script>
 <style scoped>
+.field-error { color: var(--danger); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .schedule-overview { align-items: stretch; }
 @media (min-width: 981px) {
   .schedule-metadata > .schedule-grid { grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); }
@@ -178,7 +158,7 @@ function updateOwners(ids) {
 .runtime-card > strong { font-size: 14px; color: var(--ink-strong); }
 .resource-settings { border-top: 1px solid var(--line); padding-top: 10px; }
 .resource-settings summary { color: var(--brand-strong); cursor: pointer; font-weight: 600; line-height: 1.6; }
-.resource-settings summary span { display: inline-block; margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.resource-settings summary span { display: inline-block; margin-left: 8px; max-width: calc(100% - 8px); overflow-wrap: anywhere; color: var(--muted); font-size: 12px; font-weight: 400; }
 .resource-settings .schedule-grid { margin-top: 12px; }
 .resource-settings .hint { margin: 8px 0 0; font-size: 12px; }
 .schedule-overview .form-row { min-width: 0; }

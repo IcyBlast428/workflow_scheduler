@@ -48,6 +48,7 @@
         <label for="interval-minutes">间隔分钟</label>
         <input
           id="interval-minutes"
+          v-bind="validation('interval-minutes')"
           v-model.number="form.interval_minutes"
           class="input"
           type="number"
@@ -61,6 +62,7 @@
         <label for="interval-hours">间隔小时</label>
         <input
           id="interval-hours"
+          v-bind="validation('interval-hours')"
           v-model.number="form.interval_hours"
           class="input"
           type="number"
@@ -90,6 +92,7 @@
         <label for="fixed-time">执行时间</label>
         <input
           id="fixed-time"
+          v-bind="validation('fixed-time')"
           v-model="form.fixed_time"
           class="input"
           type="time"
@@ -117,6 +120,7 @@
         <label for="month-day">每月日期</label>
         <input
           id="month-day"
+          v-bind="validation('month-day')"
           v-model.number="form.month_day"
           class="input"
           type="number"
@@ -131,9 +135,11 @@
         <label for="run-datetime">执行时间</label>
         <input
           id="run-datetime"
+          v-bind="validation('run-datetime')"
           v-model="form.run_datetime"
           class="input"
           type="datetime-local"
+          step="1"
         />
       </div>
     </div>
@@ -145,7 +151,7 @@
       <p class="hint">
         最多 48 个时间点，重复时间只执行一次。
       </p>
-      <div class="daily-times-grid">
+      <div class="daily-times-grid" ref="timeGrid">
         <div
           v-for="(_, index) in form.daily_times"
           :key="index"
@@ -157,6 +163,7 @@
             >
             <input
               :id="`daily-time-${index}`"
+              v-bind="validation(`daily-time-${index}`)"
               v-model="form.daily_times[index]"
               class="input"
               type="time"
@@ -169,7 +176,7 @@
             type="button"
             :aria-label="`删除时间点 ${index + 1}`"
             :disabled="form.daily_times.length === 1"
-            @click="form.daily_times.splice(index, 1)"
+            @click="removeTime(index)"
           >
             删除
           </button>
@@ -179,7 +186,8 @@
         class="btn"
         type="button"
         :disabled="form.daily_times.length >= 48"
-        @click="form.daily_times.push('')"
+        id="add-daily-time"
+        @click="addTime"
       >
         添加时间点
       </button>
@@ -190,6 +198,7 @@
         <label for="window-start">开始时间</label>
         <input
           id="window-start"
+          v-bind="validation('window-start')"
           v-model="form.window_start"
           class="input"
           type="time"
@@ -200,6 +209,7 @@
         <label for="window-end">结束时间</label>
         <input
           id="window-end"
+          v-bind="validation('window-end')"
           v-model="form.window_end"
           class="input"
           type="time"
@@ -210,6 +220,7 @@
         <label for="window-interval">间隔分钟</label>
         <input
           id="window-interval"
+          v-bind="validation('window-interval')"
           v-model.number="form.window_interval_minutes"
           class="input"
           type="number"
@@ -244,6 +255,7 @@
         <label for="cron-minute">分钟</label>
         <input
           id="cron-minute"
+          v-bind="validation('cron-minute')"
           v-model.trim="form.cron_minute"
           class="input"
           placeholder="0, */5"
@@ -253,6 +265,7 @@
         <label for="cron-hour">小时</label>
         <input
           id="cron-hour"
+          v-bind="validation('cron-hour')"
           v-model.trim="form.cron_hour"
           class="input"
           placeholder="9, 9-18"
@@ -262,6 +275,7 @@
         <label for="cron-day">日期</label>
         <input
           id="cron-day"
+          v-bind="validation('cron-day')"
           v-model.trim="form.cron_day"
           class="input"
           placeholder="*, 1, last"
@@ -271,6 +285,7 @@
         <label for="cron-month">月份</label>
         <input
           id="cron-month"
+          v-bind="validation('cron-month')"
           v-model.trim="form.cron_month"
           class="input"
           placeholder="*"
@@ -280,6 +295,7 @@
         <label for="cron-weekday">星期</label>
         <input
           id="cron-weekday"
+          v-bind="validation('cron-weekday')"
           v-model.trim="form.cron_day_of_week"
           class="input"
           placeholder="*, wed, mon-fri"
@@ -297,12 +313,27 @@
 </section>
 </template>
 <script setup>
-import { computed, toRef } from 'vue';
+import { computed, nextTick, ref, toRef } from 'vue';
 import { familyOptions, typeOptions, weekdayOptions } from '../scheduleForm.js';
 import { businessDateTime } from '../timebase.js';
 
-const props = defineProps({ form: { type: Object, required: true } });
+const props = defineProps({ form: { type: Object, required: true }, issue: Object });
 const form = toRef(props, 'form');
+function validation(id) {
+  return props.issue?.id === id ? { 'aria-invalid': 'true', 'aria-describedby': 'schedule-rule-error' } : {};
+}
+const timeGrid = ref(null);
+async function addTime() {
+  const index = form.value.daily_times.push('') - 1;
+  await nextTick();
+  timeGrid.value?.querySelector(`#daily-time-${index}`)?.focus();
+}
+async function removeTime(index) {
+  const times = form.value.daily_times;
+  times.splice(index, 1);
+  await nextTick();
+  timeGrid.value?.querySelector(`#daily-time-${Math.min(index, times.length - 1)}`)?.focus();
+}
 const activeTypeOptions = computed(() => typeOptions[form.value.schedule_family] || typeOptions.interval);
 const usesFixedTime = computed(() => ['daily_fixed', 'weekly_fixed', 'monthly_fixed', 'monthly_last_day'].includes(form.value.schedule_type));
 const familyIcons = {

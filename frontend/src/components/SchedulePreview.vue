@@ -9,7 +9,7 @@
       <span v-else-if="!enabled" class="tag info">仅预览 · 自动调度关闭</span>
       <span v-else class="tag success">按当前规则推算</span>
     </div>
-    <p v-if="problem" class="preview-problem" role="alert">{{ problem }}</p>
+    <p v-if="problem" id="schedule-rule-error" class="preview-problem" role="alert">{{ problem }}</p>
     <template v-else>
       <p class="preview-rule">{{ rule }}</p>
       <div v-if="previewError" class="inline-alert danger" role="alert">

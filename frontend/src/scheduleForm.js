@@ -143,6 +143,10 @@ export function scheduleRule(form) {
 export function scheduleDraft(form, baseline) {
   const draft = { ...form };
   for (const field of timingFields) draft[field] = baseline[field];
+  // Match the server's defaults in both the change summary and the saved payload.
+  for (const { key, fallback } of runFields) {
+    if (draft[key] === '') draft[key] = fallback;
+  }
   return Object.assign(draft, scheduleRule(form));
 }
 
@@ -174,32 +178,72 @@ export function scheduleRuleText(form = {}) {
   }
 }
 
-function within(value, max = Number.MAX_SAFE_INTEGER) {
-  return Number.isInteger(Number(value)) && value >= 1 && value <= max;
+export const runFields = [
+  { id: 'max-instances', key: 'max_instances', label: '同时执行上限', min: 1, max: 2147483647, fallback: 1 },
+  { id: 'timeout-seconds', key: 'timeout_seconds', label: '超时秒数', min: 0, max: 2147483647, fallback: 0 },
+];
+export const resourceFields = [
+  { id: 'task-memory', key: 'memory_mb', label: '内存地址空间上限（MiB）', min: 0 },
+  { id: 'task-cpu', key: 'cpu_seconds', label: 'CPU 时间上限（秒）', min: 0 },
+  { id: 'task-file', key: 'file_mb', label: '单文件大小上限（MiB）', min: 0 },
+  { id: 'task-misfire', key: 'misfire_grace_seconds', label: '调度延迟容忍（秒）', min: 1 },
+];
+
+function within(value, max = Number.MAX_SAFE_INTEGER, min = 1) {
+  return value != null && String(value).trim() !== '' && Number.isInteger(Number(value)) && value >= min && value <= max;
 }
 
-export function scheduleRuleProblem(form, now = Date.now()) {
+// 保存时运行上限和超时允许留空并使用默认值，资源与延迟字段则必须填写整数。
+export function scheduleSettingErrors(form) {
+  const errors = {};
+  if (Array.from(form.task_name || '').length > 200) errors['task-name'] = '任务名称不能超过 200 个字符。';
+  if (Array.from(form.main_file || '').length > 500) errors['main-file'] = '执行入口不能超过 500 个字符。';
+  for (const { id, key, label, min, max, fallback } of [...runFields, ...resourceFields]) {
+    const value = form[key];
+    if (fallback != null && (value == null || value === '')) continue;
+    if (!within(value, max, min)) {
+      const range = min ? '正整数' : '非负整数';
+      errors[id] = max && value > max ? `${label}不能超过 ${max}。` : `${label}须为${range}。`;
+    }
+  }
+  return errors;
+}
+
+export function scheduleRuleIssue(form, now = Date.now()) {
   const type = form.schedule_type;
-  if (type === 'interval_minutes' && !within(form.interval_minutes)) return '间隔分钟须为正整数。';
-  if (type === 'interval_hours' && !within(form.interval_hours)) return '间隔小时须为正整数。';
-  if (ruleFields[type]?.includes('fixed_time') && !form.fixed_time) return '请选择执行时间。';
-  if (type === 'monthly_fixed' && !within(form.month_day, 31)) return '每月日期须为 1 至 31 的整数。';
+  if (type === 'interval_minutes' && !within(form.interval_minutes)) return { id: 'interval-minutes', message: '间隔分钟须为正整数。' };
+  if (type === 'interval_hours' && !within(form.interval_hours)) return { id: 'interval-hours', message: '间隔小时须为正整数。' };
+  if (ruleFields[type]?.includes('fixed_time') && !form.fixed_time) return { id: 'fixed-time', message: '请选择执行时间。' };
+  if (type === 'monthly_fixed' && !within(form.month_day, 31)) return { id: 'month-day', message: '每月日期须为 1 至 31 的整数。' };
   if (type === 'daily_times') {
-    if (!form.daily_times?.length || form.daily_times.length > 48) return '每天可设置 1 至 48 个时间点。';
-    if (form.daily_times.some(value => !value)) return '请补齐或删除空白时间点。';
+    if (!form.daily_times?.length || form.daily_times.length > 48) {
+      return { id: form.daily_times?.length ? 'daily-time-48' : 'add-daily-time', message: '每天可设置 1 至 48 个时间点。' };
+    }
+    const index = form.daily_times.findIndex(value => !value);
+    if (index >= 0) return { id: `daily-time-${index}`, message: `请补齐或删除空白时间点（第 ${index + 1} 个）。` };
   }
   if (type === 'once_at') {
     const date = timestamp(form.run_datetime);
-    if (!Number.isFinite(date)) return '请选择单次执行时间。';
-    if (date <= now) return '单次执行时间已过，请选择未来的北京时间。';
+    if (!Number.isFinite(date)) return { id: 'run-datetime', message: '请选择单次执行时间。' };
+    if (date <= now) return { id: 'run-datetime', message: '单次执行时间已过，请选择未来的北京时间。' };
   }
   if (type === 'window_minutes') {
-    if (!form.window_start || !form.window_end) return '请选择窗口的开始和结束时间。';
-    if (form.window_start >= form.window_end) return '结束时间须晚于开始时间，暂不支持跨天。';
-    if (!within(form.window_interval_minutes, 1440)) return '窗口间隔须为 1 至 1440 分钟的整数。';
+    if (!form.window_start || !form.window_end) {
+      return { id: !form.window_start ? 'window-start' : 'window-end', message: '请选择窗口的开始和结束时间。' };
+    }
+    if (form.window_start >= form.window_end) return { id: 'window-end', message: '结束时间须晚于开始时间，暂不支持跨天。' };
+    if (!within(form.window_interval_minutes, 1440)) return { id: 'window-interval', message: '窗口间隔须为 1 至 1440 分钟的整数。' };
   }
-  if (type === 'custom_cron' && ruleFields.custom_cron.some(key => !String(form[key] ?? '').trim())) {
-    return '请填写全部 Cron 字段，不限制的字段填 *。';
+  if (type === 'custom_cron') {
+    const field = ruleFields.custom_cron.find(key => !String(form[key] ?? '').trim());
+    if (field) return {
+      id: field === 'cron_day_of_week' ? 'cron-weekday' : field.replace('_', '-'),
+      message: '请填写全部 Cron 字段，不限制的字段填 *。',
+    };
   }
-  return '';
+  return null;
+}
+
+export function scheduleRuleProblem(form, now = Date.now()) {
+  return scheduleRuleIssue(form, now)?.message || '';
 }
