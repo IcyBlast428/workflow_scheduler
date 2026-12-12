@@ -257,19 +257,24 @@
             :favorites="favorites"
             :only-favorites="onlyFavorites"
             :batch-busy="batchBusy"
+            :batch-failures="batchFailures"
             :pending-actions="pendingActions"
             :can-manage="canManage"
             :can-operate="canOperate"
             @search="searchTasks()"
+            @filter="applyTaskFilter"
             @reset="resetTaskFilters"
+            @restore-list="switchView('tasks')"
+            @retry="loadTasks()"
             @page="setTaskPage"
             @page-size="setTaskPageSize"
             @batch="batchTaskAction"
-            @clear-selection="selectedTasks = []"
+            @selection="setSelectedTasks"
             @favorite="toggleFavorite"
             @select="toggleSelected"
             @detail="detailPid = $event"
             @execution="openActiveExecution"
+            @history="openTaskHistory({pid: $event.id})"
             @action="editTask"
             @pause="pauseTask"
             @call="handleCallTask"
@@ -542,18 +547,21 @@ const {
   onlyFavorites,
   selectedTasks,
   batchBusy,
+  batchFailures,
   toggleFavorite,
   toggleSelected,
+  setSelectedTasks,
   loadTasks,
   loadGroups,
   resetTaskFilters,
+  applyTaskFilter,
   searchTasks,
   setFavoritesOnly,
   setTaskOverview,
   setTaskPage,
   setTaskPageSize,
   batchTaskAction,
-} = useTaskWorkspace(() => user.name, {
+} = useTaskWorkspace(() => token.value ? user.name : '', {
   markBackendHealthy,
   handleRequestFailure,
   requestConfirm,
@@ -901,6 +909,15 @@ function openMatrixLogs(record) {
 function showFilteredTasks(status) {
   window.location.hash = routeHash('tasks', { overview: status || 'all' });
 }
+// Keep a dashboard link reloadable without overwriting the user's saved list.
+watch(() => tasks.overview, overview => {
+  if (!overview || view.value !== 'tasks') return;
+  const current = readRoute(window.location.hash);
+  if (current.view !== 'tasks' || current.params.get('overview') === overview) return;
+  current.params.set('overview', overview);
+  acceptedHash = routeHash('tasks', Object.fromEntries(current.params));
+  window.history.replaceState(window.history.state, '', acceptedHash);
+});
 onMounted(async () => {
   if (!navItems.some((item) => item.id === view.value)) {
     view.value = 'dashboard';

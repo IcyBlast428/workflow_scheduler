@@ -279,7 +279,9 @@ test('narrow batch actions keep task rows in place and are reachable by keyboard
   await page.setViewportSize({ width: 320, height: 844 });
   await login(page);
   const firstRow = page.locator('.task-table tbody tr').first();
-  const checkbox = firstRow.getByRole('checkbox');
+  // The first fixture has no schedule. Keep measuring its position while selecting a configured task.
+  await expect(firstRow.getByRole('checkbox')).toBeDisabled();
+  const checkbox = slow(page).getByRole('checkbox');
   const settings = page.locator('.list-settings');
   const view = page.getByRole('group', { name: '任务视图' });
   const batch = page.getByRole('group', { name: '批量操作' });

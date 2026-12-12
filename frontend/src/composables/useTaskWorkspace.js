@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { reactive, ref, watch, onScopeDispose } from 'vue';
 import { readPreference, writePreference } from '../workspacePreferences.js';
+import { useTaskBatch, MAX_BATCH } from '../taskBatch.js';
 
 const defaults = () => ({
   currentPage: 1,
@@ -25,10 +26,12 @@ export function useTaskWorkspace(
   { markBackendHealthy, handleRequestFailure, requestConfirm, pushToast },
 ) {
   let taskRequestSerial = 0;
-  let overview = '';
+  let groupRequestSerial = 0;
+  let displayedQuery = '';
   let savedList = null;
   onScopeDispose(() => {
     taskRequestSerial++;
+    groupRequestSerial++;
   });
   const tasks = reactive({
     loading: false,
@@ -37,16 +40,25 @@ export function useTaskWorkspace(
     items: [],
     total: 0,
     groups: [],
+    overview: '',
     params: defaults(),
     draft: {},
   });
   const favorites = ref([]),
     onlyFavorites = ref(false),
-    selectedTasks = ref([]),
-    batchBusy = ref(false);
+    selectedTasks = ref([]);
+  const { batchTaskAction, batchBusy, batchFailures } = useTaskBatch({
+    identity, selectedTasks, api, requestConfirm, pushToast, handleRequestFailure, loadTasks,
+  });
   const filterKeys = ['taskid', 'taskname', 'taskgroup', 'status', 'owner', 'tag'];
   function syncDraft() {
     for (const key of filterKeys) tasks.draft[key] = tasks.params[key];
+  }
+  function clearResults() {
+    displayedQuery = '';
+    tasks.loaded = false;
+    tasks.items = [];
+    tasks.total = 0;
   }
   // 收藏、筛选与勾选状态按用户隔离；切换账号时也会使旧请求序号失效。
   const key = () => `wfs:tasks:${identity() || 'anonymous'}`;
@@ -54,12 +66,13 @@ export function useTaskWorkspace(
     identity,
     () => {
       taskRequestSerial++;
-      overview = '';
+      groupRequestSerial++;
+      tasks.overview = '';
       savedList = null;
       tasks.loading = false;
-      tasks.loaded = false;
-      tasks.items = [];
-      tasks.total = 0;
+      tasks.error = '';
+      tasks.groups = [];
+      clearResults();
       const saved = readPreference(key(), {});
       Object.assign(tasks.params, defaults());
       for (const field of Object.keys(tasks.params))
@@ -73,7 +86,7 @@ export function useTaskWorkspace(
       onlyFavorites.value = Boolean(saved.onlyFavorites);
       selectedTasks.value = [];
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   );
   function saveFilters() {
     const list = savedList || { params: tasks.params, onlyFavorites: onlyFavorites.value };
@@ -86,27 +99,26 @@ export function useTaskWorkspace(
 
   function setTaskOverview(value) {
     const next = overviewFilters.has(value) ? value : '';
-    if (next === overview) return false;
+    if (next === tasks.overview) return false;
     if (next) {
-      savedList ??= { params: { ...tasks.params }, onlyFavorites: onlyFavorites.value };
+      savedList ??= { params: { ...tasks.params }, draft: { ...tasks.draft }, onlyFavorites: onlyFavorites.value };
       Object.assign(tasks.params, defaults(), {
         pagesize: savedList.params.pagesize,
         status: overviewFilters.get(next),
       });
+      syncDraft();
       onlyFavorites.value = false;
     } else {
       Object.assign(tasks.params, savedList.params);
+      Object.assign(tasks.draft, savedList.draft);
       onlyFavorites.value = savedList.onlyFavorites;
       savedList = null;
     }
-    overview = next;
-    syncDraft();
+    tasks.overview = next;
     taskRequestSerial++;
     tasks.loading = false;
-    tasks.loaded = false;
     tasks.error = '';
-    tasks.items = [];
-    tasks.total = 0;
+    clearResults();
     selectedTasks.value = [];
     return true;
   }
@@ -114,19 +126,39 @@ export function useTaskWorkspace(
     favorites.value = favorites.value.includes(id)
       ? favorites.value.filter((value) => value !== id)
       : [...favorites.value, id];
+    if (onlyFavorites.value) {
+      selectedTasks.value = [];
+      const lastPossiblePage = Math.max(1, Math.ceil(favorites.value.length / tasks.params.pagesize));
+      tasks.params.currentPage = Math.min(tasks.params.currentPage, lastPossiblePage);
+      return loadTasks();
+    }
     saveFilters();
   }
+  function setSelectedTasks(ids = []) {
+    if (batchBusy.value) return false;
+    const unique = [...new Set(ids)];
+    if (unique.length > MAX_BATCH) {
+      pushToast('error', '选择任务过多', `一次最多选择 ${MAX_BATCH} 个任务。`);
+      return false;
+    }
+    selectedTasks.value = unique;
+    return true;
+  }
   function toggleSelected(id) {
-    selectedTasks.value = selectedTasks.value.includes(id)
+    return setSelectedTasks(selectedTasks.value.includes(id)
       ? selectedTasks.value.filter((value) => value !== id)
-      : [...selectedTasks.value, id];
+      : [...selectedTasks.value, id]);
   }
   async function loadGroups() {
+    const serial = ++groupRequestSerial;
     try {
-      tasks.groups = await api.groups();
+      const groups = await api.groups();
+      if (serial !== groupRequestSerial) return;
+      tasks.groups = groups;
       markBackendHealthy();
     } catch (error) {
-      await handleRequestFailure(error, { toastTitle: '分组加载失败' });
+      if (serial === groupRequestSerial)
+        await handleRequestFailure(error, { toastTitle: '分组加载失败' });
     }
   }
 
@@ -139,21 +171,29 @@ export function useTaskWorkspace(
     if (!options.silent) {
       tasks.loading = true;
     }
+    const params = { ...tasks.params, ids: onlyFavorites.value ? favorites.value : [] };
+    const query = JSON.stringify(params);
+    // 仅相同查询的刷新可保留上次结果，筛选或翻页失败时不能显示旧行。
+    if (query !== displayedQuery) clearResults();
     tasks.error = '';
     try {
       saveFilters();
       if (onlyFavorites.value && !favorites.value.length) {
-        tasks.items = [];
-        tasks.total = 0;
+        clearResults();
+        tasks.params.currentPage = 1;
         tasks.loaded = true;
         return;
       }
-      const data = await api.taskState({
-        ...tasks.params,
-        ids: onlyFavorites.value ? favorites.value : [],
-      });
+      const data = await api.taskState(params);
       if (serial !== taskRequestSerial) return;
       markBackendHealthy();
+      // 收藏移除或实时状态变化后，原来的最后一页可能已经不存在。
+      const lastPage = Math.max(1, Math.ceil(data.total / params.pagesize));
+      if (params.currentPage > lastPage) {
+        tasks.params.currentPage = lastPage;
+        if (data.total) return loadTasks(false, options);
+      }
+      displayedQuery = query;
       tasks.loaded = true;
       tasks.items = data.items || [];
       tasks.total = data.total || 0;
@@ -168,14 +208,33 @@ export function useTaskWorkspace(
     }
   }
 
-  function searchTasks(favoritesOnly = onlyFavorites.value) {
-    if (favoritesOnly !== onlyFavorites.value ||
-        filterKeys.some(key => tasks.draft[key] !== tasks.params[key])) {
+  function refreshFilters(changed) {
+    if (changed) {
       selectedTasks.value = [];
+      if (tasks.overview) tasks.overview = tasks.params.status || 'all';
     }
+    return loadTasks(true);
+  }
+
+  function applyTaskFilter(field, value) {
+    if (field === 'onlyFavorites') return setFavoritesOnly(Boolean(value));
+    if (!filterKeys.includes(field)) return;
+    const previous = tasks.params[field];
+    if (previous === value) return;
+    // 点击标签或移除条件时，保留同一输入框内仍未提交的新文本。
+    if (tasks.draft[field] === previous || field === 'status' || field === 'taskgroup') {
+      tasks.draft[field] = value;
+    }
+    tasks.params[field] = value;
+    return refreshFilters(true);
+  }
+
+  function searchTasks(favoritesOnly = onlyFavorites.value) {
+    const changed = favoritesOnly !== onlyFavorites.value ||
+      filterKeys.some(key => tasks.draft[key] !== tasks.params[key]);
     onlyFavorites.value = favoritesOnly;
     Object.assign(tasks.params, tasks.draft);
-    return loadTasks(true);
+    return refreshFilters(changed);
   }
 
   function resetTaskFilters() {
@@ -184,72 +243,26 @@ export function useTaskWorkspace(
   }
 
   function setFavoritesOnly(value) {
-    if (value !== onlyFavorites.value) {
-      selectedTasks.value = [];
-      onlyFavorites.value = value;
-    }
-    return loadTasks(true);
+    const changed = value !== onlyFavorites.value;
+    onlyFavorites.value = value;
+    return refreshFilters(changed);
   }
 
   function setTaskPage(page) {
     tasks.params.currentPage = page;
-    loadTasks();
+    return loadTasks();
   }
 
   function setTaskPageSize(size) {
     tasks.params.pagesize = size;
-    tasks.params.currentPage = 1;
-    loadTasks();
-  }
-
-  async function batchTaskAction(action) {
-    if (batchBusy.value) return;
-    batchBusy.value = true;
-    try {
-      const ids = [...selectedTasks.value];
-      const { preview } = await api.batch({ ids, action, preview: true });
-      const label = action === 'pause' ? '暂停调度' : '启用调度';
-      const confirmed = await requestConfirm({
-        title: `批量${label}`,
-        message: `将对 ${preview.length} 个任务${label}。`,
-        details: [
-          ...preview.map(
-            (item) => `${item.name} (${item.pid}) · 活动 ${item.active}`,
-          ),
-          '正在执行的实例继续运行；本操作只改变后续调度。',
-        ],
-        confirmText: label,
-        danger: true,
-      });
-      if (!confirmed) return;
-      const data = await api.batch({
-        ids,
-        action,
-        versions: Object.fromEntries(
-          preview.map((item) => [item.pid, item.version]),
-        ),
-      });
-      const failures = data.results.filter((item) => !item.ok);
-      selectedTasks.value = failures.map((item) => item.pid);
-      pushToast(
-        failures.length ? 'error' : 'success',
-        '批量操作结果',
-        failures.length
-          ? failures.map((item) => `${item.pid}：${item.message}`).join('；')
-          : `${data.results.length} 个任务已${label}`,
-      );
-      await loadTasks();
-    } catch (error) {
-      await handleRequestFailure(error, { toastTitle: '批量操作失败' });
-    } finally {
-      batchBusy.value = false;
-    }
+    return loadTasks(true);
   }
   return {
     loadTasks,
     loadGroups,
     resetTaskFilters,
     searchTasks,
+    applyTaskFilter,
     setFavoritesOnly,
     setTaskOverview,
     setTaskPage,
@@ -259,7 +272,9 @@ export function useTaskWorkspace(
     favorites,
     onlyFavorites,
     selectedTasks,
+    setSelectedTasks,
     batchBusy,
+    batchFailures,
     toggleFavorite,
     toggleSelected,
   };

@@ -1,30 +1,34 @@
 <template>
   <section class="panel">
-    <form class="task-search" @submit.prevent="$emit('search')">
-      <div class="task-search-basic">
-        <label>任务名称<input id="taskname" v-model.trim="tasks.draft.taskname" class="input" placeholder="搜索名称关键字"></label>
-        <label v-if="!narrow">标签<input v-model.trim="tasks.draft.tag" class="input" placeholder="搜索标签"></label>
-        <label>任务状态<select v-model="tasks.draft.status" class="select" aria-label="任务状态"><option value="">全部状态</option><option value="active">有活动实例</option><option value="failed">最近结果异常</option><option value="invalid">配置异常</option><option value="enabled">调度已启用</option></select></label>
-        <div class="filter-actions"><button class="btn primary" type="submit"><svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>搜索</button><button class="btn" type="button" @click="$emit('reset')">清空</button><button class="btn" type="button" :aria-expanded="advancedOpen" aria-controls="task-advanced-filters" @click="advancedOpen=!advancedOpen">更多筛选{{ advancedCount ? ' · '+advancedCount : '' }}</button><label class="checkbox-row"><input :checked="onlyFavorites" type="checkbox" @change="$emit('favorites-only',$event.target.checked)">仅看收藏</label></div>
-      </div>
-      <div v-show="advancedOpen" id="task-advanced-filters" class="task-search-advanced">
-        <label v-if="narrow">标签<input v-model.trim="tasks.draft.tag" class="input" placeholder="搜索标签"></label>
-        <label>任务 ID<input id="taskid" v-model.trim="tasks.draft.taskid" class="input" placeholder="PID"></label>
-        <label>任务分组<select v-model="tasks.draft.taskgroup" class="select" aria-label="任务分组"><option value="">全部分组</option><option v-for="group in tasks.groups" :key="group" :value="group">{{ group }}</option></select></label>
-        <label>负责人<input v-model.trim="tasks.draft.owner" class="input" placeholder="负责人关键字"></label>
-      </div>
-    </form>
+    <TaskFilters :tasks="tasks" :narrow="narrow" :only-favorites="onlyFavorites"
+      @search="$emit('search')" @reset="$emit('reset')" @restore-list="$emit('restore-list')"
+      @filter="(key, value) => $emit('filter', key, value)" @favorites-only="$emit('favorites-only', $event)" />
+    <details v-if="batchFailures.length" class="batch-failures" open>
+      <summary>批量操作有 {{ batchFailures.length }} 项失败，已保留选择</summary>
+      <ul><li v-for="item in batchFailures" :key="item.pid">
+        <button type="button" @click="$emit('detail', item.pid)">{{ item.name }} ({{ item.pid }})</button>
+        {{ item.message }}
+      </li></ul>
+    </details>
     <div class="list-control-lane" :class="{ 'is-grid': view === 'grid', 'is-selecting': selecting }">
       <div class="task-view-switch" role="group" aria-label="任务视图" :inert="narrow && selecting">
         <button ref="listViewButton" type="button" :aria-pressed="view === 'list'" @click="view = 'list'">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h10" /></svg>
           列表
         </button>
+        <button type="button" :aria-pressed="view === 'cards'" @click="view = 'cards'">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4.5 6h7m-7 3h4"/></svg>
+          卡片
+        </button>
         <button type="button" :aria-pressed="view === 'grid'" @click="view = 'grid'">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="4" height="4" rx=".6" /><rect x="10" y="2" width="4" height="4" rx=".6" /><rect x="2" y="10" width="4" height="4" rx=".6" /><rect x="10" y="10" width="4" height="4" rx=".6" /></svg>
           网格
         </button>
       </div>
+      <span v-if="tasks.loaded && !selecting" class="result-count">{{ tasks.total }} 个任务</span>
+      <button v-if="view !== 'list' && selectedTasks.length" type="button" class="return-selection" @click="view = 'list'">
+        已选 {{ selectedTasks.length }} 项 · 返回列表
+      </button>
       <details v-if="view === 'list'" v-show="narrow || !selecting" class="list-settings" :open="!narrow" :inert="selecting">
         <summary>显示设置</summary>
         <div class="list-view-toolbar">
@@ -46,20 +50,33 @@
         </div>
       </details>
       <div v-if="selecting" class="batch-toolbar" role="group" aria-label="批量操作">
-        <span class="selection-count">
+        <span class="selection-count" role="status" :title="'一次最多选择 ' + MAX_BATCH + ' 个任务'">
           已选 <strong>{{ selectedTasks.length }}</strong> 项<span v-if="otherPages"> · 其他页 {{ otherPages }} 项</span>
         </span>
         <div class="filter-actions">
-          <button class="btn" type="button" :disabled="batchBusy" @click="$emit('batch', 'pause')">批量暂停调度</button>
-          <button class="btn" type="button" :disabled="batchBusy" @click="$emit('batch', 'start')">批量启用调度</button>
-          <button class="btn" type="button" @click="clearSelection">取消选择</button>
+          <button class="btn" type="button" aria-label="批量暂停调度" :disabled="batchBusy" @click="$emit('batch', 'pause')">{{ narrow ? '暂停' : '批量暂停调度' }}</button>
+          <button class="btn primary" type="button" aria-label="批量启用调度" :disabled="batchBusy" @click="$emit('batch', 'start')">{{ narrow ? '启用' : '批量启用调度' }}</button>
+          <button class="btn" type="button" :disabled="batchBusy" @click="clearSelection">取消选择</button>
         </div>
       </div>
     </div>
     <LoadingStatus compact class="task-loading table-progress" :active="tasks.loading" label="正在更新任务列表…" />
-    <div v-if="tasks.error" class="error-state">{{ tasks.error }}</div>
+    <div v-if="tasks.error" class="error-state" role="alert">
+      {{ tasks.error }}
+      <button type="button" class="btn" @click="$emit('retry')">重新加载任务</button>
+    </div>
     <div v-if="!tasks.items.length && !tasks.error" class="empty-state">
-      <strong>{{ tasks.loading ? '正在读取任务' : '没有匹配的任务' }}</strong>
+      <strong v-if="tasks.loading || !tasks.loaded">正在读取任务</strong>
+      <template v-else-if="onlyFavorites && !favorites.length">
+        <strong>还没有收藏任务</strong>
+        <span>点击卡片上的星标，或在任务的更多操作中收藏。</span>
+        <button type="button" class="btn" @click="$emit('favorites-only', false)">退出仅看收藏</button>
+      </template>
+      <template v-else-if="hasFilters">
+        <strong>没有匹配的任务</strong>
+        <button type="button" class="btn" @click="$emit('reset')">清除筛选条件</button>
+      </template>
+      <strong v-else>暂无任务</strong>
     </div>
     <TaskTable
       v-else-if="tasks.items.length"
@@ -72,6 +89,9 @@
       :selected="selectedTasks"
       @favorite="$emit('favorite', $event)"
       @select="$emit('select', $event)"
+      @selection="$emit('selection', $event)"
+      @history="$emit('history', $event)"
+      @tag="$emit('filter', 'tag', $event)"
       @detail="$emit('detail', $event.id)"
       @execution="$emit('execution', $event)"
       @action="(row, state) => $emit('action', row, state)"
@@ -81,6 +101,7 @@
     />
     <Pagination
       :class="{ 'task-pagination-grid': view === 'grid' }"
+      :busy="tasks.loading"
       :page="tasks.params.currentPage"
       :page-size="tasks.params.pagesize"
       :total="tasks.total"
@@ -91,6 +112,8 @@
 </template>
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import TaskFilters from '../components/TaskFilters.vue';
+import { MAX_BATCH } from '../taskBatch.js';
 import TaskTable from '../components/TaskTable.vue';
 import LoadingStatus from '../components/LoadingStatus.vue';
 import Pagination from '../components/Pagination.vue';
@@ -103,6 +126,7 @@ const props = defineProps({
   favorites: Array,
   onlyFavorites: Boolean,
   batchBusy: Boolean,
+  batchFailures: { type: Array, default: () => [] },
   pendingActions: Object,
   canManage: Boolean,
   canOperate: Boolean,
@@ -113,7 +137,11 @@ const emit = defineEmits([
   'page',
   'page-size',
   'batch',
-  'clear-selection',
+  'selection',
+  'history',
+  'restore-list',
+  'retry',
+  'filter',
   'favorite',
   'select',
   'detail',
@@ -135,7 +163,7 @@ watch(preferenceKey, key => {
   const saved = readPreference(key, {});
   tablePreferences.value = {
     density: saved.density === 'compact' ? 'compact' : 'standard',
-    view: saved.view === 'grid' ? 'grid' : 'list',
+    view: ['grid', 'cards'].includes(saved.view) ? saved.view : 'list',
     columns: Array.isArray(saved.columns)
       ? optionalColumns.filter(option => saved.columns.includes(option.key)).map(option => option.key)
       : [],
@@ -165,7 +193,7 @@ const otherPages = computed(() => {
 const selecting = computed(() => view.value === 'list' && props.canOperate && props.selectedTasks.length > 0);
 const listViewButton = ref(null);
 async function clearSelection() {
-  emit('clear-selection');
+  emit('selection', []);
   // The cancel button disappears with the toolbar. Keep keyboard focus in this row.
   await nextTick();
   listViewButton.value?.focus({ preventScroll: true });
@@ -175,41 +203,40 @@ const narrow = ref(narrowViewport.matches);
 const updateViewport = event => { narrow.value = event.matches; };
 narrowViewport.addEventListener('change', updateViewport);
 onBeforeUnmount(() => narrowViewport.removeEventListener('change', updateViewport));
-const advancedOpen = ref(false);
-const advancedCount = computed(() => {
-  const { taskid, taskgroup, owner, tag } = props.tasks.draft;
-  return [taskid, taskgroup, owner, narrow.value && tag].filter(Boolean).length;
-});
+const hasFilters = computed(() => props.onlyFavorites ||
+  Object.keys(props.tasks.draft).some(key => props.tasks.params[key]));
 </script>
 
 <style scoped>
-.task-search { padding: var(--panel-padding) var(--panel-padding) 12px; display: grid; gap: 12px; }
-.task-search-basic { display: grid; grid-template-columns: minmax(180px,1fr) minmax(140px,.6fr) auto; gap: 12px; align-items: end; }
-.task-search label { display: grid; gap: 7px; font-size: 13px; color: var(--muted-strong); }
-.task-search .checkbox-row { display: flex; align-items: center; }
-.task-search-advanced { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
-.search-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }
-@media(max-width:1100px){.task-search-basic{grid-template-columns:1fr 1fr}.task-search-basic>.filter-actions{grid-column:1/-1}}
+.batch-failures { padding: 12px var(--panel-padding); color: var(--danger); background: var(--danger-soft); font-size: 13px; }
+.batch-failures summary { cursor: pointer; }
+.batch-failures ul { overflow: auto; max-height: 150px; padding: 0 0 0 18px; margin: 8px 0 0; }
+.batch-failures li { line-height: 1.8; overflow-wrap: anywhere; }
+.batch-failures button, .return-selection { border: 0; background: transparent; color: inherit; padding: 0; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.return-selection { margin-left: auto; font-size: 13px; color: var(--brand-strong); min-height: 36px; }
+.result-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .list-control-lane {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 16px;
-  min-height: 56px;
+  min-height: 58px;
   padding-inline: 20px;
   position: sticky;
-  top: 0;
+  top: 65px;
   z-index: 4;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
-.list-control-lane.is-grid { min-height: 44px; }
+.list-control-lane.is-grid { min-height: 50px; }
 .list-settings, .batch-toolbar { flex: 1; min-width: 0; }
 .list-view-toolbar { padding-block: 4px; }
-.batch-toolbar { gap: 6px 12px; padding: 4px 0; border-bottom: 0; }
+.list-view-toolbar .filter-actions { justify-content: flex-end; gap: 16px; }
+.list-view-toolbar :deep(.column-options) { inset-inline: auto 0; }
+.batch-toolbar { justify-content: space-between; gap: 6px 12px; padding: 4px 0; border-bottom: 0; }
+.selection-count strong { color: var(--brand-strong); }
 .task-pagination-grid { padding-block: 7px; }
 .task-pagination-grid :deep(.pagination-controls > :is(.btn, .select)) { min-height: 32px; padding-block: 4px; }
-.task-search-basic>.filter-actions{grid-column:1/-1}
 .task-view-switch {
   display: inline-flex;
   flex: none;
@@ -281,10 +308,13 @@ const advancedCount = computed(() => {
   .density-track::after { transition: inset-inline-start .15s ease; }
 }
 .list-settings > summary { display: none; }
-@media (min-width: 1300px) {
-  .task-search-basic { grid-template-columns:minmax(200px,360px) minmax(140px,240px) 140px auto; justify-content: start; }
-  .task-search-basic > .filter-actions { grid-column: auto; align-self: end; min-height: 40px; gap: 6px; }
-  .task-search-basic > .filter-actions .btn { padding-inline: 10px; }
+@media (max-width: 980px) {
+  .list-control-lane { top: 0; }
+}
+@media (max-width: 850px) {
+  .result-count { display: none; }
+  .task-view-switch > button { padding-inline: 6px; }
+  .batch-toolbar .btn { padding-inline: 8px; font-size: 12px; }
 }
 @media (max-width: 760px) {
   .batch-toolbar { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
@@ -297,14 +327,16 @@ const advancedCount = computed(() => {
     font-size: 13px;
     cursor: pointer;
   }
-  .task-search { padding: 12px 14px 4px; }
-  .task-search-basic { gap: 10px; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
-  .task-search label { min-width: 0; }
-  .task-search label :is(.input, .select) { width: 100%; min-width: 0; }
-  .task-search-advanced { grid-template-columns: 1fr; }
   .list-control-lane, .list-control-lane.is-grid { min-height: 50px; padding-inline: 14px; }
-  .task-view-switch > button { min-height: 34px; }
-  .list-settings > summary { padding-inline: 0; }
+  .list-settings > summary { padding-inline: 0; text-align: right; }
+  .list-control-lane { gap: 0 8px; }
+  .list-settings { min-width: 72px; }
+  .list-settings[open] { flex: 1 0 100%; }
+  .list-settings[open] > summary { text-align: left; }
+  .list-view-toolbar .filter-actions { justify-content: space-between; }
+  .task-view-switch > button { min-height: 32px; }
+  .selection-count { white-space: normal; }
+  .return-selection { font-size: 12px; }
   .task-pagination-grid :deep(.pagination-controls > :is(.btn, .select)) { min-height: 36px; }
   /* Keep the open or closed settings row in layout while its batch actions take over. */
   .is-selecting > :is(.task-view-switch, .list-settings) { visibility: hidden; }
@@ -317,5 +349,10 @@ const advancedCount = computed(() => {
   .batch-toolbar .selection-count { font-size: 12px; }
   .batch-toolbar .btn { min-height: 34px; padding: 6px 8px; font-size: 12px; }
   .batch-toolbar .filter-actions { gap: 6px; }
+}
+@media (max-width: 380px) {
+  .task-view-switch svg { display: none; }
+  .task-view-switch > button { padding-inline: 8px; }
+  .batch-toolbar .btn { padding-inline: 6px; }
 }
 </style>

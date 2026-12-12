@@ -45,6 +45,15 @@ npm.cmd run dev
 
 资源图遇到采样缺口时同时断开曲线与填充，选中时段展示当时运行的任务，时间重合不能说明任务引起了突增。
 
+### 任务列表
+
+列表适合对照各列和批量调度，卡片显示任务状态、最近结果、活动实例和下次执行，网格保留原有的高密度排列。浏览器按账号记住视图、列表密度和显示列。点击任务名可查看详情。列表和卡片的时钟按钮会按任务查询近 7 天的在线和归档记录，网格的同一入口在“更多”里。
+
+- 在任务页按 `/` 聚焦名称搜索。输入名称、标签、ID 或负责人后按回车提交。切换状态、分组、仅看收藏，或点击标准列表中的标签，会立即应用单个条件，保留未提交的文字。可从“已应用”区域单独移除条件。
+- 从总览进入的状态筛选不会覆盖普通列表的偏好。切换状态时同步更新链接中的 `overview`。点击“恢复我的筛选”返回普通列表。
+- 表头全选仅作用于本页已配置、配置有效且具备调度权限的任务。跨页选择合计最多 100 个，切换视图保留选择，更换筛选条件清空选择。只有列表显示批量操作栏。
+- 批量启停先按服务端预览逐项核对任务和版本，确认后才提交。版本冲突时需重新预览。部分失败时保留失败项及原因，方便逐项查看。选中范围或账号改变后，旧预览和迟到响应不再更新当前界面。
+
 ### 回归检查
 
 修改公共样式后，分别检查亮色、深色、宽屏和窄屏。项目的 Playwright 默认配置通过临时服务和隔离测试数据验证页面，需要先构建前端。
@@ -52,5 +61,6 @@ npm.cmd run dev
 ```powershell
 npm.cmd test
 npm.cmd run build
+npx.cmd playwright test tests/task-workspace.spec.js tests/task-scheduling.spec.js tests/workflow.spec.js tests/ui-refinement.spec.js
 npx.cmd playwright test tests/dashboard-insights.spec.js tests/dashboard-trend.spec.js tests/dashboard-stability.spec.js tests/dashboard-workspace.spec.js tests/dashboard-resource-peak.spec.js tests/dashboard-resource-layout.spec.js tests/ui-refinement.spec.js
 ```

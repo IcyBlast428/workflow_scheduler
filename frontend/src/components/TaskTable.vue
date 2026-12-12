@@ -1,5 +1,7 @@
 <template>
-  <div v-if="view === 'grid'" class="task-grid-wrap">
+  <TaskCards v-if="view === 'cards'" :rows="rows" :action-props="rowActionProps" :action-listeners="rowActionListeners"
+    :state-text="stateText" :state-class="stateClass" @detail="$emit('detail', $event)" @favorite="$emit('favorite', $event)" />
+  <div v-else-if="view === 'grid'" class="task-grid-wrap">
     <ul class="task-grid" aria-label="任务网格">
       <li
         v-for="{ row, scheduleState } in gridRows"
@@ -36,7 +38,18 @@
       </colgroup>
       <thead>
         <tr>
-          <th>任务名称</th>
+          <th>
+            <div class="name-heading">
+              <label v-if="canOperate" :title="pageHint">
+                <input type="checkbox" aria-label="全选本页可调度任务" :aria-description="pageHint"
+                  :checked="pageSelected" :indeterminate="partialPage"
+                  :disabled="busy || !eligible.length || pageOverflow"
+                  @change="togglePage" />
+                <span>本页可选 {{ eligible.length }} 项</span>
+              </label>
+              <span>任务名称</span>
+            </div>
+          </th>
           <th>组名</th>
           <th>调度状态</th>
           <th>活动实例 / 上限</th>
@@ -47,15 +60,17 @@
         </tr>
       </thead>
       <tbody>
-        <tr v-for="row in rows" :key="row.id">
+        <tr v-for="row in rows" :key="row.id" :data-selected="chosen.has(row.id)">
           <td class="task-name-cell">
             <div class="task-identity">
               <input
                 v-if="canOperate"
                 type="checkbox"
                 :aria-label="`选择任务 ${row.id}`"
-                :checked="selected.includes(row.id)"
-                :disabled="busy || !permitted(row,'schedule')"
+                :checked="chosen.has(row.id)"
+                :disabled="busy || Boolean(blocked.get(row.id))"
+                :title="blocked.get(row.id) || '选择任务 ' + row.id"
+                :aria-description="blocked.get(row.id) || undefined"
                 @change="$emit('select', row.id)"
               />
               <div class="task-name-copy">
@@ -63,15 +78,23 @@
                   <button class="task-name-link clip" type="button" :title="row.name" @click="$emit('detail', row)">
                     {{ row.name }}
                   </button>
+                  <svg v-if="favorites.includes(row.id)" class="favorite-mark" viewBox="0 0 20 20" role="img" aria-label="已收藏">
+                    <path d="m10 1.4 2.7 5.4 6 .9-4.4 4.2 1.1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9Z"/>
+                  </svg>
                   <span v-if="density === 'compact' && row.tags?.length" class="task-compact-tags clip" :title="row.tags.join('、')">
                     {{ row.tags.join(' · ') }}
                   </span>
                 </div>
                 <div v-if="density !== 'compact'" class="task-row-id mono muted clip" :title="row.id">{{ row.id }}</div>
-                <div v-if="density !== 'compact' && row.tags?.length" class="filter-actions"><span v-for="tag in row.tags" :key="tag" class="tag info">{{ tag }}</span></div>
+                <div v-if="density !== 'compact' && row.tags?.length" class="filter-actions">
+                  <button v-for="tag in row.tags" :key="tag" type="button" class="tag info tag-filter"
+                    :title="'按标签筛选 · ' + tag" :aria-label="'按标签筛选 ' + tag" @click="$emit('tag', tag)">
+                    <span class="clip">{{ tag }}</span>
+                  </button>
+                </div>
                 <div class="mobile-task-status">
-                  <span class="tag" :class="stateClass(row)">{{ stateText(row) }}</span>
-                  <span class="tag" :class="exitClass(row.last_status)">{{ exitLabel(row.last_status) }}</span>
+                  <span class="tag schedule-badge" :class="stateClass(row)">{{ stateText(row) }}</span>
+                  <TaskOutcome :state="row.last_status" />
                   <small v-if="columns.includes('group')">组名 {{ row.group_name || '—' }}</small>
                   <small v-if="columns.includes('pending')">活动 {{ row.running_instances || 0 }} / {{ row.max_instances || 1 }}</small>
                   <small v-if="columns.includes('failed')">连续 / 累计失败 {{ row.failed_times || 0 }} / {{ row.total_failures || 0 }}</small>
@@ -96,7 +119,7 @@
             {{ row.group_name || '-' }}
           </td>
           <td>
-            <span class="tag" :class="stateClass(row)">{{
+            <span class="tag schedule-badge" :class="stateClass(row)">{{
               stateText(row)
             }}</span>
           </td>
@@ -107,7 +130,7 @@
             >
           </td>
           <td>
-            <span class="tag" :class="exitClass(row.last_status)">{{ exitLabel(row.last_status) }}</span>
+            <TaskOutcome :state="row.last_status" />
           </td>
           <td>
             <span class="tag" :class="row.failed_times ? 'danger' : 'info'"
@@ -115,9 +138,8 @@
             >
           </td>
           <td class="next-run-cell">
-            <span class="next-run-value" :title="row.next_run_time || '-'">{{
-              row.next_run_time || '-'
-            }}</span>
+            <time v-if="row.next_run_time" class="next-run-value" :title="row.next_run_time">{{ row.next_run_time }}</time>
+            <span v-else class="unplanned">未安排</span>
           </td>
           <td class="action-cell">
             <TaskRowActions v-bind="rowActionProps(row)" v-on="rowActionListeners" />
@@ -130,6 +152,9 @@
 
 <script setup>
 import { computed } from 'vue';
+import TaskCards from './TaskCards.vue';
+import TaskOutcome from './TaskOutcome.vue';
+import { batchBlockReason, MAX_BATCH } from '../taskBatch.js';
 import TaskRowActions from './TaskRowActions.vue';
 import { exitLabel, exitClass } from '../executionLabels';
 const props = defineProps({
@@ -159,16 +184,20 @@ const emit = defineEmits([
   'detail',
   'favorite',
   'select',
+  'selection',
+  'history',
+  'tag',
   'execution',
 ]);
 const rowActionListeners = Object.fromEntries(
-  ['action', 'pause', 'call', 'schedule', 'favorite', 'execution']
+  ['action', 'pause', 'call', 'schedule', 'favorite', 'execution', 'history']
     .map(event => [event, (...args) => emit(event, ...args)]),
 );
 
 function rowActionProps(row) {
   return {
     row,
+    grid: props.view === 'grid',
     canOperate: props.canOperate,
     canManage: props.canManage,
     busy: props.busy,
@@ -177,7 +206,38 @@ function rowActionProps(row) {
   };
 }
 
-function permitted(row,capability) { return props.canManage || row.permissions?.includes(capability); }
+const chosen = computed(() => new Set(props.selected));
+const eligible = computed(() => props.rows.filter(row => !batchBlockReason(row, props.canManage)).map(row => row.id));
+const unselected = computed(() => eligible.value.filter(id => !chosen.value.has(id)));
+const pageSelected = computed(() => eligible.value.length > 0 && !unselected.value.length);
+const partialPage = computed(() => !pageSelected.value && unselected.value.length < eligible.value.length);
+const pageOverflow = computed(() => chosen.value.size + unselected.value.length > MAX_BATCH);
+const limitHint = '一次最多选择 ' + MAX_BATCH + ' 个任务，请先取消部分选择';
+const pageHint = computed(() => {
+  if (pageOverflow.value) return limitHint;
+  if (!eligible.value.length) return '本页没有可批量调度的任务';
+  return pageSelected.value ? '取消选择本页可调度任务' : '全选本页 ' + eligible.value.length + ' 个可调度任务';
+});
+const blocked = computed(() => {
+  const reasons = new Map();
+  for (const row of props.rows) {
+    // Always allow removing a selection that has since become ineligible.
+    if (chosen.value.has(row.id)) continue;
+    const reason = batchBlockReason(row, props.canManage);
+    if (reason || chosen.value.size >= MAX_BATCH) reasons.set(row.id, reason || limitHint);
+  }
+  return reasons;
+});
+function togglePage() {
+  const ids = new Set(chosen.value);
+  const remove = pageSelected.value;
+  for (const id of eligible.value) {
+    if (remove) ids.delete(id);
+    else ids.add(id);
+  }
+  emit('selection', [...ids]);
+}
+
 function stateText(row) {
   if (row.state === 'invalid') {
     return '配置错误';
@@ -228,6 +288,25 @@ function gridScheduleState(row) {
 :global(html:has(.task-table-wrap)) { scrollbar-gutter: stable; }
 .task-table.hide-group .col-group,.task-table.hide-group tr>:nth-child(2),.task-table.hide-pending .col-pending,.task-table.hide-pending tr>:nth-child(4),.task-table.hide-failed .col-failed,.task-table.hide-failed tr>:nth-child(6){display:none}
 .task-table.hide-group.hide-pending.hide-failed { min-width: 720px; }
+.task-table .col-actions { width: 224px; }
+.task-table .col-pending, .task-table .col-failed { width: 132px; }
+.task-table .col-next { width: 172px; }
+.task-table .next-run-value { display: inline; font-size: 13px; width: auto; }
+.unplanned { font-size: 13px; color: var(--muted); }
+.name-heading, .name-heading label { display: flex; align-items: center; gap: 9px; }
+.name-heading label { cursor: pointer; }
+.name-heading label span { display: none; }
+.name-heading label:has(:disabled), input:disabled { cursor: not-allowed; }
+input:enabled { cursor: pointer; }
+.task-table .task-identity { gap: 9px; }
+.task-table .task-name-copy { flex: 1; }
+.task-table .task-row-id { font-size: 12px; }
+.tag-filter { border: 1px solid transparent; max-width: 100%; }
+.tag-filter:hover { color: var(--brand-strong); border-color: var(--brand); }
+.schedule-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.favorite-mark { width: 15px; height: 15px; flex: none; fill: var(--chart-gold); }
+.task-table tbody tr[data-selected=true] .task-name-cell { box-shadow: inset 3px 0 var(--brand); }
+.task-table tbody tr[data-selected=true]:is(:hover, :focus-within) { background: var(--brand-soft); }
 .task-table :deep(.run-once) { color: var(--brand-strong); background: var(--accent-soft); border-color: transparent; gap: 4px; }
 .task-table :deep(.run-once:hover:not(:disabled)) { border-color: var(--brand); }
 .task-grid :deep(.run-once svg) { display: none; }
@@ -254,6 +333,8 @@ function gridScheduleState(row) {
   font-size: 13px;
   line-height: 18px;
 }
+.task-table.compact tbody :deep(.task-actions > .history-link) { padding-inline: 0; width: 30px; }
+.task-table .task-name-link { overflow-wrap: anywhere; }
 
 .task-grid {
   display: grid;
@@ -319,6 +400,14 @@ function gridScheduleState(row) {
 }
 @media (max-width: 560px) {
   .task-table.hide-group.hide-pending.hide-failed { min-width: 0; }
+  .task-table thead:has(input) { display: block; }
+  .task-table thead th { display: none; }
+  .task-table thead th:first-child { display: block; padding-block: 10px; font-size: 12px; }
+  .name-heading > span { display: none; }
+  .name-heading label span { display: inline; }
+  .task-table tbody tr[data-selected=true] .task-name-cell { box-shadow: none; }
+  .task-table tbody tr[data-selected=true] { box-shadow: inset 3px 0 var(--brand); }
+  .task-table :deep(.task-actions > .btn) { min-height: 38px; }
   .task-table.compact tbody tr { padding-block: 10px; }
   .task-table.compact tbody td { padding-block: 0; }
   .task-table.compact tbody .task-identity { align-items: flex-start; }

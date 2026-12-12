@@ -1,0 +1,211 @@
+import { expect, test } from '@playwright/test';
+
+const reply = data => ({ json: { code: 20000, data } });
+const sample = (id, fields = {}) => ({
+  id, name: id, group_name: '验收示例', schedule_configured: true, schedule_enabled: true,
+  state: 'true', max_instances: 2, running_instances: 0, next_run_time: '2026-12-20 15:20:00',
+  last_status: 0, ...fields,
+});
+const tasks = [
+  sample('acceptance__slow', { name: '每日销售汇总', tags: ['日报', '数据仓库', '华南', '合并'] }),
+  sample('job-2', { name: '订单增量同步', last_status: -9, pending: true, running_instances: 1, tags: ['订单'] }),
+  sample('job-3', { name: '月末结算', state: 'pause', last_status: -1, next_run_time: '' }),
+  sample('job-4', { name: '归档检查', state: 'invalid', config_error: '配置文件缺失', last_status: null, next_run_time: '' }),
+  sample('job-5', { name: '导入历史快照', schedule_configured: false, state: 'false', next_run_time: '' }),
+];
+async function login(page, user = 'admin', hash = 'tasks') {
+  await page.goto('/#' + hash);
+  await page.getByLabel('用户名', { exact: true }).fill(user);
+  await page.getByLabel('密码', { exact: true }).fill('browser-test-password');
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(page.locator('.app-shell')).toBeVisible();
+}
+async function mockTasks(page, rows = tasks) {
+  const queries = [];
+  await page.route('**/api/taskinfo/state?*', route => {
+    const query = new URL(route.request().url()).searchParams;
+    queries.push(query);
+    const ids = query.getAll('ids[]');
+    const size = Number(query.get('pagesize'));
+    const offset = (Number(query.get('currentPage')) - 1) * size;
+    const matched = rows.filter(row => (!ids.length || ids.includes(row.id))
+      && (!query.get('tag') || row.tags?.includes(query.get('tag')))
+      && (!query.get('taskname') || row.name.includes(query.get('taskname')))
+      && (query.get('status') !== 'enabled' || row.state === 'true'));
+    return route.fulfill(reply({ items: matched.slice(offset, offset + size), total: matched.length }));
+  });
+  return queries;
+}
+const view = (page, label) => page.getByRole('group', { name: '任务视图' }).getByRole('button', { name: label, exact: true });
+const status = page => page.getByLabel('任务状态', { exact: true });
+const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+
+test('instant filters and removable conditions leave unsubmitted text alone', async ({ page }) => {
+  const queries = await mockTasks(page);
+  await login(page);
+  const rows = page.locator('.task-table tbody tr');
+  await expect(rows).toHaveCount(5);
+  await page.keyboard.press('/');
+  const name = page.locator('#taskname');
+  await expect(name).toBeFocused();
+  await name.fill('销售');
+  await expect(page.getByText(/有未应用的输入/)).toBeVisible();
+  await status(page).selectOption('enabled');
+  await expect(rows).toHaveCount(2);
+  expect(queries.at(-1).get('taskname') || '').toBe('');
+  await page.getByRole('button', { name: '按标签筛选 日报' }).click();
+  await expect(rows).toHaveCount(1);
+  expect(queries.at(-1).get('tag')).toBe('日报');
+  await expect(name).toHaveValue('销售');
+  await name.press('Enter');
+  await expect(page.getByText(/有未应用的输入/)).toHaveCount(0);
+  await name.fill('增量');
+  await page.getByRole('button', { name: /移除筛选 名称/ }).click();
+  await expect(name).toHaveValue('增量');
+  await page.getByRole('button', { name: /移除筛选 标签/ }).click();
+  await expect(rows).toHaveCount(2);
+  expect(queries.at(-1).get('status')).toBe('enabled');
+  expect(queries.at(-1).get('taskname') || '').toBe('');
+  await page.reload();
+  await expect(status(page)).toHaveValue('enabled');
+  await expect(name).toHaveValue('');
+});
+
+test('temporary overview links follow changed status and restore regular search', async ({ page }) => {
+  await mockTasks(page);
+  await login(page);
+  await page.locator('#taskname').fill('结算');
+  await page.locator('#taskname').press('Enter');
+  await expect(page.locator('.task-table tbody tr')).toHaveCount(1);
+  await page.goto('/#tasks?overview=failed');
+  await expect(status(page)).toHaveValue('failed');
+  await status(page).selectOption('enabled');
+  await expect(page).toHaveURL(/overview=enabled/);
+  await page.reload();
+  await expect(status(page)).toHaveValue('enabled');
+  await page.getByRole('button', { name: '恢复我的筛选' }).click();
+  await expect(page).toHaveURL(/#tasks$/);
+  await expect(page.locator('#taskname')).toHaveValue('结算');
+  await expect(page.locator('.task-table')).toContainText('月末结算');
+});
+
+test('cards preserve the chosen view, expose results and jump to scoped history', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await mockTasks(page);
+  await login(page);
+  await view(page, '卡片').click();
+  const cards = page.locator('.task-card');
+  await expect(cards).toHaveCount(5);
+  await expect(cards.nth(1).locator('.task-card-result')).toContainText('超时或资源终止');
+  await expect(cards.nth(1).locator('.task-card-active')).toHaveText('1 / 2');
+  await expect(cards.nth(3).locator('.task-card-error')).toHaveText('配置文件缺失');
+  await expect(cards.first().locator('.task-card-tags')).toContainText('+1');
+  await cards.first().locator('.task-card-favorite').click();
+  await page.screenshot({ path: 'test-results/task-cards-desktop.png' });
+  await page.reload();
+  await expect(view(page, '卡片')).toHaveAttribute('aria-pressed', 'true');
+  await expect(cards.first().locator('.task-card-favorite')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByLabel('仅看收藏', { exact: true }).check();
+  await expect(cards).toHaveCount(1);
+  await cards.first().locator('.task-card-favorite').click();
+  await expect(page.getByText('还没有收藏任务')).toBeVisible();
+  await page.getByRole('button', { name: '退出仅看收藏' }).click();
+  await cards.first().locator('.task-name-link').click();
+  await expect(page.getByRole('dialog', { name: /任务详情/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  const request = page.waitForRequest('**/api/taskinfo/taskLogs?*');
+  await cards.first().getByRole('button', { name: /近 7 天执行记录/ }).click();
+  const params = new URL((await request).url()).searchParams;
+  expect(params.get('taskid')).toBe('acceptance__slow');
+  expect(params.get('scope')).toBe('all');
+  await page.goBack();
+  await expect(cards).toHaveCount(5);
+});
+
+test('page selection skips blocked tasks, retains other pages, and keeps only batch failures', async ({ page }) => {
+  const rows = tasks.concat(Array.from({ length: 6 }, (_, i) => sample('other-' + i)));
+  await mockTasks(page, rows);
+  const calls = [];
+  await page.route('**/api/taskinfo/batch', route => {
+    const payload = route.request().postDataJSON();
+    calls.push(payload);
+    const { ids, action } = payload;
+    return route.fulfill(reply(payload.preview
+      ? { action, preview: ids.map(pid => ({ pid, name: pid, version: 17, enabled: true, active: 0 })) }
+      : { results: ids.map(pid => ({ pid, ok: pid !== 'other-5', message: '示例失败原因' })) }));
+  });
+  await login(page);
+  const all = page.getByRole('checkbox', { name: '全选本页可调度任务' });
+  const choose = id => page.getByRole('checkbox', { name: '选择任务 ' + id, exact: true });
+  await expect(choose('job-4')).toBeDisabled();
+  await expect(choose('job-5')).toBeDisabled();
+  await choose('job-2').check();
+  await expect(all).toHaveJSProperty('indeterminate', true);
+  await all.check();
+  await expect(page.locator('.selection-count')).toContainText('已选 8 项');
+  await page.getByRole('button', { name: '下一页', exact: true }).click();
+  await expect(choose('other-5')).toBeVisible();
+  await all.check();
+  await expect(page.locator('.selection-count')).toContainText('已选 9 项 · 其他页 8 项');
+  await all.uncheck();
+  await expect(page.locator('.selection-count')).toContainText('已选 8 项 · 其他页 8 项');
+  await all.check();
+  await page.getByRole('button', { name: '批量暂停调度' }).click();
+  const confirm = page.locator('.confirm-modal');
+  await expect(confirm).toContainText('正在执行的实例继续运行');
+  expect(calls).toHaveLength(1);
+  expect(calls[0].ids).not.toContain('job-4');
+  expect(calls[0].ids).not.toContain('job-5');
+  await confirm.getByRole('button', { name: '暂停调度', exact: true }).click();
+  await expect(page.locator('.batch-failures')).toContainText('示例失败原因');
+  expect(calls[1].versions).toEqual(Object.fromEntries(calls[0].ids.map(id => [id, 17])));
+  await expect(choose('other-5')).toBeChecked();
+  await expect(page.locator('.selection-count')).toHaveText('已选 1 项');
+  await page.getByRole('button', { name: '取消选择' }).click();
+  await expect(page.locator('.batch-failures')).toHaveCount(0);
+});
+
+test('long labels fit on small screens and read-only cards have no mutation controls', async ({ page }) => {
+  const text = '超长任务标识'.repeat(18);
+  await mockTasks(page, [sample(text, { name: text, tags: [text], group_name: text, config_error: text })]);
+  await page.setViewportSize({ width: 360, height: 840 });
+  await login(page, 'browser-viewer');
+  await expect(page.locator('.task-table')).toBeVisible();
+  await expect(page.locator('.task-table input')).toHaveCount(0);
+  await view(page, '卡片').click();
+  const card = page.locator('.task-card');
+  await expect(card).toBeVisible();
+  await expect(card.getByRole('button', { name: /手动执行|配置|强停/ })).toHaveCount(0);
+  for (const width of [320, 360, 600, 768, 1024]) {
+    await page.setViewportSize({ width, height: 860 });
+    expect(await fits(page)).toBe(true);
+    expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+});
+
+test('maintainers can only select authorized schedules and phone controls stay in bounds', async ({ page }) => {
+  await mockTasks(page, tasks.map((row, index) => ({ ...row, permissions: index === 1 ? ['run'] : ['schedule', 'run'] })));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, 'browser-maintainer');
+  const all = page.getByRole('checkbox', { name: '全选本页可调度任务' });
+  await expect(page.getByRole('checkbox', { name: '选择任务 job-2' })).toBeDisabled();
+  await page.screenshot({ path: 'test-results/tasks-phone.png' });
+  await all.check();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 项');
+  await expect(page.getByRole('checkbox', { name: '选择任务 job-2' })).not.toBeChecked();
+  await page.getByRole('button', { name: '取消选择' }).click();
+  await view(page, '卡片').click();
+  await page.screenshot({ path: 'test-results/task-cards-phone.png' });
+  for (const width of [320, 360, 390, 600, 601, 761, 980, 981, 1140, 1280]) {
+    await page.setViewportSize({ width, height: 880 });
+    expect(await fits(page), String(width)).toBe(true);
+    const contained = await page.locator('.task-card').evaluateAll(cards => cards.every(card => {
+      const rect = card.getBoundingClientRect();
+      return [...card.querySelectorAll('button')].every(button => {
+        const box = button.getBoundingClientRect();
+        return box.x >= rect.x && box.right <= rect.right + 1;
+      });
+    }));
+    expect(contained, String(width)).toBe(true);
+  }
+});
