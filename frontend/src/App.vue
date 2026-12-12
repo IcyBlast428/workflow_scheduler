@@ -183,6 +183,7 @@
         </div>
         <div v-if="canManage && (view === 'tasks' || hasBackendWarning)" class="top-actions">
           <button v-if="hasBackendWarning" class="btn warning" @click="switchView('systemLogs')">查看平台事件</button>
+          <button v-if="view === 'tasks'" type="button" class="btn primary" @click="switchView('packages')"><span aria-hidden="true">＋</span>接入任务</button>
           <MaintenanceControl v-if="view === 'tasks'" :confirm="requestConfirm" />
         </div>
         <div class="topbar-tools">
@@ -264,6 +265,7 @@
             :pending-actions="pendingActions"
             :can-manage="canManage"
             :can-operate="canOperate"
+            @starter="switchView('packages')"
             @search="searchTasks()"
             @filter="applyTaskFilter"
             @reset="resetTaskFilters"
@@ -287,9 +289,10 @@
         </template>
 
         <template v-else-if="view === 'packages' && canManage"
-          ><TaskExamples /></template>
+          ><TaskExamples v-model:draft="starterDraft" :confirm="requestConfirm"
+            @review="directory => switchView('gitlab', { directory })" /></template>
         <template v-else-if="view === 'gitlab' && canPublish">
-          <GitlabUpdates :can-configure="canManage" @state="acceptGitlabState" @release="openPackages" />
+          <GitlabUpdates :can-configure="canManage" @starter="switchView('packages')" @state="acceptGitlabState" @release="openPackages" />
         </template>
         <template v-else-if="['admin','connections','repository'].includes(view) && canManage"
           ><AdminPanel :current-user="user.name" :confirm="requestConfirm" @investigate="investigate"
@@ -499,6 +502,9 @@ const matrixTab = ref(initialRoute.params.get('tab') || 'logs');
 const queueFilter = ref(null);
 let queueValues = {};
 const packagePid = ref('');
+// Keep the directory draft when returning from code review, never across sessions.
+const starterDraft = ref({});
+watch(token, () => { starterDraft.value = {}; });
 const mobileNavOpen = ref(false);
 const mobileToggle = ref(null);
 function closeMobileNav() {
@@ -798,9 +804,9 @@ async function handleLogout() {
   stopLiveEvents();
 }
 
-async function switchView(nextView) {
+async function switchView(nextView, params = {}) {
   if (token.value && !canOpenView(nextView === 'queue' ? 'matrix' : nextView)) nextView = 'tasks';
-  const hash = nextView === 'queue' ? routeHash('matrix', { tab: 'queue' }) : routeHash(nextView);
+  const hash = nextView === 'queue' ? routeHash('matrix', { tab: 'queue' }) : routeHash(nextView, nextView === 'gitlab' ? params : {});
   const route = readRoute(hash);
   if (route.view !== view.value && !await confirmUnsaved(requestConfirm)) return;
   const changedTaskScope = setTaskOverview('');

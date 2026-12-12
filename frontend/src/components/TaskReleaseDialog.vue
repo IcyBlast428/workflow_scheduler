@@ -130,8 +130,13 @@
           <p>{{ preview.gates.window_open ? '发布窗口开放' : '当前窗口外' }} · 试运行{{ preview.gates.require_trial ? '必需' : '可选' }} · {{ preview.gates.trial?.passed ? '已有成功记录' : '尚无成功记录' }}</p>
           <div class="filter-actions">
             <button class="btn" :disabled="locked" @click="refreshChecks">刷新发布检查</button>
-            <button v-if="allowTrialSettings && ['ready','applied'].includes(preview.release.status)" class="btn" :disabled="locked" @click="trial">使用测试连接试运行此版本</button>
           </div>
+          <TrialFeedback v-if="allowTrialSettings && ['ready','applied'].includes(preview.release.status)"
+            :key="preview.release.version" ref="trialFeedback" :pid="pid" :version="preview.release.version"
+            :first-release="!record.active_version" :locked="locked || Boolean(record.pending)"
+            :snapshot="requestSnapshot" :receipt="trialReceipts.get(preview.release.version)"
+            :evidence="preview.gates.trial" @submit="trial" @refresh="taskOperations?.loadRequests()"
+            @settings="jump(trialSettings)" @execution="showTrialExecution" />
         </section>
         <label v-if="canPublish || record?.deleted_at" class="release-reason">发布说明<input v-model="publishReason" :disabled="locked" class="input" maxlength="500" placeholder="变更与验证结果"></label>
         <div class="hint release-metadata">
@@ -166,7 +171,13 @@
           </div>
         </div>
       </section>
-      <details v-if="allowOperations && record && !record.deleted_at" ref="trialSettings" class="disclosure"><summary>试运行设置与执行请求</summary><div class="disclosure-body"><TaskOperations :pid="pid" :published="Boolean(record.active_version)" :confirm="confirm" @execution="$emit('execution',$event)" /></div></details>
+      <details v-if="allowTrialSettings" ref="trialSettings" class="disclosure">
+        <summary>试运行设置与执行请求</summary>
+        <div class="disclosure-body">
+          <TaskOperations ref="taskOperations" :pid="pid" :published="Boolean(record.active_version)"
+            :confirm="confirm" @requests-read="updateRequests" @execution="$emit('execution',$event)" />
+        </div>
+      </details>
       <p v-if="!loading && !candidate && !versions.length && !$slots.history" class="hint">没有可用代码版本。</p>
     </div>
   </ModalShell>
@@ -182,6 +193,7 @@ import AiAnalysis from './AiAnalysis.vue';
 import LoadingStatus from './LoadingStatus.vue';
 import CodeDiff from './CodeDiff.vue';
 const TaskOperations=defineAsyncComponent(()=>import('./TaskOperations.vue'));
+const TrialFeedback = defineAsyncComponent(() => import('./TrialFeedback.vue'));
 const props = defineProps({ allowOperations:Boolean, embedded: Boolean, pid: { type: String, default: '' }, confirm: { type: Function, required: true } });
 const emit = defineEmits(['close', 'changed', 'execution']);
 const record = ref(null), candidate = ref(null), versions = ref([]), preview = ref(null), entry = ref('');
@@ -262,6 +274,16 @@ const checks=computed(()=>{
   return items;
 });
 const allowTrialSettings=computed(()=>props.allowOperations && record.value && !record.value.deleted_at);
+const taskOperations = ref(null), trialFeedback = ref(null);
+const requestSnapshot = ref({ loading: true }), trialReceipts = ref(new Map());
+function updateRequests(snapshot) {
+  if (snapshot.pid === props.pid && allowTrialSettings.value) requestSnapshot.value = snapshot;
+}
+async function showTrialExecution(runId) {
+  const token = generation, version = preview.value.release.version;
+  if (props.embedded && !await confirmUnsaved(props.confirm)) return;
+  if (current(token) && allowTrialSettings.value && preview.value?.release.version === version) emit('execution', runId);
+}
 const blockedChecks=computed(()=>checks.value.filter(item=>item.state==='blocked'));
 const checkGroups=computed(()=>[['blocked','阻止发布'],['pending','待完成'],['passed','已通过']].map(([key,label])=>({key,label,items:checks.value.filter(item=>item.state===key)})).filter(group=>group.items.length));
 const scheduleImpact = computed(() => {
@@ -328,9 +350,10 @@ async function selectVersion(version) {
 }
 function refreshChecks() {
   const version = preview.value.release.version;
-  return work('正在刷新发布检查…', async () => {
+  return work('正在刷新发布检查…', async token => {
+    taskOperations.value?.loadRequests();
     if (staleBase.value || record.value?.pending) await refresh();
-    if (version === preview.value?.release.version) await inspect(version);
+    if (current(token) && version === preview.value?.release.version) await inspect(version);
   });
 }
 function current(token) { return alive && token === generation; }
@@ -463,19 +486,30 @@ async function publish() {
     await written(reverting ? '代码已回滚。' : '任务代码已发布。', version);
   });
 }
-async function trial() {
-  if (!allowTrialSettings.value || locked.value) return;
+async function trial(requestId) {
+  if (!allowTrialSettings.value || !trialFeedback.value?.canSubmit) return;
   const pid = props.pid, version = preview.value.release.version, token = generation;
   if (!await props.confirm({
     title:'试运行候选版本', message:'此操作会执行候选代码，只提供运行策略中配置的测试连接。',
-    details:['任务 ' + pid + ' · 版本 ' + short(version), '请先确认脚本不会自行连接生产系统或产生外部副作用。',
+    details:['任务 ' + pid + ' · 版本 ' + version, '请先确认脚本不会自行连接生产系统或产生外部副作用。',
+      '使用已保存的运行策略和参数，不包含尚未保存的修改。',
       '试运行结果单独记录，不替换当前发布版本。'],
     confirmText:'提交试运行', danger:true,
   })) return;
-  if (!current(token) || locked.value || version !== preview.value?.release.version || !allowTrialSettings.value) return;
+  if (!current(token) || locked.value || version !== preview.value?.release.version || !allowTrialSettings.value || !trialFeedback.value?.canSubmit) return;
   await work('正在提交试运行…', async () => {
-    await api.submitExecutionRequest(pid, { kind:'trial', context:{ version } });
-    if (current(token)) message.value = '试运行请求已保存，可在下方“试运行设置与执行请求”中刷新结果。';
+    try {
+      const result = await api.submitExecutionRequest(pid, { kind:'trial', context:{ version }, request_id:requestId });
+      if (!current(token)) return;
+      if (!result?.id) throw new Error('未收到请求编号。');
+      trialReceipts.value.set(version, { id: result.id });
+      taskOperations.value?.loadRequests();
+    } catch (err) {
+      if (!current(token)) return;
+      const rejected = ['HTTP_400','HTTP_401','HTTP_403','HTTP_404','HTTP_413'].includes(err.code);
+      trialReceipts.value.set(version, rejected ? { error: err.message } :
+        { id: err.requestId || requestId, uncertain: true, error: err.message });
+    }
   });
 }
 async function remove() {
@@ -508,6 +542,8 @@ async function restore() {
 }
 watch(() => props.pid, async pid => {
   const token = ++generation;
+  requestSnapshot.value = { loading: true };
+  trialReceipts.value.clear();
   resetFile();
   record.value = candidate.value = preview.value = pendingRead.value = null;
   configurationId = dependencyVersion = entry.value = dependencyText.value = '';

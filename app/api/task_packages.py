@@ -7,9 +7,18 @@ from app.bootstrap.global_vars import success_msg, error_msg
 from app.bootstrap import task_packages as packages
 blueprint = Blueprint('task_packages', __name__)
 BASE = '/api/taskinfo/packages'
+STARTER_FIELDS = ('root', 'group', 'folder')
+STARTER_HEADER = 'X-WFS-Task-Starter'
 
 @blueprint.before_request
 def guard_and_forward():
+    if request.path == BASE + '/example' and any(key in request.args for key in STARTER_FIELDS):
+        if not getattr(g, 'identity', None) or g.identity['role'] != 'admin':
+            raise packages.PackageError('仅管理员可以下载带任务目录的示例。', 403)
+        # 在转发前检查重复参数，避免代理将同名参数合并成一个值。
+        if any(len(request.args.getlist(key)) != 1 or not request.args[key].strip() for key in STARTER_FIELDS):
+            raise packages.PackageError('请各提供一次任务根目录、分类和任务目录。')
+        g.starter_parts = tuple(request.args[key] for key in STARTER_FIELDS)
     if request.method not in ('GET', 'HEAD'):
         if request.content_length is None or request.content_length > 100000:
             return (error_msg('请求内容过大。'), 413)
@@ -35,9 +44,12 @@ def guard_and_forward():
         with response:
             return (response.json(), response.status_code)
     if download_response and response.ok:
+        allowed_headers = {'content-type', 'content-disposition'}
+        if hasattr(g, 'starter_parts'):
+            allowed_headers.add(STARTER_HEADER.lower())
         streamed = Response(response.iter_content(chunk_size=64 * 1024), status=response.status_code,
                             headers={key: value for key, value in response.headers.items()
-                                     if key.lower() in ('content-type', 'content-disposition')})
+                                     if key.lower() in allowed_headers})
         streamed.call_on_close(response.close)
         return streamed
     response.close()
@@ -57,6 +69,42 @@ def index():
             return success_msg({'task': None, 'versions': []})
         raise
 
+def _starter_prefix(root, group, folder):
+    """Read the saved discovery rules only. Never fetch, reserve or publish a task."""
+    import unicodedata
+    from app.bootstrap import gitlab_updates as updates
+    packages._name(group, '分类')
+    packages._name(folder, '任务目录')
+    directory = '/'.join((root, group, folder))
+    try:
+        config = updates.configuration()
+        if root not in config['task_roots']:
+            raise packages.PackageError('请选择当前 GitLab 设置中已保存的任务根目录。')
+        if updates._path(directory) != directory or packages._path(directory) != directory:
+            raise packages.PackageError('请使用规范的仓库相对路径。')
+        # 避免 NTFS 的 .git 短名别名，以及解压时可能被忽略的不可见格式字符。
+        if ('git~1' in root.casefold().split('/') or
+                any(unicodedata.category(char) == 'Cf' for char in root)):
+            raise packages.PackageError('任务根目录包含不适合解压的保留名称或不可见字符。')
+    except updates.GitLabError as exc:
+        raise packages.PackageError(str(exc), exc.status) from exc
+
+    # 目录绑定优先，自动发现按最长匹配根目录分组。避免解压后覆盖已有任务或拆成多个任务。
+    def overlaps(path):
+        return updates._under(directory.casefold(), path.casefold()) or updates._under(path.casefold(), directory.casefold())
+
+    if any(overlaps(item['path']) for item in config['tasks']):
+        raise packages.PackageError('此目录与已有任务绑定重叠，请更换目录。', 409)
+    if any(other != root and updates._under(other.casefold(), root.casefold()) and overlaps(other)
+           for other in config['task_roots']):
+        raise packages.PackageError('此目录与嵌套的任务根目录重叠，请更换根目录或分类。', 409)
+    location = (group.casefold(), folder.casefold())
+    if any((task['group_name'].casefold(), task['folder_name'].casefold()) == location
+           for task in packages.registry().values()):
+        raise packages.PackageError('该目录已有任务，请检查任务列表和回收站。', 409)
+    return directory + '/'
+
+
 @blueprint.get(BASE + '/example')
 def example_package():
     import io
@@ -66,14 +114,23 @@ def example_package():
     kind = request.args.get('kind', 'outputs')
     if kind not in examples:
         raise packages.PackageError('示例类型不存在。', 404)
+    prefix = _starter_prefix(*g.starter_parts) if hasattr(g, 'starter_parts') else ''
     root = Path(__file__).resolve().parents[2] / 'examples/tasks' / examples[kind]
     result = io.BytesIO()
     with zipfile.ZipFile(result, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(root.rglob('*')):
             if path.is_file() and (not path.is_symlink()) and ('__pycache__' not in path.parts) and (path.name != '.wfs-task.json'):
-                archive.write(path, path.relative_to(root).as_posix())
+                name = prefix + path.relative_to(root).as_posix()
+                if prefix and len(name) > 500:
+                    raise packages.PackageError('示例文件的仓库路径超过 500 个字符，请缩短任务目录。')
+                if prefix and packages._path(name) != name:
+                    raise packages.PackageError('示例文件路径不规范，无法生成任务目录。')
+                archive.write(path, name)
     result.seek(0)
-    return send_file(result, mimetype='application/zip', as_attachment=True, download_name=f'{kind}-task-example.zip')
+    response = send_file(result, mimetype='application/zip', as_attachment=True, download_name=f'{kind}-task-example.zip')
+    if prefix:
+        response.headers[STARTER_HEADER] = '1'
+    return response
 
 @blueprint.get(BASE + '/preview')
 def preview():

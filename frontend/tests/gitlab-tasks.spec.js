@@ -46,13 +46,22 @@ test('GitLab task discovery, publication and deletion through Code Updates', asy
     const previous=(await(await page.request.get(requests)).json()).data;
     await dialog.getByRole('button',{name:'使用测试连接试运行此版本',exact:true}).click();
     await page.locator('.confirm-modal').getByRole('button',{name:'提交试运行',exact:true}).click();
+    let trial;
     await expect.poll(async()=>{
       const rows=(await(await page.request.get(requests)).json()).data;
       const row=rows.find(r=>r.kind==='trial' && r.run_id && !previous.some(old=>old.run_id===r.run_id));if(!row)return 'pending';
+      trial = row;
       return (await(await page.request.get('/api/taskinfo/run?run_id='+row.run_id)).json()).data.record.status;
     },{timeout:30000}).toBe('success');
+    const feedback = dialog.getByRole('region', { name: '候选版本试运行' });
+    await feedback.getByRole('button', { name: '刷新试运行状态' }).click();
+    await expect(feedback.getByRole('status')).toHaveText('试运行成功');
+    await expect(feedback).toContainText(trial.id);
+    await expect(feedback).toContainText(trial.run_id);
+    await expect(feedback.getByRole('button', { name: '查看试运行日志' })).toBeEnabled();
     await dialog.getByRole('button',{name:'刷新发布检查',exact:true}).click();
     await expect(checklist.locator('.passed')).toContainText('已有成功记录');
+    await expect(feedback).toContainText('发布检查已识别该记录');
     await dialog.getByRole('button', {name:'发布此版本',exact:true}).click();
     await expect(page.locator('.confirm-modal')).toContainText('已排队或运行的实例继续使用原版本');
     await page.locator('.confirm-modal').getByRole('button', {name:'确认发布',exact:true}).click();

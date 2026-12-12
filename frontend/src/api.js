@@ -74,6 +74,13 @@ async function request(path, options = {}) {
       credentials: 'same-origin',
     });
     const contentType = response.headers.get('content-type') || '';
+    if (options.starterZip && response.ok && contentType.includes('application/zip')) {
+      // Older servers ignore directory parameters and return an unprefixed example.
+      if (response.headers.get('X-WFS-Task-Starter') !== '1') {
+        throw createError('当前服务只支持原始示例包。请更新 Web 和调度服务后再生成任务目录。', 'STARTER_UNSUPPORTED');
+      }
+      return await response.blob();
+    }
     if (!contentType.includes('application/json')) {
       throw createError('接口返回了页面内容，请确认后端正在运行最新代码。', 'INVALID_JSON_RESPONSE');
     }
@@ -92,7 +99,12 @@ async function request(path, options = {}) {
   if (payload.code !== 20000) {
     throw createError(payload.message || '请求失败', payload.code);
   }
+  if (options.starterZip) throw createError('未收到任务模板压缩包，请重试。', 'INVALID_ZIP_RESPONSE');
   return payload.data;
+}
+
+function requestKey(pid, body) {
+  return 'wfs:execution-request:' + getToken() + ':' + pid + ':' + JSON.stringify({kind:body.kind, context:body.context || {}});
 }
 
 export const api = {
@@ -122,16 +134,22 @@ export const api = {
   // 同一会话、任务和执行上下文复用请求编号，让结果不确定后的重试取回原回执。
   // 仅成功或明确拒绝时清除；网络超时保留编号，避免下一次点击启动重复任务。
   async submitExecutionRequest(pid,body) {
-    const storageKey='wfs:execution-request:'+getToken()+':'+pid+':'+JSON.stringify({kind:body.kind,context:body.context || {}});
+    const storageKey = requestKey(pid, body);
     let identifier=sessionStorage.getItem(storageKey);
     if(!identifier){identifier=body.request_id || createRequestId();sessionStorage.setItem(storageKey,identifier);}
     try {
       const result=await request('/api/admin/operational/requests',{method:'POST',params:{pid},body:{...body,request_id:identifier}});
       sessionStorage.removeItem(storageKey);return result;
     } catch(error) {
+      error.requestId = identifier;
       if(['HTTP_400','HTTP_401','HTTP_403','HTTP_404','HTTP_413'].includes(error.code))sessionStorage.removeItem(storageKey);
       throw error;
     }
+  },
+  // The matching request list row can also acknowledge a lost POST response.
+  acknowledgeTrial(pid, version, id) {
+    const key = requestKey(pid, { kind: 'trial', context: { version } });
+    if (sessionStorage.getItem(key) === id) sessionStorage.removeItem(key);
   },
   connectionUsage() { return request('/api/admin/operational/connections'); },
   connectionLifecycle(body) { return request('/api/admin/operational/connection',{method:'POST',body}); },
@@ -152,6 +170,9 @@ export const api = {
   scanGitlab() { return request('/api/admin/gitlab-updates/scan', { method: 'POST', body: {} }); },
   acknowledgeGitlab(fingerprint) { return request('/api/admin/gitlab-updates/acknowledge', { method: 'POST', body: { fingerprint } }); },
   gitlabDiff(id, index) { return request('/api/admin/gitlab-updates/diff', { params: { id, index } }); },
+  taskStarter(params, signal) {
+    return request('/api/taskinfo/packages/example', { params, signal, starterZip: true });
+  },
   taskExamples() { return request('/api/admin/task-publishing/examples'); },
   saveTaskExample(body) { return request('/api/admin/task-publishing/examples', {method:'POST', body}); },
   packageRepository() { return request('/api/admin/task-publishing/repository'); },

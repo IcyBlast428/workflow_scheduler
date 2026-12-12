@@ -30,6 +30,7 @@
   </div></div>
 </details>
 <div class="filter-actions"><h4>执行请求</h4><button class="btn" :disabled="busy" @click="loadRequests">刷新请求</button></div>
+<p v-if="requestError" role="alert" class="inline-alert danger">读取执行请求失败。{{ requestError }}{{ requests.length ? ' 仍显示上次读取的记录。' : '' }}</p>
 <div class="table-wrap"><table><thead><tr><th>类型</th><th>状态</th><th>时间</th><th>结果</th></tr></thead><tbody><tr v-for="item in requests" :key="item.id"><td>{{ kinds[item.kind] || item.kind }}<small class="cell-subtitle" :title="item.id">{{ shortRequestId(item.id) }}</small></td><td>{{ statuses[item.status] || item.status }}</td><td>{{ displayDateTime(item.due_at) }}</td><td>{{ item.message }}<button v-if="item.status === 'pending'" class="btn" :disabled="busy" @click="cancelRequest(item)">取消待派发请求</button><button v-if="item.run_id" class="btn" @click="$emit('execution',item.run_id)">查看执行</button></td></tr></tbody></table></div>
 </section>
 </template>
@@ -38,7 +39,8 @@ import { computed,ref,watch,onBeforeUnmount } from 'vue';import { api } from '..
 import {businessDate as today, displayDateTime} from '../timebase.js';
 import {cancelRequestPrompt, shortRequestId} from '../composables/useTaskActions.js';
 import {useUnsavedChanges} from '../composables/useUnsavedChanges';
-const props=defineProps({pid:String,confirm:Function,published:{type:Boolean,default:true}});defineEmits(['execution']);
+const props=defineProps({pid:String,confirm:Function,published:{type:Boolean,default:true}});
+const emit = defineEmits(['execution', 'requests-read']);
 const form=ref({}),parameters=ref('{}'),declared=ref(''),mapping=ref(''),businessDate=ref(''),error=ref(''),message=ref(''),busy=ref(false),loaded=ref(false),requests=ref([]),probeResult=ref(null);
 const savedParameters=ref(''), savedIdempotent=ref(false);
 const parameterSource=computed(()=>parameters.value===savedParameters.value ? '已保存的默认参数' : '上方未保存的临时参数（仅本次使用）');
@@ -50,19 +52,33 @@ function policySaved(){
   markSaved();
 }
 const kinds={direct:'手动执行',scheduled:'自动计划',trial:'试运行',retry:'自动重试',backfill:'业务补跑',manual:'参数化执行'},statuses={expired:'等待超时',rejected:'未接收',pending:'待派发',dispatching:'派发中',accepted:'已接收',unknown:'待人工核对',reviewed:'已人工结案',cancelled:'已取消'};let generation=0;
-async function loadRequests(){
-  const seq=generation;
-  try{
-    const items=await api.executionRequests(props.pid);
-    if(seq===generation)requests.value=items;
-  }catch(e){if(seq===generation)error.value=e.message;}
+const requestError = ref('');
+let requestSequence = 0;
+async function loadRequests() {
+  const seq = ++requestSequence, pid = props.pid;
+  emit('requests-read', { pid, loading: true });
+  try {
+    const items = await api.executionRequests(pid);
+    if (seq !== requestSequence) return;
+    if (!Array.isArray(items)) throw new Error('执行请求列表无效。');
+    requestError.value = '';
+    requests.value = items;
+    emit('requests-read', { pid, items });
+  } catch (e) {
+    if (seq !== requestSequence) return;
+    requestError.value = e.message;
+    emit('requests-read', { pid, error: e.message });
+  }
 }
+defineExpose({ loadRequests });
 watch(()=>props.pid,async pid=>{
   const seq=++generation;
   loaded.value=false;
   busy.value=false;
   error.value=message.value=businessDate.value='';
   requests.value=[];
+  requestError.value = '';
+  loadRequests();
   form.value={};
   parameters.value='{}';
   declared.value=mapping.value='';
@@ -75,7 +91,6 @@ watch(()=>props.pid,async pid=>{
     mapping.value=Object.entries(data.test_connections).map(([a,b])=>a+'='+b).join('\n');
     loaded.value=true;
     policySaved();
-    await loadRequests();
   }catch(e){if(seq===generation)error.value=e.message;}
 },{immediate:true});
 
@@ -151,6 +166,6 @@ async function cancelRequest(item){
   }catch(e){if(seq===generation)error.value=e.message;}finally{if(seq===generation)busy.value=false;}
 }
 async function probe(){try{probeResult.value=await api.isolationProbe();}catch(e){error.value=e.message;}}
-onBeforeUnmount(()=>generation++);
+onBeforeUnmount(()=>{ generation++; requestSequence++; });
 </script>
 <style scoped>.task-operations,.task-operations fieldset,.operational-stack{display:grid;gap:16px}.task-operations fieldset{border:0;padding:0;margin:0;min-width:0}.task-operations label{display:grid;gap:8px}.task-operations .checkbox-row{display:flex}.task-operations .filter-grid{grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}</style>

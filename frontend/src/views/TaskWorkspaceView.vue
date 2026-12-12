@@ -76,6 +76,11 @@
         <strong>没有匹配的任务</strong>
         <button type="button" class="btn" @click="$emit('reset')">清除筛选条件</button>
       </template>
+      <template v-else-if="canManage">
+        <strong>还没有已发布的任务</strong>
+        <span>从示例生成任务目录，合并到 GitLab 后即可审查并发布。</span>
+        <button class="btn primary" type="button" @click="$emit('starter')">接入第一个任务</button>
+      </template>
       <strong v-else>暂无任务</strong>
     </div>
     <TaskTable
@@ -132,6 +137,7 @@ const props = defineProps({
   canOperate: Boolean,
 });
 const emit = defineEmits([
+  'starter',
   'search',
   'reset',
   'page',

@@ -38,6 +38,23 @@
         <ul><li v-for="warning in state.warnings" :key="warning">{{ warning }}</li></ul>
       </details>
     </section>
+    <section v-if="directory" class="surface-card directory-result" aria-label="接入任务定位">
+      <div>
+        <strong>接入任务</strong>
+        <code>{{ directory }}</code>
+        <p v-if="!taskChanges && !taskError">正在读取待审查目录…</p>
+        <p v-else-if="taskError || taskChanges?.error || state?.error">当前检查失败，请核对 GitLab 设置后重试。</p>
+        <p v-else-if="!connected">请先在下方配置 GitLab 并启用检查。模板下载不会提交代码。</p>
+        <p v-else-if="!taskChanges?.complete || checking || state?.scanning">等待本次目录检查完成后再审查。</p>
+        <p v-else-if="!byDirectory.length">未找到此目录的待审查变更。请确认 main.py 已合并到目标分支，核对目录层级后点击“立即检查”。已发布且未修改的任务可在任务列表查看。</p>
+        <p v-else-if="byDirectory.some(item => item.kind !== 'new')">此目录已有任务历史。请核对下方变更类型和任务编号，避免覆盖已有任务。</p>
+        <p v-else>已找到此目录。请核对下方任务，选择“审查并发布”查看差异与试运行条件。</p>
+      </div>
+      <div class="gitlab-actions">
+        <button type="button" class="btn" @click="emit('starter')">返回接入向导</button>
+        <button type="button" class="btn" @click="clearDirectory">取消目录定位</button>
+      </div>
+    </section>
     <section class="surface-card connect-help" v-if="settings && !settings.enabled && !connected && !error && !state?.error">
         <div>
           <strong>{{ settings.project ? '自动检查已关闭' : '配置任务代码仓库' }}</strong>
@@ -85,7 +102,7 @@
     <section v-if="taskChanges?.enabled || pendingTasks.length || taskError || taskChanges?.error"
       class="surface-card gitlab-task-list" aria-label="待审查任务">
       <div class="gitlab-heading">
-        <h3>待审查任务 <span class="badge">{{ pendingTasks.length }}</span></h3>
+        <h3>待审查任务 <span class="badge">{{ byDirectory.length }}</span></h3>
         <button type="button" v-if="state?.count && pendingTasks.length" class="jump" @click="jumpToReview">查看代码差异 · {{ state.count }} ↓</button>
       </div>
       <p v-if="taskError || taskChanges?.error" class="inline-alert warning" role="alert">
@@ -93,8 +110,8 @@
         <span v-if="taskError && pendingTasks.length">保留上次结果，请刷新后再操作。</span>
       </p>
       <p v-else-if="!taskChanges?.complete" class="hint">任务检查尚未完成</p>
-      <p v-else-if="!pendingTasks.length" class="hint">暂无待审查任务</p>
-      <template v-if="pendingTasks.length">
+      <p v-else-if="!pendingTasks.length && !directory" class="hint">暂无待审查任务</p>
+      <template v-if="byDirectory.length">
         <div class="task-controls">
           <input class="input" type="search" v-model="taskSearch" aria-label="搜索待审查任务" placeholder="任务名、编号或目录" />
           <div class="task-kinds" role="group" aria-label="变更类型">
@@ -150,7 +167,7 @@ import GitlabBindings from './GitlabBindings.vue';
 import ReviewPager from './ReviewPager.vue';
 
 const props = defineProps({ canConfigure: { type: Boolean, default: true } });
-const emit = defineEmits(['state', 'release']);
+const emit = defineEmits(['state', 'release', 'starter']);
 const taskChanges = shallowRef(null), state = shallowRef(null), tasks = shallowRef([]);
 const connected = computed(() => state.value?.enabled ?? taskChanges.value?.enabled);
 const checkedAt = computed(() => state.value?.checked_at || taskChanges.value?.checked_at);
@@ -163,6 +180,25 @@ const { saved: settingsSaved, dirty: settingsDirty } = useUnsavedChanges(
 let stateSequence = 0, alive = true, refreshInFlight = 0, visibleRefreshes = 0;
 
 const pendingTasks = computed(() => taskChanges.value?.items || []);
+// Review links only restrict the list. They never stage or publish a version.
+const directory = ref('');
+function readDirectory() {
+  if (!props.canConfigure || location.hash.split('?')[0] !== '#gitlab') return;
+  const path = new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1)).get('directory') || '';
+  const next = path.length <= 500 && !/[\x00-\x1f]/.test(path) ? path : '';
+  if (directory.value !== next) clearTaskFilters();
+  directory.value = next;
+}
+function clearDirectory() {
+  const url = new URL(location.href);
+  const params = new URLSearchParams(url.hash.split('?')[1]);
+  params.delete('directory');
+  url.hash = params.size ? 'gitlab?' + params : 'gitlab';
+  history.replaceState(history.state, '', url);
+  readDirectory();
+}
+const byDirectory = computed(() => directory.value
+  ? pendingTasks.value.filter(item => item.path === directory.value) : pendingTasks.value);
 const changeLabels = { new: '待发布', update: '待更新', delete: '待删除', recover: '待恢复' };
 const changeTone = { new: 'success', update: 'info', delete: 'danger', recover: 'warning' };
 const taskSearch = ref(''), taskKind = ref('all'), taskList = ref(null);
@@ -170,8 +206,8 @@ const page = ref(1), pageSize = 10;
 const hasFilters = computed(() => Boolean(taskSearch.value || taskKind.value !== 'all'));
 const searchResults = computed(() => {
   const term = taskSearch.value.trim().toLowerCase();
-  if (!term) return pendingTasks.value;
-  return pendingTasks.value.filter(item => [
+  if (!term) return byDirectory.value;
+  return byDirectory.value.filter(item => [
     item.task_name, item.pid, item.path, item.group_name, item.folder_name, item.recovery?.task_name, item.recovery?.pid,
   ].some(value => value?.toLowerCase().includes(term)));
 });
@@ -300,6 +336,8 @@ async function acknowledge() {
 }
 function refreshAfterRelease() { refresh(); }
 onMounted(async () => {
+  readDirectory();
+  window.addEventListener('hashchange', readDirectory);
   window.addEventListener('wfs:task-releases-refresh', refreshAfterRelease);
   if (!props.canConfigure) return;
   try {
@@ -314,6 +352,7 @@ useRefreshLoop({ load: () => {
 onBeforeUnmount(() => {
   alive = false;
   stateSequence += 1;
+  window.removeEventListener('hashchange', readDirectory);
   window.removeEventListener('wfs:task-releases-refresh', refreshAfterRelease);
 });
 </script>
@@ -323,6 +362,10 @@ onBeforeUnmount(() => {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--page-gap);
   min-width: 0; overflow-wrap: anywhere;
 }
+.directory-result { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; border-left: 3px solid var(--brand); }
+.directory-result > div:first-child { min-width: 0; flex: 1 1 340px; }
+.directory-result code { display: inline-block; color: var(--brand-strong); margin-left: 8px; max-width: 100%; }
+.directory-result p { font-size: 13px; margin: 6px 0 0; color: var(--muted-strong); }
 .gitlab-workspace > * { min-width: 0; }
 .gitlab-heading, .project-name, .gitlab-actions, .gitlab-status, .task-controls, .task-summary, .task-kinds, .connect-help {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
