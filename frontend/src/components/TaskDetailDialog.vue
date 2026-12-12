@@ -1,19 +1,33 @@
 <template>
   <ModalShell :open="Boolean(pid)" :label="`任务详情：${data.task_name || pid}`" panel-class="task-detail-modal task-workbench" drawer @close="close">
       <header class="modal-head task-detail-head">
-        <h3>{{ data.task_name || pid }}</h3>
+        <div class="task-identity">
+          <h3 :title="data.task_name || pid">{{ data.task_name || pid }}</h3>
+          <span v-if="data.task_name && data.task_name !== pid" class="mono" :title="pid">{{ pid }}</span>
+        </div>
         <button class="btn icon-only" type="button" title="关闭" aria-label="关闭" @click="close">×</button>
       </header>
       <div class="modal-body task-detail-body">
         <dl v-if="data.pid" class="task-overview" aria-label="任务运行摘要">
-          <div><dt>调度配置</dt><dd>{{ scheduleStatus }}</dd></div>
-          <div><dt>最近结果</dt><dd><template v-if="latestCompleted"><span class="tag" :class="statusClass(latestCompleted.status)">{{ statusLabel(latestCompleted.status) }}</span><small v-if="latestCompleted.start_time && latestCompleted.end_time">耗时 {{ duration(latestCompleted) }}</small></template><template v-else>暂无记录</template></dd></div>
+          <div>
+            <dt>调度配置</dt>
+            <dd><span class="schedule-state" :class="scheduleStatus.tone">{{ scheduleStatus.label }}</span></dd>
+          </div>
+          <div>
+            <dt>最近结果</dt>
+            <dd v-if="latestCompleted">
+              <span class="tag" :class="statusClass(latestCompleted.status)">{{ statusLabel(latestCompleted.status) }}</span>
+              <small v-if="latestCompleted.start_time && latestCompleted.end_time">耗时 {{ duration(latestCompleted) }}</small>
+            </dd>
+            <dd v-else>暂无记录</dd>
+          </div>
           <div><dt>下次执行</dt><dd>{{ displayDateTime(data.diagnostics?.next_run_time, '未安排') }}</dd></div>
           <div><dt>当前代码版本</dt><dd class="mono" :title="data.current_version">{{ data.current_version?.slice(0,12) || '未记录' }}</dd></div>
         </dl>
-        <div v-if="taskIssue" class="inline-alert warning task-issue">
-          <strong>{{ taskIssue }}</strong>
-          <button v-if="!configurationIssue && latestRunIssue && latestCompleted.run_id" class="btn" @click="openLatestRun">查看最近执行</button>
+        <div v-if="taskIssue" class="inline-alert task-issue" :class="configurationIssue ? 'warning' : 'danger'">
+          <strong>{{ configurationIssue ? '调度配置异常' : '最近执行异常' }}</strong>
+          <span class="issue-reason">{{ taskIssue }}</span>
+          <button v-if="!configurationIssue && latestRunIssue && latestCompleted.run_id" type="button" class="btn" @click="openLatestRun">查看最近执行</button>
         </div>
         <div class="detail-toolbar">
           <div class="detail-tabs" role="tablist" aria-label="详情内容">
@@ -36,24 +50,43 @@
         <div v-if="sectionErrors[tab]" class="inline-alert danger" role="alert">{{ sectionErrors[tab] }}</div>
         <div class="detail-panels" :aria-busy="loading || sectionLoading[tab]">
         <div v-if="tab === 'description' && data.pid === pid" role="tabpanel" :id="`${dialogId}-panel-description`" :aria-labelledby="`${dialogId}-description`" tabindex="0" class="detail-tab-panel" aria-label="说明与配置">
-          <TaskDescription :key="pid" :pid="pid" :description="data.task_description"
-            :fallback="data.schedule?.form?.description || data.description || ''"
-            :can-view-code="Boolean(permitted('view_code'))" :confirm="confirm" @saved="acceptDescription" />
+          <header class="configuration-head">
+            <h4>任务配置</h4>
+            <button v-if="permitted('schedule')" type="button" class="btn edit-schedule" @click="editSchedule">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15 5l4 4M4 16l-1 5 5-1L21 7a2.8 2.8 0 0 0-4-4Z" />
+              </svg>
+              编辑调度配置
+            </button>
+          </header>
           <dl class="task-metadata" aria-label="任务配置信息">
+            <div class="schedule-rule">
+              <dt>调度规则</dt>
+              <dd>
+                {{ scheduleRule || scheduleType || '尚未配置' }}
+                <small v-if="scheduleType && scheduleRule && scheduleRule !== scheduleType">{{ scheduleType }}</small>
+              </dd>
+            </div>
+            <div><dt>配置版本</dt><dd>{{ data.schedule?.version || 0 }}</dd></div>
             <div><dt>负责人</dt><dd>{{ data.schedule?.form?.owner || '未填写' }}</dd></div>
             <div><dt>入口文件</dt><dd class="mono">{{ data.schedule?.main_file || '—' }}</dd></div>
-            <div><dt>调度规则</dt><dd>{{ scheduleRule || '尚未配置' }}</dd></div>
-            <div><dt>配置版本</dt><dd>{{ data.schedule?.version || 0 }}</dd></div>
             <div><dt>并发上限</dt><dd>{{ data.schedule?.max_instances ?? '—' }}</dd></div>
             <div><dt>执行超时</dt><dd>{{ data.schedule?.timeout_seconds ? data.schedule.timeout_seconds + ' 秒' : '不限' }}</dd></div>
           </dl>
           <p v-if="data.schedule?.application?.message && data.schedule.application.message !== taskIssue" class="hint">{{ data.schedule.application.message }}</p>
-          <p v-if="data.schedule?.form?.schedule_type === 'once_at' && data.schedule?.preview?.length === 0" class="hint">单次计划时间已过；刷新或重启不会重复执行。可以修改为未来时间重新安排，或手动执行一次。</p>
-          <p v-if="data.diagnostics?.last_not_started">最近未启动：{{ data.diagnostics.last_not_started.reason }} · {{ displayDateTime(data.diagnostics.last_not_started.scheduled_time || data.diagnostics.last_not_started.created_at) }}</p>
+          <p v-if="data.schedule?.form?.schedule_type === 'once_at' && data.schedule?.preview?.length === 0" class="hint">单次计划时间已过，刷新或重启不会重复执行。可以修改为未来时间重新安排，或手动执行一次。</p>
+          <p v-if="data.diagnostics?.last_not_started" class="missed-run">
+            <strong>最近未启动</strong>
+            {{ data.diagnostics.last_not_started.reason }} · {{ displayDateTime(data.diagnostics.last_not_started.scheduled_time || data.diagnostics.last_not_started.created_at) }}
+          </p>
           <details v-if="data.notifications?.length" class="task-alerts">
             <summary>最近告警</summary>
             <p v-for="alert in data.notifications" :key="alert.id">{{ alert.channel === 'sms' ? '短信' : '邮件' }} · {{ deliveryLabels[alert.status] }} · {{ alert.message }} · {{ displayDateTime(alert.created_at) }}</p>
           </details>
+          <TaskDescription :key="pid" :pid="pid" :description="data.task_description"
+            :fallback="data.schedule?.form?.description || data.description || ''"
+            :can-view-code="Boolean(permitted('view_code'))" :confirm="confirm" @saved="acceptDescription" />
         </div>
         <div v-if="tab === 'schema'" class="detail-tab-panel" role="region" aria-label="DDL 与标签"><TaskSchema :key="pid" :pid="pid" :editable="permitted('publish')" :confirm="confirm" /></div>
         <div v-show="tab === 'runs'" role="tabpanel" :id="`${dialogId}-panel-runs`" :aria-labelledby="`${dialogId}-runs`" tabindex="0" class="table-wrap detail-tab-panel" aria-label="执行记录"><table><thead><tr><th>执行编号</th><th>状态</th><th>来源 / 操作人</th><th>时间 / 耗时</th><th>操作</th></tr></thead><tbody>
@@ -95,9 +128,9 @@ import {confirmUnsaved} from '../composables/useUnsavedChanges';
 import { statusLabel, actionLabel, statusClass, executionSource } from '../executionLabels';
 import TaskCodeWorkspace from './TaskCodeWorkspace.vue';
 import LoadingStatus from './LoadingStatus.vue';
-import {typeOptions} from '../scheduleForm';
+import { scheduleRuleText, typeOptions } from '../scheduleForm.js';
 const props = defineProps({ pid: {type:String,default:''}, canManage:Boolean, confirm:Function });
-const emit = defineEmits(['close','confirmRestore']);
+const emit = defineEmits(['close','confirmRestore','schedule']);
 const data = ref({}), tab = ref('description'), error = ref(''), loading = ref(false);
 const sections = ref({}), sectionErrors = ref({}), sectionLoading = ref({});
 const moreMenu = ref(null);
@@ -130,18 +163,20 @@ watch(tab, id => loadSection(id));
 const latestCompleted=computed(()=>data.value.runs?.find(run=>!['queued','running'].includes(run.status) && run.source!=='trial'));
 const scheduleStatus = computed(() => {
   const { configuration_error, schedule } = data.value;
-  if (configuration_error) return '配置异常';
-  if (schedule?.application?.status === 'failed') return '生效失败';
-  if (schedule?.application?.status === 'pending') return '待生效';
-  if (!schedule?.configured) return '未配置';
-  return schedule.enabled ? '已启用' : '未启用';
+  if (configuration_error) return { label: '配置异常', tone: 'danger' };
+  if (schedule?.application?.status === 'failed') return { label: '生效失败', tone: 'danger' };
+  if (schedule?.application?.status === 'pending') return { label: '待生效', tone: 'warning' };
+  if (!schedule?.configured) return { label: '未配置', tone: 'info' };
+  return schedule.enabled ? { label: '已启用', tone: 'success' } : { label: '未启用', tone: 'info' };
 });
 const scheduleTypes = Object.values(typeOptions).flat();
-const scheduleRule = computed(() => {
+const scheduleType = computed(() => {
   if (!data.value.schedule?.configured) return '';
   const type = data.value.schedule.form?.schedule_type;
   return scheduleTypes.find(item => item.value === type)?.label || '已配置调度规则';
 });
+const scheduleRule = computed(() => data.value.schedule?.configured && data.value.schedule.form
+  ? scheduleRuleText(data.value.schedule.form) : '');
 const latestRunIssue = computed(() => ['failed','timed_out','interrupted','skipped','missed'].includes(latestCompleted.value?.status));
 const configurationIssue = computed(() => data.value.configuration_error ||
   (data.value.schedule?.application?.status === 'failed' ? data.value.schedule.application.message || '调度配置未生效' : ''));
@@ -169,6 +204,10 @@ function acceptDescription(description, pid) {
   if (data.value.pid === pid) data.value.task_description = description;
 }
 const permitted = capability => props.canManage || data.value.permissions?.includes(capability);
+function editSchedule() {
+  if (data.value.pid !== props.pid || !permitted('schedule')) return;
+  emit('schedule', { id: props.pid, name: data.value.task_name || props.pid });
+}
 const primaryTabs = computed(() => [
   {id:'description',label:'说明与配置',available:true},
   {id:'runs',label:props.canManage ? '执行与输出' : '执行记录',available:true},
@@ -221,26 +260,34 @@ async function tabKey(event,index) {
   }
 }
 let generation = 0;
-async function load() {
+async function load(options) {
   if (!props.pid) return;
   const seq = ++generation; loading.value = true;
-    try {
-      const result = await api.taskDetail(props.pid);
-      if (seq === generation) {
-        // A summary requested before a description save can arrive after that save.
-        const known = data.value.task_description;
-        if (known && result.task_description && known.revision > result.task_description.revision) {
-          result.task_description = { ...known, can_edit: result.task_description.can_edit };
-        }
-        data.value = result;
-        error.value = '';
-        await restoreLocation();
-        if (seq === generation) await loadSection(tab.value, true);
-      }
+  try {
+    const result = await api.taskDetail(props.pid);
+    if (seq !== generation) return;
+    // A summary requested before a description save can arrive after that save.
+    const known = data.value.task_description;
+    if (known && result.task_description && known.revision > result.task_description.revision) {
+      result.task_description = { ...known, can_edit: result.task_description.can_edit };
     }
-  catch (err) { if (seq === generation) error.value = err.message; }
+    data.value = result;
+    error.value = '';
+    if (options?.summaryOnly) return;
+    await restoreLocation();
+    if (seq === generation) await loadSection(tab.value, true);
+  } catch (err) { if (seq === generation) error.value = err.message; }
   finally { if (seq === generation) loading.value = false; }
 }
+// Saving in the nested editor must leave the current tab and any description draft intact.
+function refresh() {
+  // Previously visited history and audit tabs must fetch the newly saved revision.
+  sectionGeneration++;
+  for (const id of ['history', 'audit']) delete sections.value[id];
+  sectionLoading.value = {};
+  return load({ summaryOnly: true });
+}
+defineExpose({ refresh });
 function elapsedSeconds(run) {
   return (timestamp(run.end_time) - timestamp(run.start_time)) / 1000;
 }
@@ -274,35 +321,86 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
 </script>
 
 <style scoped>
-.task-overview { display:flex; flex-wrap:wrap; gap:6px 20px; margin:0 0 8px; padding:6px 0; border-bottom:1px solid var(--line); }
-.task-overview > div, .task-overview dd { display:flex; align-items:baseline; gap:6px; }
-.task-overview dt, .task-overview small { color:var(--muted); font-size:12px; }
-.task-overview dd { margin:0; font-weight:600; }
-.task-issue { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
-.detail-toolbar { display:flex; align-items:flex-start; flex:none; gap:8px 12px; margin-bottom:6px; }
-.detail-tabs { display:flex; flex-wrap:wrap; flex:1 1 auto; min-width:0; gap:6px; }
-.detail-tabs .btn.primary { background:var(--brand-soft); color:var(--brand); border-color:var(--brand); }
+.modal-head.task-detail-head { flex-direction:row; align-items:center; gap:12px; padding-block:12px; }
+.task-detail-head > .btn { flex:none; }
+.task-identity { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 12px; min-width:0; }
+.task-identity h3 { color:var(--ink-strong); font-weight:600; }
+.task-identity .mono { color:var(--muted); font-size:12px; }
+.task-identity > * { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.task-overview {
+  display:grid; grid-template-columns: .8fr 1.2fr 1.1fr .9fr; align-items:start; flex:none;
+  padding:14px 0; margin:0 0 12px; background:var(--panel-soft); border-radius:var(--radius);
+}
+.task-overview > div { min-width:0; padding-inline:clamp(12px, 1.6vw, 22px); }
+.task-overview > div + div { border-inline-start:1px solid var(--line); }
+.task-overview dt, .task-overview small, .task-metadata dt, .task-metadata small {
+  font-size:12px; color:var(--muted); font-weight:400;
+}
+.task-overview dd, .task-metadata dd { margin:4px 0 0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.task-overview dd { display:flex; align-items:center; flex-wrap:wrap; gap:3px 8px; min-height:24px; font-weight:600; }
+.task-overview .tag { max-width:100%; white-space:normal; }
+.task-overview small { white-space:nowrap; }
+.schedule-state { display:inline-flex; align-items:center; gap:7px; color:var(--muted-strong); }
+.schedule-state::before { content:''; width:7px; height:7px; border-radius:50%; background:currentColor; }
+.schedule-state.success { color:var(--success); }
+.schedule-state.warning { color:var(--warning-ink); }
+.schedule-state.danger, .task-issue.danger strong { color:var(--danger); }
+.task-issue { display:flex; flex:none; align-items:center; gap:6px 12px; padding:10px 14px; margin-bottom:10px; }
+.task-issue.warning { background:var(--warning-soft); border-color:transparent; }
+.task-issue.warning strong, .missed-run strong { color:var(--warning-ink); }
+.task-issue strong, .task-issue .btn { flex:none; }
+.task-issue .issue-reason { flex:1; min-width:0; max-height:4.5em; overflow:auto; overflow-wrap:anywhere; color:var(--ink); }
+.detail-toolbar { display:flex; align-items:center; flex:none; gap:10px; border-bottom:1px solid var(--line); }
+.detail-tabs { display:flex; flex-wrap:wrap; flex:1 1 auto; min-width:0; gap:4px 22px; }
+.detail-tabs .btn, .detail-tabs .btn:hover:not(:disabled) {
+  margin-bottom:-1px; padding:10px 2px; border:0; border-bottom:2px solid transparent;
+  border-radius:0; background:none; box-shadow:none; color:var(--muted-strong);
+}
+.detail-tabs .btn.primary, .detail-tabs .btn:hover:not(:disabled) { color:var(--brand-strong); border-bottom-color:var(--brand); }
 .detail-more { position:relative; flex:none; }
+.detail-more > summary, .task-issue .btn, .edit-schedule { min-height:32px; padding:4px 10px; }
 .detail-more > summary::after { content:''; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-1px) rotate(45deg); }
 .detail-more-items { position:absolute; z-index:5; inset-inline-end:0; top:calc(100% + 4px); display:grid; gap:3px; min-width:124px;
   max-height:min(50dvh,340px); overflow:auto; padding:6px; border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); box-shadow:var(--shadow); }
 .detail-more-items .btn { justify-content:flex-start; white-space:nowrap; }
 .detail-more-items [aria-current='page'] { color:var(--brand); background:var(--brand-soft); }
-.detail-panels { overflow:auto; }
+.detail-panels { overflow:auto; padding-top:12px; }
 .detail-panels > .detail-tab-panel { min-height:200px; height:auto; }
-.task-metadata { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px 20px; margin:6px 0 16px; }
+.configuration-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+.configuration-head h4 { margin:0; color:var(--ink-strong); }
+.edit-schedule { color:var(--brand-strong); background:var(--brand-soft); border-color:transparent; }
+.task-metadata { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px 20px; margin:14px 0; }
 .task-metadata > div { min-width:0; }
-.task-metadata dt { font-size:12px; color:var(--muted); margin-bottom:5px; }
-.task-metadata dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
-.task-alerts { margin-top:12px; }
+.schedule-rule { grid-column:span 3; }
+.schedule-rule dd { font-weight:600; color:var(--ink-strong); }
+.schedule-rule small { display:inline-block; margin-left:8px; }
+.task-alerts, .missed-run { margin:12px 0; color:var(--muted-strong); font-size:13px; }
+.missed-run strong { margin-right:6px; }
 .task-alerts summary { cursor:pointer; }
-.task-detail-head { flex-direction:row; align-items:center; gap:12px; }
-.task-detail-head h3 { min-width:0; overflow-wrap:anywhere; }
-.task-detail-head > .btn { flex:none; }
+.detail-tab-panel > .task-description { margin:18px 0 0; padding:16px 0 0; border-top:1px solid var(--line); border-bottom:0; }
+@media (max-width: 820px) {
+  .task-overview { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:12px; padding:12px 0; }
+  .task-overview > div:nth-child(odd) { border-inline-start:0; }
+}
 @media (max-width: 600px) {
   .task-detail-body { padding:12px; }
-  .detail-toolbar .btn { min-height:34px; padding:6px 9px; }
-  .task-metadata { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .task-identity { display:grid; }
+  .task-overview > div { padding-inline:10px; }
+  .task-overview dd { font-size:13px; }
+  .task-issue { flex-wrap:wrap; padding:10px; font-size:13px; }
+  .task-issue .issue-reason { flex-basis:100%; order:1; }
+  .task-issue .btn { margin-left:auto; }
+  .detail-tabs { gap:4px 12px; }
+  .detail-more > summary, .task-issue .btn, .edit-schedule { min-height:34px; padding:5px 8px; }
+  .task-metadata { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+  .schedule-rule { grid-column:auto; }
+  .schedule-rule small { display:block; margin:3px 0 0; }
+}
+@media (max-width: 420px) {
+  .detail-toolbar, .detail-tabs { gap:4px; }
+  .detail-toolbar .btn { font-size:12px; }
+  .detail-more > summary { padding-inline:6px; }
+  .detail-tabs { justify-content:space-between; }
 }
 @media (max-width: 600px), (max-height: 600px) {
   .task-detail-body { overflow:auto; }

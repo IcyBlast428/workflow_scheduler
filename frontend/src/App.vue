@@ -360,7 +360,9 @@
   <TaskReleaseDialog v-if="packagePid && (canManage || user.roles.includes('maintainer'))" :pid="packagePid" :allow-operations="canManage" :confirm="requestConfirm" @execution="openExecution" @close="packagePid = ''" @changed="refreshPackageTasks" />
   <TaskDetailDialog
     v-if="detailPid"
+    ref="taskDetail"
     :pid="detailPid"
+    @schedule="openScheduleDialog"
     :confirm="requestConfirm"
     :can-manage="canManage"
     @close="detailPid = ''"
@@ -379,6 +381,7 @@
     :loading="scheduleDialog.loading"
     :saving="scheduleDialog.saving"
     :error="scheduleDialog.error"
+    :error-stage="scheduleDialog.errorStage"
     :preview="scheduleDialog.preview"
     :preview-loading="scheduleDialog.previewLoading"
     :preview-error="scheduleDialog.previewError"
@@ -386,7 +389,7 @@
     :schedule="scheduleDialog.data"
     @close="closeScheduleDialog"
     @save="saveSchedule"
-    @reload="openScheduleDialog(scheduleDialog.task)"
+    @reload="reloadSchedule"
     @preview="previewSchedule"
   />
 </template>
@@ -494,6 +497,7 @@ function closeMobileNav() {
 }
 const loginLoading = ref(false);
 const detailPid = ref('');
+const taskDetail = ref(null);
 const executionRunId = ref('');
 const executionHistory = ref(null);
 const drawerRunId = computed(() => {
@@ -610,7 +614,14 @@ const modal = reactive({
   wrap: true,
 });
 
-const {scheduleDialog,openScheduleDialog,closeScheduleDialog,previewSchedule,saveSchedule}=useScheduleWorkspace({view,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,loadTasks,loadDashboard});
+const {
+  scheduleDialog, openScheduleDialog, closeScheduleDialog, reloadSchedule, previewSchedule, saveSchedule,
+} = useScheduleWorkspace({
+  view, markBackendHealthy, handleRequestFailure, requestConfirm, pushToast, loadTasks, loadDashboard,
+  onSaved(taskId) {
+    if (detailPid.value === taskId) return taskDetail.value?.refresh();
+  },
+});
 const {pendingActions,editTask,handleCallTask,pauseTask,confirmRestore}=useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,openExecution});
 
 const activeNav = computed(

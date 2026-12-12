@@ -47,7 +47,7 @@ test('dialogs keep focus, protect unsaved edits and restore task deep links', as
   const detail = page.locator('.task-workbench');
   await expect(page).toHaveURL(/detail=description/);
   await expect(detail.getByLabel('任务配置信息')).toContainText(savedRule);
-  await expect(detail.getByRole('button', {name:'编辑调度', exact:true})).toHaveCount(0);
+  await expect(detail.getByRole('button', {name:'编辑调度配置', exact:true})).toBeVisible();
   await expect(page).toHaveURL(/pid=acceptance__slow/);
   await page.reload();
   await expect(detail).toBeVisible();
@@ -442,6 +442,7 @@ test('failed list refresh retains rows and configuration reload keeps its form v
   await dialog.getByRole('button',{name:'保存配置',exact:true}).click();
   await expect(dialog).toContainText('测试配置冲突');
   await dialog.getByRole('button',{name:'重新加载配置',exact:true}).click();
+  await page.getByRole('button',{name:'放弃修改并重新加载',exact:true}).click();
   await expect(dialog.locator('.schedule-form')).toBeVisible();
   await expect(input).toHaveValue('刷新保留检查');
   await expect(dialog.locator('.schedule-form')).toHaveAttribute('inert','');

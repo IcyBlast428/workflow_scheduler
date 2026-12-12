@@ -52,7 +52,7 @@ test('schedule editing opens from the task row menu and keeps the right drawer l
     await detailTab(page, '版本历史');
     await expect(dialog.getByRole('region', {name: '版本历史', exact: true})).toBeVisible();
     await expect(dialog.locator('.detail-more')).not.toHaveAttribute('open', '');
-    await expect(dialog.getByRole('button', {name: '编辑调度', exact: true})).toHaveCount(0);
+    await expect(dialog.getByRole('button', {name: '编辑调度配置', exact: true})).toHaveCount(0);
     expect((await summary.boundingBox()).y).toBe(summaryTop);
     expect((await toolbar.boundingBox()).y).toBe(toolbarTop);
     await dialog.getByRole('button',{name:'关闭', exact:true}).click();

@@ -54,6 +54,15 @@ npm.cmd run dev
 - 表头全选仅作用于本页已配置、配置有效且具备调度权限的任务。跨页选择合计最多 100 个，切换视图保留选择，更换筛选条件清空选择。只有列表显示批量操作栏。
 - 批量启停先按服务端预览逐项核对任务和版本，确认后才提交。版本冲突时需重新预览。部分失败时保留失败项及原因，方便逐项查看。选中范围或账号改变后，旧预览和迟到响应不再更新当前界面。
 
+### 任务详情与调度配置
+
+点击任务名查看调度状态、最近结果、下次执行和代码版本。“说明与配置”展示具体规则、配置版本与运行参数。有调度权限时，可从这里点击“编辑调度配置”，也可从任务行的“更多”中打开“配置”。在详情里保存调度后，当前页签和正在编辑的任务说明会保留。
+
+- 抽屉顶部可以跳转到任务设置、调度规则和执行预览。展开“执行资源与延迟容忍”可查看或修改各项上限。
+- 执行时间均使用北京时间。更改规则后，旧预览会立即清除，停止输入 350 毫秒后才请求当前规则的时间点。默认展示最近 5 次，可展开全部。关闭自动调度时，预览仅供核对。
+- 切换规则时会暂存各类策略的输入，保存时只应用当前策略的修改。点击底部变更项数可核对修改前后的内容。
+- 保存反馈区分调度器已应用、待应用和生效失败。版本冲突会保留草稿，重新加载前需确认放弃修改。只有读取成功后才会替换草稿。
+
 ### 回归检查
 
 修改公共样式后，分别检查亮色、深色、宽屏和窄屏。项目的 Playwright 默认配置通过临时服务和隔离测试数据验证页面，需要先构建前端。
@@ -61,6 +70,7 @@ npm.cmd run dev
 ```powershell
 npm.cmd test
 npm.cmd run build
+npx.cmd playwright test tests/dialog-layout.spec.js tests/task-description.spec.js tests/schedule-recovery.spec.js
 npx.cmd playwright test tests/task-workspace.spec.js tests/task-scheduling.spec.js tests/workflow.spec.js tests/ui-refinement.spec.js
 npx.cmd playwright test tests/dashboard-insights.spec.js tests/dashboard-trend.spec.js tests/dashboard-stability.spec.js tests/dashboard-workspace.spec.js tests/dashboard-resource-peak.spec.js tests/dashboard-resource-layout.spec.js tests/ui-refinement.spec.js
 ```

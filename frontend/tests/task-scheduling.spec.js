@@ -68,6 +68,9 @@ test('task row styling and daily paired times survive saving and reopening', asy
     );
   expect(Math.abs(cards[0].y - cards[1].y)).toBeLessThan(2);
   expect(cards[1].x).toBeGreaterThan(cards[0].right);
+  const resources = dialog.locator('.resource-settings summary');
+  await resources.click();
+  await expect(dialog.locator('#task-memory')).toBeVisible();
   const inputs = await dialog
     .locator('#task-memory, #task-cpu')
     .evaluateAll((elements) =>
@@ -78,6 +81,7 @@ test('task row styling and daily paired times survive saving and reopening', asy
   expect(policyBox.y).toBeGreaterThan(
     Math.max(...cards.map((card) => card.bottom)),
   );
+  await resources.click();
   await dialog.getByRole('button', { name: /固定时间/ }).click();
   await dialog.getByLabel('策略类型').selectOption('daily_times');
   await dialog.getByLabel('时间点 1', { exact: true }).fill('05:05');

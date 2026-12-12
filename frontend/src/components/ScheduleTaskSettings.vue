@@ -1,13 +1,12 @@
 <template>
-<div class="schedule-overview">
+<div class="schedule-overview" tabindex="-1" role="group" aria-label="任务设置">
   <div class="runtime-card">
+    <strong>运行设置</strong>
     <label class="toggle-row">
       <input v-model="form.enabled" type="checkbox" />
       <span>
         <strong>启用自动调度</strong>
-        <small
-          >关闭后任务保持停止状态，但仍可在列表中手动触发。</small
-        >
+        <small>{{ form.enabled ? '配置生效后，将按下方规则自动触发。' : '关闭后不会自动执行，仍可手动触发。' }}</small>
       </span>
     </label>
     <div class="schedule-grid">
@@ -22,7 +21,7 @@
       </div>
       <div class="form-row">
         <span class="field-label">当前执行入口</span><code class="entry-summary">{{ form.main_file || '沿用发布入口' }}</code>
-        <details class="entry-override"><summary>高级：覆盖执行入口</summary><p class="hint">通常在代码发布时设置。仅在已发布文件中切换入口；此项不会安装依赖或发布新代码。</p><label for="main-file">入口文件</label>
+        <details class="entry-override"><summary>高级：覆盖执行入口</summary><p class="hint">通常在代码发布时设置。仅可切换到已发布的文件。此项不会安装依赖或发布代码。</p><label for="main-file">入口文件</label>
         <input
           id="main-file"
           v-model.trim="form.main_file"
@@ -62,7 +61,7 @@
   </div>
 
   <section class="runtime-card schedule-metadata">
-    <strong>负责人与执行资源</strong>
+    <strong>负责人和通知</strong>
     <div class="schedule-grid">
       <ScheduleOwnerPicker
         :model-value="form.owner_ids"
@@ -86,55 +85,60 @@
         <p v-if="!form.owner_ids.length" class="hint">选择负责人后可启用邮件通知。</p>
         <p v-else class="hint">保存后，正式执行的日志摘要会按选项发送给已选负责人。</p>
       </fieldset>
-      <div class="form-row">
-        <label for="task-memory">内存地址空间上限（MiB）</label
-        ><input
-          id="task-memory"
-          v-model.number="form.memory_mb"
-          class="input"
-          type="number"
-          min="0"
-        />
-      </div>
-      <div class="form-row">
-        <label for="task-cpu">CPU 时间上限（秒）</label
-        ><input
-          id="task-cpu"
-          v-model.number="form.cpu_seconds"
-          class="input"
-          type="number"
-          min="0"
-        />
-      </div>
-      <div class="form-row">
-        <label for="task-file">单文件大小上限（MiB）</label
-        ><input
-          id="task-file"
-          v-model.number="form.file_mb"
-          class="input"
-          type="number"
-          min="0"
-        />
-      </div>
-      <div class="form-row">
-        <label for="task-misfire">调度延迟容忍（秒）</label
-        ><input
-          id="task-misfire"
-          v-model.number="form.misfire_grace_seconds"
-          class="input"
-          type="number"
-          min="1"
-        />
-      </div>
     </div>
-    <p class="hint">
-      资源上限填 0 表示不限，由 Linux
-      执行。服务中断后的任务可确认业务数据后手动补跑。
-    </p>
+    <details class="resource-settings">
+      <summary>执行资源与延迟容忍<span>{{ resourceHint }}</span></summary>
+      <div class="schedule-grid">
+        <div class="form-row">
+          <label for="task-memory">内存地址空间上限（MiB）</label>
+          <input
+            id="task-memory"
+            v-model.number="form.memory_mb"
+            class="input"
+            type="number"
+            min="0"
+          />
+        </div>
+        <div class="form-row">
+          <label for="task-cpu">CPU 时间上限（秒）</label>
+          <input
+            id="task-cpu"
+            v-model.number="form.cpu_seconds"
+            class="input"
+            type="number"
+            min="0"
+          />
+        </div>
+        <div class="form-row">
+          <label for="task-file">单文件大小上限（MiB）</label>
+          <input
+            id="task-file"
+            v-model.number="form.file_mb"
+            class="input"
+            type="number"
+            min="0"
+          />
+        </div>
+        <div class="form-row">
+          <label for="task-misfire">调度延迟容忍（秒）</label>
+          <input
+            id="task-misfire"
+            v-model.number="form.misfire_grace_seconds"
+            class="input"
+            type="number"
+            min="1"
+          />
+        </div>
+      </div>
+      <p class="hint">
+        资源上限填 0 表示不限。服务中断后，可在确认业务数据后手动补跑。
+      </p>
+    </details>
   </section>
 </div>
 </template>
 <script setup>
+import { computed } from 'vue';
 import ScheduleOwnerPicker from './ScheduleOwnerPicker.vue';
 
 // All sections edit the same draft; saving, dirty checks and resets belong to ScheduleDialog.
@@ -148,6 +152,16 @@ const props = defineProps({
 });
 defineEmits(['load-owners']);
 
+const resourceHint = computed(() => {
+  const { memory_mb, cpu_seconds, file_mb, misfire_grace_seconds } = props.form;
+  const limits = [
+    memory_mb && `内存 ${memory_mb} MiB`,
+    cpu_seconds && `CPU ${cpu_seconds} 秒`,
+    file_mb && `单文件 ${file_mb} MiB`,
+  ].filter(Boolean);
+  return [...(limits.length ? limits : ['不限制资源']), `容忍 ${misfire_grace_seconds} 秒`].join(' · ');
+});
+
 function updateOwners(ids) {
   props.form.owner_ids = ids;
   if (ids.length === 0) {
@@ -157,7 +171,20 @@ function updateOwners(ids) {
 }
 </script>
 <style scoped>
-.entry-summary{display:block;padding:10px 12px;min-height:40px;background:var(--panel-soft);border-radius:6px;overflow-wrap:anywhere}.entry-override{margin-top:8px}.entry-override summary{cursor:pointer;color:var(--muted);font-size:13px}.entry-override .hint{line-height:1.6}.field-label{min-height:20px;line-height:20px;font-weight:600}
+.schedule-overview { align-items: stretch; }
+@media (min-width: 981px) {
+  .schedule-metadata > .schedule-grid { grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); }
+}
+.runtime-card > strong { font-size: 14px; color: var(--ink-strong); }
+.resource-settings { border-top: 1px solid var(--line); padding-top: 10px; }
+.resource-settings summary { color: var(--brand-strong); cursor: pointer; font-weight: 600; line-height: 1.6; }
+.resource-settings summary span { display: inline-block; margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.resource-settings .schedule-grid { margin-top: 12px; }
+.resource-settings .hint { margin: 8px 0 0; font-size: 12px; }
+.schedule-overview .form-row { min-width: 0; }
+
+.entry-summary { display: block; padding: 10px 12px; min-height: 40px; background: var(--panel); border-radius: 6px; overflow-wrap: anywhere; }
+.entry-override{margin-top:8px}.entry-override summary{cursor:pointer;color:var(--muted);font-size:13px}.entry-override .hint{line-height:1.6}.field-label{min-height:20px;line-height:20px;font-weight:600}
 .owner-email {
   min-width: 0;
   gap: 4px;
