@@ -106,22 +106,49 @@ def _log_clue(log):
     return clue, None
 
 
+def _history_clue(run_id, pid):
+    """Read only this execution's bounded, redacted error line, never a file offset."""
+    from app.bootstrap.database import GaussDB
+    with GaussDB() as db:
+        for table in ('wfs_run_history', 'wfs_run_history_archive'):
+            rows = db.execute_query_sql(
+                f'SELECT right(tasklog,65536) FROM {table} WHERE id=? AND pid=? ORDER BY end_time DESC LIMIT 1',
+                params=(run_id, pid))
+            if rows:
+                clue, _ = _log_clue({'content': rows[0][0]})
+                return _short(clue)
+    return ''
+
+
 def failure_evidence(page, offset):
     record = page['record']
     status = record.get('status')
     if status not in FAILURE_STATUSES:
         return None
 
+    from app.bootstrap.snapshot_cache import cached
     reason = redact_text(str(record.get('reason') or '')[:8192])
+    clue, log_offset = '', None
+    if (status in ('failed', 'timed_out') and record.get('source') != 'trial' and record.get('pid')
+            and (record.get('log_truncated') or record.get('log_error'))):
+        try:
+            clue = cached(('failure-history-clue', record['run_id'], record['pid']), 15,
+                          lambda: _history_clue(record['run_id'], record['pid']))
+            if clue == _short(reason):
+                clue = ''
+        except Exception:
+            # The original log page remains usable if the optional history read fails.
+            clue = ''
     log = page
     # Historical log pages must not change which evidence is displayed.
-    if not page.get('log_unavailable') and offset != 'tail' and (page.get('start_offset') or page.get('has_more')):
-        from app.bootstrap.operations import read_log
-        try:
-            log = read_log(record['run_id'], 'tail')
-        except (OSError, ValueError, KeyError):
-            log = {'log_unavailable': True}
-    clue, log_offset = _log_clue(log)
+    if not clue:
+        if not page.get('log_unavailable') and offset != 'tail' and (page.get('start_offset') or page.get('has_more')):
+            from app.bootstrap.operations import read_log
+            try:
+                log = read_log(record['run_id'], 'tail')
+            except (OSError, ValueError, KeyError):
+                log = {'log_unavailable': True}
+        clue, log_offset = _log_clue(log)
 
     recorded = _RECORDED.get(status)
     if recorded:
@@ -133,7 +160,6 @@ def failure_evidence(page, offset):
             ('进程异常退出', '查看退出码对应的日志，核对首个异常与任务输出。') if _EXIT.match(reason) else
             ('原因待核查', '查看原始执行日志、任务版本和运行环境。'))
 
-    from app.bootstrap.snapshot_cache import cached
     references = {}
     try:
         references = cached(('failure-references', record['run_id']), 15, lambda: _references(record))

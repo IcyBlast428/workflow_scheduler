@@ -14,28 +14,37 @@ globalThis.window={addEventListener(){},removeEventListener(){}};
 globalThis.document={visibilityState:'visible',hidden:false,addEventListener(){},removeEventListener(){}};
 const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
 try{
- await writeFile(mock,`export const logs=[],events=[];export const api={taskLogs:params=>new Promise((resolve,reject)=>logs.push({params,resolve,reject})),events:()=>new Promise(resolve=>events.push({resolve}))};`);
+ await writeFile(mock,`export const logs=[],events=[];export const api={taskLogs:params=>new Promise((resolve,reject)=>logs.push({params,resolve,reject})),events:params=>new Promise((resolve,reject)=>events.push({params,resolve,reject}))};`);
  await writeFile(logModule,(await readFile(new URL('../src/composables/useLogWorkspace.js',import.meta.url),'utf8')).replace("'../api.js'",JSON.stringify(mock.href)).replace("'../timebase.js'",JSON.stringify(new URL('../src/timebase.js',import.meta.url).href)));
  await writeFile(liveModule,(await readFile(new URL('../src/composables/useLiveUpdates.js',import.meta.url),'utf8')).replace("'../api.js'",JSON.stringify(mock.href)).replace("'../timebase.js'",JSON.stringify(new URL('../src/timebase.js',import.meta.url).href)).replace("'./useRefreshLoop.js'",JSON.stringify(new URL('../src/composables/useRefreshLoop.js',import.meta.url).href)));
  const {logs,events}=await import(mock.href),{useLogWorkspace}=await import(logModule.href),{useLiveUpdates}=await import(liveModule.href);
- const options={markBackendHealthy(){},handleRequestFailure(){},syncRoute(){}};
+ const token=ref('token'),view=ref('taskLogs'),tasks=reactive({loaded:false,loading:false,error:''});
+ const taskReads=[],failures=[];
+ const options={markBackendHealthy(){},handleRequestFailure(error){failures.push(error.message);},syncRoute(){}};
+ let failTasks=false;
+ async function loadTasks(resetPage,options){
+  taskReads.push({resetPage,...options});
+  tasks.error=failTasks?'temporary':'';
+  if (!failTasks) tasks.loaded=true;
+ }
  let workspace;
  app=renderer.createApp({setup() {
   workspace=useLogWorkspace(options);
-  useLiveUpdates({...options,token:ref('token'),view:ref('taskLogs'),tasks:reactive({items:[]}),taskLogs:workspace.taskLogs,loadTasks:async()=>{},loadTaskLogs:workspace.loadTaskLogs});
+  useLiveUpdates({...options,token,view,tasks,taskLogs:workspace.taskLogs,loadTasks,loadTaskLogs:workspace.loadTaskLogs});
   return () => null;
  }});
  app.mount({});
  const row=id=>({logid:id,id:'task',datetime:id});
  const result=rows=>({data:rows,total:rows.length,next_cursor:'next',has_more:true});
  await flush();
- events[0].resolve({logs:{revision:1},tasks:[]});await flush();
+ assert.deepEqual(events[0].params,{scope:'logs'});
+ events[0].resolve({logs:{revision:1}});await flush();
  assert.equal(logs.length,0,'A marker before initial loading must not populate rows ahead of the foreground request');
  const initial=workspace.loadTaskLogs();
  assert.equal(logs.length,1,'A live marker during initial loading must not replace its request');
  logs[0].resolve(result([row('old')]));await initial;
  const tick=[...timers.values()][0],next=tick();await flush();
- events[1].resolve({logs:{revision:1},tasks:[]});await next;await flush();
+ events[1].resolve({logs:{revision:1}});await next;await flush();
  assert.equal(logs.length,2,'An unchanged marker is retried after initial loading; it must not be lost');
  logs[1].resolve(result([row('new'),row('old')]));await flush();
  assert.deepEqual(workspace.taskLogs.rows.map(row=>row.logid),['old']);
@@ -115,5 +124,70 @@ try{
  returning.resolve({logs:{revision:3},tasks:[]});await flush();
  logs.at(-1).resolve(result([row('current')]));await flush();
 
- console.log('Execution logs preserve applied filters and pagination, and poll only for live ranges.');
+ async function poll(scope,payload){
+  const before=events.length;
+  tick();await flush();
+  assert.equal(events.length,before+1);
+  assert.deepEqual(events.at(-1).params,{scope});
+  events.at(-1).resolve(payload);await flush();
+ }
+ const logCount=logs.length;
+ await poll('logs',{logs:{revision:3},tasks:[{id:'unrelated'}]});
+ assert.equal(logs.length,logCount,'Legacy task changes do not refresh the execution log');
+ await poll('logs',{logs:{revision:4}});
+ logs.at(-1).reject(new Error('background read failed'));await flush();
+ assert.ok(workspace.taskLogs.refreshError);
+ await poll('logs',{logs:{revision:4}});
+ assert.equal(logs.length,logCount+2,'A failed background read retries the same marker');
+ logs.at(-1).resolve(result([row('current')]));await flush();
+ assert.equal(workspace.taskLogs.refreshError,'');
+
+ const snapshot=(task_revision,revision)=>({task_revision,logs:{revision}});
+ view.value='tasks';await flush();
+ assert.deepEqual(events.at(-1).params,{scope:'tasks'});
+ events.at(-1).resolve(snapshot('a',4));await flush();
+ assert.deepEqual(taskReads,[{resetPage:false,silent:false}]);
+ await poll('tasks',snapshot('a',4));
+ assert.equal(taskReads.length,1,'An unchanged marker does not reload paged task data');
+ await poll('tasks',snapshot('a',5));
+ assert.deepEqual(taskReads[1],{resetPage:false,silent:true},'A short run can change only the log marker');
+ tasks.loading=true;
+ await poll('tasks',snapshot('b',5));
+ assert.equal(taskReads.length,2,'A live update never replaces an in-flight search');
+ tasks.loading=false;failTasks=true;
+ await poll('tasks',snapshot('b',5));
+ assert.equal(taskReads.length,3,'An update blocked by a search remains pending');
+ failTasks=false;
+ await poll('tasks',snapshot('b',5));
+ await poll('tasks',snapshot('b',5));
+ assert.equal(taskReads.length,4,'Failed task refresh retries once, then acknowledges the marker');
+ const legacy=state=>({tasks:[{id:'task',state}],logs:{revision:5}});
+ await poll('tasks',legacy('true'));
+ await poll('tasks',legacy('true'));
+ await poll('tasks',legacy('pause'));
+ assert.equal(taskReads.length,6,'Legacy snapshots refresh only when their content changes');
+
+ tick();await flush();
+ const oldTasks=events.at(-1);
+ view.value='taskLogs';await flush();
+ assert.equal(events.at(-1),oldTasks,'A view switch waits for the pending read');
+ oldTasks.resolve(snapshot('late',6));await flush();
+ assert.equal(taskReads.length,6);
+ assert.deepEqual(events.at(-1).params,{scope:'logs'},'The new scope refreshes without waiting for the next timer');
+ const oldLogs=events.at(-1);
+ view.value='tasks';await flush();
+ oldLogs.reject(new Error('stale scope'));await flush();
+ assert.deepEqual(failures,[]);
+ assert.deepEqual(events.at(-1).params,{scope:'tasks'});
+ const oldSession=events.at(-1);
+ token.value='second';await flush();
+ oldSession.reject(new Error('stale account'));await flush();
+ assert.deepEqual(failures,[]);
+ assert.notEqual(events.at(-1),oldSession);
+ events.at(-1).reject(new Error('unavailable'));await flush();
+ assert.deepEqual(failures,['unavailable']);
+ await poll('tasks',legacy('pause'));
+ assert.equal(taskReads.length,7,'The new session reloads even if the old marker matches');
+
+ console.log('Scoped event polling, retry, stale reads, execution log buffering and pagination passed.');
 }finally{app?.unmount();await Promise.all(files.map(file=>unlink(file).catch(()=>{})));}

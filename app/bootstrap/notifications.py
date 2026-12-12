@@ -19,6 +19,16 @@ logger = logging.getLogger(__name__)
 _lock = threading.RLock()
 _started = False
 
+
+def _alert_output(output, kind, limit):
+    """Keep the failure reason and final error line under each channel's existing cap."""
+    if kind != 'failure' or len(output) <= limit:
+        return output[:limit]
+    head = min(1024, limit // 4)
+    gap = '\n…\n'
+    return output[:head] + gap + output[-(limit - head - len(gap)):]
+
+
 def enqueue_result(db, record, output):
     if get_runtime_env() != 'production':
         return
@@ -52,7 +62,8 @@ def enqueue_result(db, record, output):
     for channel, receiver in zip(('sms', 'email'), rows[0]):
         if not receiver:
             continue
-        payload = json.dumps({'receiver': receiver, 'task_name': record['task_name'], 'output': output[:64000]}, ensure_ascii=False)
+        payload = json.dumps({'receiver': receiver, 'task_name': record['task_name'],
+                              'output': _alert_output(output, kind, 64000)}, ensure_ascii=False)
         identifier = record['run_id'] + ':' + channel + ':' + kind
         if not db.execute_query_sql('SELECT 1 FROM wfs_notifications WHERE id=?', params=(identifier,)):
             db.execute_sql("INSERT INTO wfs_notifications(id,pid,channel,status,attempts,created_at,due_at,payload,message,kind,incident) VALUES(?,?,?,'pending',0,?,?,?,'',?,?)", params=(identifier, pid, channel, ended, ended, payload, kind, incident))
@@ -65,7 +76,7 @@ def _send(channel, recipients, pid, payload, kind):
     label = '执行恢复' if kind == 'recovery' else '执行失败'
     if channel == 'sms':
         from app.common.sms import send_sms
-        if not send_sms(recipients, f"WFS任务 {pid} {label}。\n{payload['output'][:200]}"):
+        if not send_sms(recipients, f"WFS任务 {pid} {label}。\n{_alert_output(payload['output'], kind, 200)}"):
             return False
     else:
         from app.common.mail import send_mail

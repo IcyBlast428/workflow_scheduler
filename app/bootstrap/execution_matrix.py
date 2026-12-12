@@ -66,9 +66,18 @@ def snapshot(date=None):
             bucket, rows = matrix_history.read(db, ordered_pids, start, min(end, now), MAX_MARKS)
             if not bucket:
                 for identifier, pid, state, began, ended in rows:
-                    began = dt.datetime.fromisoformat(str(began))
-                    ended = dt.datetime.fromisoformat(str(ended))
-                    records.append({'key': str(identifier) + '@' + timestamp(ended), 'pid': pid, 'run_id': str(identifier), 'status': state_status(state), 'time': timestamp(ended), 'start_time': timestamp(began), 'end_time': timestamp(ended), 'duration': max(0, (ended - began).total_seconds()), 'query_start': ended.isoformat(' '), 'query_end': ended.isoformat(' '), 'count': 1, 'failed': int(is_failure(state))})
+                    if not isinstance(began, dt.datetime):
+                        began = dt.datetime.fromisoformat(str(began))
+                    if not isinstance(ended, dt.datetime):
+                        ended = dt.datetime.fromisoformat(str(ended))
+                    query_time = ended.isoformat(' ')
+                    display_time = timestamp(ended)
+                    records.append({'key': str(identifier) + '@' + query_time, 'pid': pid,
+                                    'run_id': str(identifier), 'status': state_status(state),
+                                    'time': display_time, 'start_time': timestamp(began), 'end_time': display_time,
+                                    'duration': max(0, (ended - began).total_seconds()),
+                                    'query_start': query_time, 'query_end': query_time,
+                                    'count': 1, 'failed': int(is_failure(state))})
             else:
                 aggregated = True
                 for pid, slot, count, success, failed, cancelled, last, interrupted, timed_out, skipped, missed in rows:
@@ -119,7 +128,7 @@ def cached_snapshot(date=None, cursor=None, scope=''):
     day = date or today
     result, current, version = cached(('matrix', day, MAX_MARKS),
                                       5 if day == today else 60, lambda: _versioned_snapshot(day),
-                                      mutable=False, copy_result=False, revision=matrix_history.generation())
+                                      mutable=False, copy_result=False, revision=(day == today, matrix_history.generation()))
     with _revision_lock:
         old = _revisions.get((scope, cursor))
         key = scope, version

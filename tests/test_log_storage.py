@@ -34,8 +34,10 @@ class LogStorageTests(unittest.TestCase):
         old = (business_now()-dt.timedelta(days=days)).isoformat(' ')
         record = operations.read_run(identifier)
         record.update(status=status, created_at=old, end_time=old, db_synced=synced, history_saved=history)
-        operations._persist_record(record)
-        operations._write_file(record)
+        operations._persist_record(dict(record))
+        # Simulate a legacy index whose execution write is still pending.
+        if not synced:
+            journal.write(operations._directory, record, operations.TERMINAL)
         path=operations.run_path(identifier,'log')
         path.write_bytes(('HEAD\n'+'汉字'*100000+'\nTAIL').encode())
         return identifier,path

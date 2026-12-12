@@ -8,6 +8,7 @@ import threading
 import time
 
 from app.bootstrap.global_vars import DATA_DIR
+from app.bootstrap.snapshot_cache import cached
 from app.bootstrap.timebase import business_now
 
 logger = logging.getLogger(__name__)
@@ -23,8 +24,14 @@ def snapshot_path():
 
 
 def read_snapshot():
+    """Return a shared read-only snapshot. Always recheck readiness and age."""
     try:
-        value = json.loads(snapshot_path().read_text(encoding='utf-8'))
+        path = snapshot_path()
+        stat = path.stat()
+        # The scheduler replaces the file atomically. Concurrent readers on one
+        # Web worker share the parse until the next publication.
+        value = cached('runtime-state', MAX_AGE_SECONDS, lambda: json.loads(path.read_text(encoding='utf-8')),
+                       mutable=False, copy_result=False, revision=(path, stat.st_ino, stat.st_mtime_ns, stat.st_size))
         age = (business_now() - dt.datetime.fromisoformat(value['published_at'])).total_seconds()
         if value.get('schema') == 1 and 0 <= age <= MAX_AGE_SECONDS and value['service']['ready']:
             return value
@@ -40,13 +47,13 @@ def publish():
     try:
         from app.api.task.views import _event_snapshot
         from app.bootstrap.operations import service_state
-        from app.bootstrap.system_metrics import cpu_monitor_current, recent_task_starts
+        from app.bootstrap.system_metrics import TASK_EVENT_LIMIT, cpu_monitor_current, recent_task_starts
         from app.bootstrap.task_loader import discover_task_specs
         specs = discover_task_specs(max_age=TASK_DESCRIPTION_MAX_AGE_SECONDS)
         value = _event_snapshot(specs)
         starts = recent_task_starts(business_now()-dt.timedelta(minutes=2), include_active=True)
         active = [item for item in starts if not item.get('end_time')]
-        completed = [item for item in starts if item.get('end_time')][-1000:]
+        completed = [item for item in starts if item.get('end_time')][-TASK_EVENT_LIMIT:]
         value.update(schema=1, published_at=business_now().isoformat(' '), service=service_state(),
                      task_starts=active+completed, resource_usage=cpu_monitor_current())
         destination = snapshot_path()

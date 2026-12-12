@@ -1,5 +1,6 @@
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 import threading
 import time
@@ -214,6 +215,14 @@ def load_task_spec(group_name, folder_name, task_dir, records_by_pid=None, pid_o
     return spec
 
 
+@dataclass(frozen=True)
+class _TaskCatalog:
+    created: float
+    specs: list
+    by_pid: dict
+    revision: str | None
+
+
 _cache = {}
 _cache_lock = threading.RLock()
 
@@ -223,35 +232,55 @@ def invalidate_task_cache():
         _cache.clear()
 
 
-def discover_task_specs(task_root=None, *, max_age=3):
-    """缓存任务描述，在发布或配置修改时失效；返回独立副本。"""
+def _task_catalog(task_root, max_age, revision=None):
+    """列表和索引随同一份快照发布、失效。发布后内部数据不再修改，读取方在锁外复制。"""
     task_root = TASK_DIR if task_root is None else task_root
     key = str(task_root)
     with _cache_lock:
         cached = _cache.get(key)
-        if cached and time.monotonic() - cached[0] < max_age:
-            return copy.deepcopy(cached[1])
+        if (cached and (revision is None or cached.revision == revision)
+                and time.monotonic() - cached.created < max_age):
+            return cached
         specs = _discover_task_specs(task_root)
-        _cache[key] = (time.monotonic(), specs)
-        return copy.deepcopy(specs)
+        by_pid = _index_task_specs(specs)
+        catalog = _TaskCatalog(time.monotonic(), specs, by_pid, revision)
+        _cache[key] = catalog
+        return catalog
+
+
+def discover_task_specs(task_root=None, *, max_age=3, revision=None):
+    """返回独立副本。Web 读到新版调度目录时立即刷新，即使本地缓存尚未过期。"""
+    return copy.deepcopy(_task_catalog(task_root, max_age, revision).specs)
+
+
+def get_task_spec(pid, task_root=None, *, max_age=3):
+    """单次派发只复制目标任务，未发布或已删除的任务返回 None。"""
+    spec = _task_catalog(task_root, max_age).by_pid.get(pid)
+    return copy.deepcopy(spec) if spec is not None else None
 
 
 def _discover_task_specs(task_root=TASK_DIR):
-    specs = []
     records_by_pid = _record_maps()
     from app.bootstrap.task_packages import discovery
     # 调度依据版本注册表，不把工作区任意新目录视为已发布任务。
-    specs = discovery(records_by_pid)
+    return discovery(records_by_pid)
 
-    pid_locations = {}
+
+def _index_task_specs(specs):
+    by_pid = {}
+    duplicates = {}
     for spec in specs:
         pid = spec.get('pid')
-        if pid:
-            pid_locations.setdefault(pid, []).append(spec.get('dir_name'))
+        if not pid:
+            continue
+        if pid in by_pid:
+            duplicates.setdefault(pid, [by_pid[pid]]).append(spec)
+        else:
+            by_pid[pid] = spec
 
-    # PID 是调度器 job_id，也是运行日志和统计表的主键，必须全局唯一。
-    for spec in specs:
-        pid = spec.get('pid')
-        if pid and len(pid_locations.get(pid, [])) > 1:
-            spec['error'] = 'duplicate PID found in {}'.format(', '.join(pid_locations[pid]))
-    return specs
+    # 保留首项与原来的按序查找一致，所有重名项都标为无效，不能派发。
+    for pid, entries in duplicates.items():
+        locations = ', '.join(item.get('dir_name') or pid for item in entries)
+        for spec in entries:
+            spec['error'] = 'duplicate PID found in {}'.format(locations)
+    return by_pid

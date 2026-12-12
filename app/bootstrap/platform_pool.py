@@ -13,8 +13,9 @@ from pathlib import Path
 import threading
 import time
 import uuid
+from sqlalchemy import event
 from sqlalchemy.pool import QueuePool
-from sqlalchemy.exc import TimeoutError as PoolTimeout
+from sqlalchemy.exc import DisconnectionError, TimeoutError as PoolTimeout
 
 _entries = OrderedDict()
 _guard = threading.RLock()
@@ -146,6 +147,35 @@ class Lease:
                 _flush()
 
 
+def _install_health_check(entry):
+    # 断库后可能有多个空闲连接一起失效。让 QueuePool 在原名额内换新连接，
+    # 避免先归还再借时拿到另一个坏连接，或再次排队。
+    @event.listens_for(entry['pool'], 'checkout')
+    def check(raw, record, proxy):
+        retrying = record.record_info.pop('wfs_reconnecting', False)
+        try:
+            if not raw.autocommit:
+                raw.rollback()
+                raw.autocommit = True
+            cursor = raw.cursor()
+            try:
+                cursor.execute('SELECT 1')
+            finally:
+                cursor.close()
+        except Exception as error:
+            with _guard:
+                entry['reconnects'] += 1
+            if retrying:
+                raise
+            record.record_info['wfs_reconnecting'] = True
+            raise DisconnectionError() from error
+
+    @event.listens_for(entry['pool'], 'checkin')
+    def clear_retry(raw, record):
+        # 新连接创建失败时不会再进 checkout，不能让下次借用继承本次重试状态。
+        record.record_info.pop('wfs_reconnecting', None)
+
+
 def acquire(identity, creator, settings):
     """在进程预算内借连接；只对借出前的失效连接重建一次，不重放业务语句。"""
     role = 'scheduler' if os.environ.get('WFS_ENABLE_SCHEDULER') == 'true' else 'web'
@@ -164,6 +194,7 @@ def acquire(identity, creator, settings):
             entry['pool'] = QueuePool(connect, pool_size=size, max_overflow=overflow,
                                       timeout=settings['pool_timeout'], recycle=settings['pool_recycle'],
                                       reset_on_return='rollback')
+            _install_health_check(entry)
             _entries[key] = entry
         entry['used'] = time.monotonic()
         _entries.move_to_end(key)
@@ -176,23 +207,7 @@ def acquire(identity, creator, settings):
     try:
         from app.bootstrap.runtime_metrics import measure
         with measure('database:pool_wait'):
-            lease = None
-            for attempt in range(2):
-                raw_lease = entry['pool'].connect()
-                lease = Lease(raw_lease)
-                try:
-                    # 健康检查发生在业务 SQL 之前；业务事务一旦开始，不能假定失败就未执行。
-                    if not lease.raw.autocommit:
-                        lease.raw.rollback()
-                        lease.raw.autocommit = True
-                    cursor = lease.raw.cursor()
-                    try: cursor.execute('SELECT 1')
-                    finally: cursor.close()
-                    break
-                except Exception:
-                    lease.close(broken=True)
-                    with _guard: entry['reconnects'] += 1
-                    if attempt: raise
+            lease = Lease(entry['pool'].connect())
             with _guard: entry['acquired'] += 1
             return lease
     except PoolTimeout:

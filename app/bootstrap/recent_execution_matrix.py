@@ -11,27 +11,52 @@ from app.bootstrap.execution_matrix import timestamp
 from app.bootstrap.timebase import business_now
 
 
+def _latest_rows(db, batch, limit):
+    pids = [task['pid'] for task in batch]
+    if db.dialect == 'PostgreSQL':
+        # A single plan probes both (pid,end_time,id) indexes for each task.
+        # Collapse overlapping copies before limiting, keeping the archive
+        # copy on a tie, just as in the two-table fallback.
+        values = ','.join('(?)' for _ in pids)
+        sql = f"""SELECT r.id,t.pid,r.state,r.start_time,r.end_time
+            FROM (VALUES {values}) AS t(pid)
+            CROSS JOIN LATERAL (
+                SELECT DISTINCT ON (end_time,id) id,state,start_time,end_time FROM (
+                    (SELECT id,state,start_time,end_time,0 AS archived FROM wfs_run_history
+                     WHERE pid=t.pid ORDER BY end_time DESC,id DESC LIMIT ?)
+                    UNION ALL
+                    (SELECT id,state,start_time,end_time,1 AS archived FROM wfs_run_history_archive
+                     WHERE pid=t.pid ORDER BY end_time DESC,id DESC LIMIT ?)
+                ) candidates
+                ORDER BY end_time DESC,id DESC,archived DESC LIMIT ?
+            ) r"""
+        yield from db.execute_query_sql(sql, params=(*pids, limit, limit, limit))
+    else:
+        # DWS retains indexed, bounded branches without LATERAL or DISTINCT ON.
+        params = tuple(value for pid in pids for value in (pid, limit))
+        for table in ('wfs_run_history', 'wfs_run_history_archive'):
+            branch = f'(SELECT id,pid,state,start_time,end_time FROM {table} WHERE pid=? ORDER BY end_time DESC,id DESC LIMIT ?)'
+            yield from db.execute_query_sql(' UNION ALL '.join([branch] * len(pids)), params=params)
+
+
 def snapshot(limit=25):
     tasks = [{'pid':spec['pid'], 'name':spec.get('task_name') or spec.get('folder_name') or spec['pid'],
               'group':spec.get('group_name') or '未分组', 'records':[]}
              for spec in sorted(discover_task_specs(),key=lambda spec:(spec.get('group_name',''),spec['pid']))]
     if len(tasks)>1000:
         raise ValueError('最近执行结果支持最多 1000 个任务。')
-    # Each branch uses (pid,end_time,id) and stops at the selected depth.
     with GaussDB() as db:
-        for start in range(0,len(tasks),50):
-            batch=tasks[start:start+50]
-            rows=[]
-            for table in ('wfs_run_history','wfs_run_history_archive'):
-                query=' UNION ALL '.join(f'(SELECT id,pid,state,start_time,end_time FROM {table} WHERE pid=? ORDER BY end_time DESC,id DESC LIMIT ?)' for task in batch)
-                params=tuple(value for task in batch for value in (task['pid'],limit))
-                rows.extend(db.execute_query_sql(query,params=params))
+        size = 200 if db.dialect == 'PostgreSQL' else 50
+        for start in range(0,len(tasks),size):
+            batch=tasks[start:start+size]
             by_pid={task['pid']:{} for task in batch}
-            for identifier,pid,state,began,ended in rows:
-                key=str(identifier)+'@'+str(ended)
+            for identifier,pid,state,began,ended in _latest_rows(db, batch, limit):
+                query_time = str(ended)
+                display_time = timestamp(ended)
+                key=str(identifier)+'@'+query_time
                 by_pid[pid][key]={'key':key,'run_id':str(identifier),'pid':pid,'status':state_status(state),
-                                 'time':timestamp(ended),'start_time':timestamp(began),'end_time':timestamp(ended),
-                                 'query_start':str(ended),'query_end':str(ended),'count':1,'scope':'all'}
+                                 'time':display_time,'start_time':timestamp(began),'end_time':display_time,
+                                 'query_start':query_time,'query_end':query_time,'count':1,'scope':'all'}
             for task in batch:
                 task['records']=sorted(by_pid[task['pid']].values(),key=lambda item:(item['query_end'],item['run_id']),reverse=True)[:limit]
     return {'tasks':tasks,'server_time':timestamp(business_now()),'limit':limit}

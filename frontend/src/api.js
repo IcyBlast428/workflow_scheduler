@@ -197,8 +197,8 @@ export const api = {
   resourcePeak(at, from, signal) {
     return request('/api/taskinfo/resource-peak', { params: { at, from }, signal });
   },
-  events() {
-    return request('/api/taskinfo/events');
+  events(params = {}) {
+    return request('/api/taskinfo/events', { params });
   },
   taskSchedule(params) {
     return request('/api/taskinfo/schedule', { params });

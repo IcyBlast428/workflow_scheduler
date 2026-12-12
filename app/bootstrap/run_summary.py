@@ -2,7 +2,7 @@
 import datetime as dt
 from collections import Counter
 from app.bootstrap.database import GaussDB
-from app.bootstrap.execution_state import state_status, is_failure
+from app.bootstrap.execution_state import FAILURE_SQL, state_status, is_failure
 
 def summarize_row(db, identifier, pid, state, ended):
     suffix = ' FOR UPDATE' if db.dialect == 'PostgreSQL' else ''
@@ -31,6 +31,11 @@ def summarize_row(db, identifier, pid, state, ended):
 
 def backfill(limit=500):
     with GaussDB() as db:
+        # Steady-state DWS polls can skip both exclusive table locks. A positive
+        # probe is only a hint: select the actual work again under the locks.
+        if db.dialect != 'PostgreSQL' and not db.execute_query_sql(
+                'SELECT 1 FROM wfs_run_history WHERE summary_version=0 LIMIT 1'):
+            return 0
         db.begin_transaction()
         try:
             if db.dialect != 'PostgreSQL':
@@ -74,6 +79,24 @@ def _increment(db, groups, failures):
         db.execute_sql('INSERT INTO wfs_run_summary(pid,bucket,status,executions) VALUES(?,?,?,?) ON CONFLICT(pid,bucket,status) DO UPDATE SET executions=wfs_run_summary.executions+EXCLUDED.executions', params=(pid, bucket, status, count))
     for pid, count in sorted(failures.items()):
         db.execute_sql('INSERT INTO wfs_run_totals(pid,failures) VALUES(?,?) ON CONFLICT(pid) DO UPDATE SET failures=wfs_run_totals.failures+EXCLUDED.failures', params=(pid, count))
+
+def failure_rank(db, since):
+    """Top failed tasks from an inclusive hour boundary, including pending backfill."""
+    # Backfill writes the hourly count and marks its history rows in one transaction.
+    # Read both sources in one snapshot so each execution contributes exactly once.
+    return db.execute_query_sql(f"""
+        SELECT pid, SUM(executions) AS failures
+        FROM (
+            SELECT pid, executions FROM wfs_run_summary
+            WHERE bucket >= ? AND status IN ('failed','timed_out')
+            UNION ALL
+            SELECT pid, COUNT(*) FROM wfs_run_history
+            WHERE summary_version = 0 AND end_time >= ? AND {FAILURE_SQL}
+            GROUP BY pid
+        ) counts
+        GROUP BY pid ORDER BY failures DESC, pid LIMIT 8
+    """, params=(since, since))
+
 
 def coverage(db):
     pending = db.execute_query_sql('SELECT end_time FROM wfs_run_history WHERE summary_version=0 ORDER BY end_time LIMIT 1')

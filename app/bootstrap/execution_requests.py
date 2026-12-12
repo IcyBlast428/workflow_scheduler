@@ -14,7 +14,16 @@ from app.bootstrap.runtime_metrics import capacity_event
 logger = logging.getLogger(__name__)
 _started = False
 _dispatch_lock = threading.Lock()
+_dispatch_failed = False
 _next_queue_prune = 0.0
+_wakeup = threading.Event()
+_MIN_DISPATCH_INTERVAL = 0.1
+
+
+def wake():
+    """Coalesce local notifications. Cross-process submissions rely on the 1s tick."""
+    _wakeup.set()
+
 
 def snapshot(pid=None):
     with admission.store() as db:
@@ -60,6 +69,8 @@ def enqueue(pid, kind, context, actor, identifier=None, delay=0):
             raise ValueError('执行队列已满，请处理积压后重试。')
         due = now + dt.timedelta(seconds=delay)
         db.execute('INSERT INTO work_requests(id,pid,kind,status,payload,created_at,due_at,expires_at) VALUES(?,?,?,?,?,?,?,?)', (identifier, pid, kind, 'pending', encoded, str(now), str(due), str(due + dt.timedelta(seconds=dispatch_policy['max_wait_seconds']))))
+    if due <= now:
+        wake()
     return identifier
 
 
@@ -84,11 +95,12 @@ def historical_invocation(pid, context):
     return entry, python
 
 def retry_result(record):
-    if record['status'] != 'failed' or record.get('source') == 'trial' or record.get('replay_of'):
+    if (record['status'] != 'failed' or record.get('source') == 'trial' or record.get('replay_of')
+            or not record.get('code_version', {}).get('task_release')):
         return
     policy = load('task', record['pid'])
     attempt = int(record.get('retry_attempt', 0))
-    if record['status'] != 'failed' or record.get('source') == 'trial' or (not policy['idempotent']) or (not policy['retry_enabled']) or (attempt >= policy['retry_limit']) or (not record.get('code_version', {}).get('task_release')):
+    if not policy['idempotent'] or not policy['retry_enabled'] or attempt >= policy['retry_limit']:
         return
     # 同一次失败只能生成一个后继重试；指数延迟避免持续失败的任务挤占队列。
     key = 'retry_' + record['run_id']
@@ -99,9 +111,11 @@ def retry_result(record):
 
 def _full(db, pid, policy):
     # A tracked synchronous submission occupies no waiting-queue slot.
-    waiting = " WHERE status IN ('pending','dispatching') AND kind<>'direct'"
-    count = db.execute('SELECT COUNT(*) FROM work_requests' + waiting).fetchone()[0]
-    task_count = db.execute('SELECT COUNT(*) FROM work_requests' + waiting + ' AND pid=?', (pid,)).fetchone()[0]
+    count, task_count = db.execute("""
+        SELECT COUNT(*), COUNT(CASE WHEN pid=? THEN 1 END)
+        FROM work_requests
+        WHERE status IN ('pending','dispatching') AND kind<>'direct'
+    """, (pid,)).fetchone()
     return count >= policy['max_pending'] or task_count >= policy['max_pending_per_task']
 
 def enqueue_scheduled(job, planned):
@@ -137,15 +151,20 @@ def enqueue_scheduled(job, planned):
     # never waits for a process lock held by a caller of scheduler.add_job().
     with admission.store() as db:
         db.execute('BEGIN')
-        if db.execute('SELECT 1 FROM work_requests WHERE id=?', (identifier,)).fetchone():
+        # Both keys are unique. Read them together under the admission lock,
+        # and skip the queue scan for duplicates and terminal decisions.
+        existing, maintenance = db.execute("""
+            SELECT (SELECT 1 FROM work_requests WHERE id=?),
+                   (SELECT payload FROM settings WHERE key='maintenance')
+        """, (identifier,)).fetchone()
+        if existing is not None:
             return identifier
-        maintenance = db.execute("SELECT payload FROM settings WHERE key='maintenance'").fetchone()
         status, message = ('pending', '等待错峰时间。' if offset else '等待执行名额。')
         if now >= expiry:
             status, message = ('expired', '错过允许启动的时间，未执行。')
         elif due >= expiry:
             status, message = ('rejected', '错峰偏移超过允许启动窗口，请调整任务错峰设置。')
-        elif maintenance and json.loads(maintenance[0])['enabled']:
+        elif maintenance is not None and json.loads(maintenance)['enabled']:
             status, message = ('cancelled', '维护期间的自动计划不补跑。')
         elif _full(db, pid, policy):
             status, message = ('rejected', '执行队列已满，此次计划未接收；请核对业务是否需要补跑。')
@@ -155,37 +174,52 @@ def enqueue_scheduled(job, planned):
         capacity_event('expired', business_at=now)
     if status != 'pending':
         logger.warning('scheduled request %s %s: %s', identifier, status, message)
+    elif due <= now:
+        wake()
     return identifier
 
-def dispatch(recover=False):
+def dispatch(recover=False, *, sweep=True):
+    global _dispatch_failed
     if not _dispatch_lock.acquire(blocking=False):
         return
     try:
-        _dispatch(recover)
+        now = business_now()
+        if recover or sweep or _dispatch_failed:
+            _sweep(now, recover, _dispatch_failed)
+            _dispatch_failed = False
+        _dispatch(now)
+    except Exception:
+        # A failed commit can leave the claim durable but its outcome unknown.
+        # Check on the next pass even if it was triggered by a local wakeup.
+        _dispatch_failed = True
+        raise
     finally:
         _dispatch_lock.release()
 
-def _dispatch(recover=False):
+def _sweep(now, recover, recheck):
     global _next_queue_prune
-    from app.bootstrap import dispatch_control
-    now = business_now()
+    prune = time.monotonic() >= _next_queue_prune
     interrupted = []
     # A direct HTTP call may arrive while the scheduler's first pass is starting.
-    # Only persisted dispatches from a prior process need recovery.
     with admission.lock if recover else nullcontext(), admission.store() as db:
         # The admission store serializes writers. Count and transition the same
         # rows in one transaction, independent of ODBC UPDATE rowcount support.
         db.execute('BEGIN')
-        if recover:
-            # dispatching 可能已经启动业务，重启后只能标为待核对，不能重放。
-            interrupted = db.execute("SELECT id FROM work_requests WHERE status='dispatching' ORDER BY created_at LIMIT 25").fetchall()
-            db.execute("UPDATE work_requests SET status='unknown',message='重启前派发未确认；请核对执行记录，不会自动重放。' WHERE status='dispatching'")
+        if recover or recheck or prune:
+            # _dispatch_lock spans claim through completion, so no queued
+            # dispatch can be live here. Direct HTTP requests run independently
+            # and are only recovered at startup under admission.lock.
+            where = " WHERE status=?" + ("" if recover else " AND kind<>'direct'")
+            interrupted = db.execute('SELECT id FROM work_requests' + where + ' ORDER BY created_at LIMIT 25',
+                                     ('dispatching',)).fetchall()
+            if interrupted:
+                message = ('重启前' if recover else '') + '派发未确认；请核对执行记录，不会自动重放。'
+                db.execute("UPDATE work_requests SET status='unknown',message=?" + where, (message, 'dispatching'))
         expiry_filter = " WHERE status='pending' AND LENGTH(expires_at)>0 AND expires_at<=?"
         expiring = dict(db.execute('SELECT kind,COUNT(*) FROM work_requests' + expiry_filter + ' GROUP BY kind',
                                    (str(now),)).fetchall())
         if expiring:
             db.execute("UPDATE work_requests SET status='expired',message='已超过允许启动的时间，未派发；请核对业务是否需要补跑。'" + expiry_filter, (str(now),))
-        prune = time.monotonic() >= _next_queue_prune
         if prune:
             db.execute("DELETE FROM work_requests WHERE id IN (SELECT id FROM work_requests WHERE status IN ('accepted','expired','rejected','cancelled','reviewed') AND created_at<? LIMIT 1000)", (str(now - dt.timedelta(days=7)),))
     if prune:
@@ -198,6 +232,9 @@ def _dispatch(recover=False):
             reconcile(identifier, 'scheduler')
         except Exception:
             logger.exception('interrupted dispatch retained for manual review: %s', identifier)
+
+def _dispatch(now):
+    from app.bootstrap import dispatch_control
     if admission.maintenance()['enabled'] or dispatch_control.reason(include_interval=False):
         return
     budget = dispatch_control.available_slots()
@@ -233,7 +270,7 @@ def _dispatch(recover=False):
         except (admission.CapacityUnavailable, admission.MaintenanceClosed) as exc:
             # 明确未获准启动才退回 pending；稍后重试并继续寻找未受组配额阻挡的任务。
             with admission.store() as db:
-                db.execute("UPDATE work_requests SET status='pending',due_at=?,message=? WHERE id=?", (str(business_now() + dt.timedelta(seconds=1)), str(exc).replace('本次调度跳过', '等待名额').replace('本次计划跳过', '等待名额'), identifier))
+                db.execute("UPDATE work_requests SET status='pending',due_at=?,message=? WHERE id=? AND status='dispatching'", (str(business_now() + dt.timedelta(seconds=1)), str(exc).replace('本次调度跳过', '等待名额').replace('本次计划跳过', '等待名额'), identifier))
             if isinstance(exc, admission.MaintenanceClosed) or not dispatch_control.available_slots():
                 break
             continue
@@ -242,7 +279,7 @@ def _dispatch(recover=False):
         except Exception as exc:
             status, run_id, message = ('unknown', None, str(exc)[:500])
         with admission.store() as db:
-            db.execute('UPDATE work_requests SET status=?,run_id=?,message=? WHERE id=?', (status, run_id, message, identifier))
+            db.execute("UPDATE work_requests SET status=?,run_id=?,message=? WHERE id=? AND status='dispatching'", (status, run_id, message, identifier))
 
 def queue_status(status='', query='', page=1, include_names=False):
     from app.bootstrap import dispatch_control
@@ -287,21 +324,41 @@ def cancel(identifier):
         if not result.rowcount:
             raise RuntimeError('请求已派发或状态改变，不能取消。')
 
+def dispatch_ticks():
+    """Yield True for the one-second sweep, False for coalesced local wakeups."""
+    next_tick = 0.0
+    while True:
+        # Notifications received during a pass must remain visible after it.
+        _wakeup.clear()
+        started = time.monotonic()
+        periodic = started >= next_tick
+        if periodic:
+            next_tick = started + 1
+        yield periodic
+        _wakeup.wait(max(0, next_tick - time.monotonic()))
+        remaining = started + _MIN_DISPATCH_INTERVAL - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
+
+
+def _dispatch_loop():
+    from app.bootstrap.dispatch_control import sample
+    recover = True
+    for periodic in dispatch_ticks():
+        try:
+            if periodic:
+                sample()
+            dispatch(recover, sweep=periodic)
+            recover = False
+        except Exception:
+            logger.exception('execution request dispatch unavailable')
+            time.sleep(1)
+
+
 def start():
     global _started
     if _started:
         return
     _started = True
 
-    def loop():
-        recover = True
-        while True:
-            try:
-                from app.bootstrap.dispatch_control import sample
-                sample()
-                dispatch(recover)
-                recover = False
-            except Exception:
-                logger.exception('execution request dispatch unavailable')
-            time.sleep(1)
-    threading.Thread(target=loop, name='wfs-execution-requests', daemon=True).start()
+    threading.Thread(target=_dispatch_loop, name='wfs-execution-requests', daemon=True).start()

@@ -70,6 +70,30 @@ test('task navigation and resume use one state read while hidden workspaces reta
   await page.clock.runFor(200); expect(states()).toBe(3);
 });
 
+test('task polling reloads the current page only when task or completion markers change', async ({page}) => {
+  await setupClock(page);
+  const states = countResource(page, '/api/taskinfo/state');
+  const scopes = [];
+  const data = {task_revision: 'one', logs: {revision: 1}};
+  await page.route('**/api/taskinfo/events*', route => {
+    scopes.push(new URL(route.request().url()).searchParams.get('scope'));
+    return route.fulfill({json: {code: 20000, data}});
+  });
+  await login(page, 'tasks');
+  await expect(page.locator('.task-table tbody tr')).not.toHaveCount(0);
+  expect(states()).toBe(1);
+  await page.clock.fastForward(5001);
+  await expect.poll(() => scopes.length).toBe(2);
+  await page.clock.runFor(200);
+  expect(states()).toBe(1, 'An unchanged revision needs no additional state request');
+
+  data.task_revision = 'two';
+  await expect.poll(async () => {await page.clock.fastForward(5001); return states();}).toBe(2);
+  data.logs.revision++;
+  await expect.poll(async () => {await page.clock.fastForward(5001); return states();}).toBe(3);
+  expect([...new Set(scopes)]).toEqual(['tasks']);
+});
+
 test('system events load and resume without an unused event-polling loop', async ({page}) => {
   await setupClock(page);
   const systems = countResource(page, '/api/taskinfo/systemLogs'), events = countResource(page, '/api/taskinfo/events');

@@ -12,10 +12,10 @@ from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISSED, EVENT_JOB_MAX_
 from configobj import ConfigObj
 
 from app.bootstrap.global_vars import runnings, TASK_DIR, uuidhex, ignores,CONFIG_DIR
-from app.bootstrap.task_loader import discover_task_specs
+from app.bootstrap.task_loader import discover_task_specs, get_task_spec
 from app.bootstrap.schedule_config import build_scheduler_trigger, record_application, expired_once
 from app.extensions import scheduler
-from app.bootstrap.execution import execute_py, kill_process
+from app.bootstrap.execution import execute_py, kill_process, release_reservation
 from app.bootstrap.database import GaussDB
 from app.settings import FLASK_ENV
 from app.bootstrap.operations import create_run, update_run, now, start_operations, mark_ready, save_history
@@ -46,8 +46,23 @@ def serialized_configuration(function):
 
 def execute_manual(*args, manual_job_id, run_id=None, limits=None, scheduled_time=None):
     with _manual_lock:
-        _manual_reservations.pop(manual_job_id, None)
-    return execute_py(*args, run_id=run_id, limits=limits,scheduled_time=scheduled_time)
+        pending = _manual_reservations.pop(manual_job_id, None)
+    if pending is None:
+        # A missed-job callback or an earlier invocation already took ownership.
+        return
+    _, queued = pending
+    return execute_py(*args, run_id=run_id, limits=limits, scheduled_time=scheduled_time, queued_record=queued)
+
+
+def abort_manual_submission(job_id):
+    """Release a failed handoff only if execute_manual has not taken ownership."""
+    with _manual_lock:
+        pending = _manual_reservations.pop(job_id, None)
+    if pending is not None:
+        reservation, queued = pending
+        release_reservation(reservation)
+        update_run(queued['run_id'], active_record=queued, status='interrupted', state=-1,
+                   end_time=now(), reason='Could not enqueue execution.')
 
 
 def getReceiverList(receiver_str, send_type, connection) -> list:
@@ -82,9 +97,10 @@ def my_listener(event):
     with _manual_lock:
         pending = _manual_reservations.pop(job_id, None)
     if pending is not None:
-        reservation, run_id = pending
-        runnings.remove(reservation)
-        result = update_run(run_id, status='missed', state=MISSED, end_time=now(), reason='手动执行错过调度窗口，未启动。')
+        reservation, queued = pending
+        release_reservation(reservation)
+        result = update_run(queued['run_id'], active_record=queued, status='missed', state=MISSED,
+                            end_time=now(), reason='手动执行错过调度窗口，未启动。')
         save_history(result)
     # 报警信息
     warning_log = ""
@@ -190,7 +206,6 @@ def call_task_once(pid, actor='admin', context=None):
     from app.bootstrap.admission import ensure_open
     ensure_open()
     context=context or {}
-    specs = discover_task_specs(TASK_DIR)
     replay = context.get('replay_of')
     # Only persisted requests accepted before removal can still carry this snapshot.
     if replay:
@@ -200,10 +215,10 @@ def call_task_once(pid, actor='admin', context=None):
         if record.get('deleted_at') or record.get('pending'):
             raise ValueError('任务已删除或正在发布，请稍后核对。')
         entry, python = historical_invocation(pid, context)
-        current = next((item for item in specs if item['pid'] == pid), {})
-        specs = [dict(current, pid=pid, task_name=current.get('task_name') or record['task_name'],
-                      group_name=record['group_name'], folder_name=record['folder_name'],
-                      main_file_path=entry, python_executable=python, error=None, main_file_error='')]
+        current = get_task_spec(pid, TASK_DIR) or {}
+        spec = dict(current, pid=pid, task_name=current.get('task_name') or record['task_name'],
+                    group_name=record['group_name'], folder_name=record['folder_name'],
+                    main_file_path=entry, python_executable=python, error=None, main_file_error='')
     elif context.get('source') == 'trial' and context.get('version'):
         from app.bootstrap.task_packages import task, release, release_dir
         from app.bootstrap.task_loader import load_task_spec, resolve_main_file
@@ -215,10 +230,9 @@ def call_task_once(pid, actor='admin', context=None):
         spec.update(pid=pid,task_name=record['task_name'],main_file=candidate['main_file'],
                     main_file_path=resolve_main_file(root/'code',candidate['main_file']),
                     main_file_error='',timeout_seconds=600)
-        specs = [spec]
-    for spec in specs:
-        if spec.get('pid') != pid:
-            continue
+    else:
+        spec = get_task_spec(pid, TASK_DIR)
+    if spec is not None:
         if spec.get('error'):
             raise ValueError('invalid task config for {}: {}'.format(pid, spec.get('error')))
         if spec.get('main_file_error'):
@@ -243,11 +257,6 @@ def call_task_once(pid, actor='admin', context=None):
                 raise ValueError('指定任务版本尚未检查通过。')
             spec=dict(spec,main_file_path=str(release_dir(pid,data['version'])/'code'/data['main_file']),
                       python_executable=str(release_dir(pid,data['version'])/data['python']))
-        # claim 必须先于 create_run / add_job；每个后续失败分支都负责归还已占名额。
-        reservation = runnings.claim(pid, spec.get('max_instances') or 1, spec.get('group_name',''))
-        if reservation is None:
-            from app.bootstrap.admission import CapacityUnavailable
-            raise CapacityUnavailable(runnings.capacity_reason(pid,spec.get('max_instances') or 1,spec.get('group_name','')))
         manual_job_id = 'manual_{}_{}'.format(pid, uuidhex())
         history = {}
         if replay:
@@ -255,19 +264,25 @@ def call_task_once(pid, actor='admin', context=None):
                            original_source=context['original_source'])
             if 'test_connections' in context:
                 history['test_connections'] = context['test_connections']
+        # claim 必须先于 create_run / add_job。交接后只有名额持有方负责清理。
+        reservation = runnings.claim(pid, spec.get('max_instances') or 1, spec.get('group_name',''))
+        if reservation is None:
+            from app.bootstrap.admission import CapacityUnavailable
+            raise CapacityUnavailable(runnings.capacity_reason(pid,spec.get('max_instances') or 1,spec.get('group_name','')))
         try:
-            run_id = create_run(pid, spec.get('task_name') or spec.get('folder_name'), source=context.get('source','manual'), actor=actor,
+            queued = create_run(pid, spec.get('task_name') or spec.get('folder_name'), source=context.get('source','manual'), actor=actor,
                                 parameters=context.get('parameters',policy['parameters']),business_date=context.get('business_date',''),
                                 retry_attempt=context.get('retry_attempt',0),retry_of=context.get('retry_of',''),
                                 requested_version=context.get('version',''),request_id=context.get('request_id',''),
                                 scheduled_time=context.get('scheduled_time',''),queue_expires_at=context.get('expires_at') or str(business_now()+datetime.timedelta(seconds=operational_policy('dispatch')['max_wait_seconds'])),
                                 dir_name=spec.get('dir_name'), group_name=spec.get('group_name'), folder_name=spec.get('folder_name'),
-                                **history)
+                                return_record=True, **history)
+            run_id = queued['run_id']
         except Exception:
-            runnings.remove(reservation)
+            release_reservation(reservation)
             raise
         with _manual_lock:
-            _manual_reservations[manual_job_id] = (reservation, run_id)
+            _manual_reservations[manual_job_id] = (reservation, queued)
         try:
             scheduler.add_job(
                 func=execute_manual,
@@ -293,10 +308,7 @@ def call_task_once(pid, actor='admin', context=None):
                 misfire_grace_time=60,
             )
         except Exception:
-            with _manual_lock:
-                _manual_reservations.pop(manual_job_id, None)
-            runnings.remove(reservation)
-            update_run(run_id, status='interrupted', state=-1, end_time=now(), reason='Could not enqueue execution.')
+            abort_manual_submission(manual_job_id)
             raise
         return run_id
     if context.get('source')=='scheduled':
@@ -313,9 +325,7 @@ def aps_start(task_pid=None, action='refresh'):
     :param action: refresh/start/reload 等任务控制动作
     """
     if task_pid is None:
-        # 全量启动先恢复中断的发布，再据注册表重建调度；单任务刷新不能执行全局恢复。
-        from app.bootstrap.task_packages import recover
-        recover()
+        # 先独占数据目录并完成启动恢复，再据注册表重建调度。
         start_operations()
         from app.bootstrap.system_metrics import cpu_monitor_snapshot
         cpu_monitor_snapshot()

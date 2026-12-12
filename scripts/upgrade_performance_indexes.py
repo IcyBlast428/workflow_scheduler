@@ -1,4 +1,4 @@
-"""Add missing global timeline indexes to an existing schema; preview by default."""
+"""Restore missing hot-path indexes from the baseline schema. Preview by default."""
 import argparse
 from pathlib import Path
 import sys
@@ -6,6 +6,12 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 INDEXES = {
+    'idx_wfs_run_seek': ('wfs_run_history', 'end_time,id'),
+    'idx_wfs_run_pid_seek': ('wfs_run_history', 'pid,end_time,id'),
+    'idx_wfs_archive_seek': ('wfs_run_history_archive', 'end_time,id'),
+    'idx_wfs_archive_pid_seek': ('wfs_run_history_archive', 'pid,end_time,id'),
+    'idx_wfs_summary_pending': ('wfs_run_history', 'summary_version,end_time,id'),
+    'idx_wfs_summary_bucket': ('wfs_run_summary', 'bucket,pid'),
     'idx_wfs_run_start_id': ('wfs_run_history', 'start_time DESC,id DESC'),
     'idx_wfs_executions_created_id': ('wfs_executions', 'created_at,run_id'),
     'idx_wfs_receipts_retention': ('wfs_state_admission_receipts', 'status,created_at'),

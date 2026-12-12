@@ -5,79 +5,51 @@ normal records and indices live in GaussDB.
 """
 import contextlib
 import json
-import os
 from pathlib import Path
 import re
 import threading
 import time
 import logging
-import uuid
-from app.bootstrap.recovery_files import open_shared_read, replace_recovery
+from app.bootstrap.recovery_files import ReplayOrder, open_shared_read, recovery_ids as _spool_ids, write_json
 logger = logging.getLogger(__name__)
 _run_id = re.compile(r'[a-f0-9]{32}')
 _locks = tuple(threading.RLock() for _ in range(256))
+_EXPIRY_BATCH = 64
+_EXPIRY_RETRY_SECONDS = 300
+_replay_order = ReplayOrder()
 
 def run_lock(run_id):
     if not _run_id.fullmatch(str(run_id)):
         raise ValueError('invalid run ID')
     return _locks[int(run_id[:2], 16)]
 
-def _spool_ids(directory, limit):
+def _spooled(directory, limit=1000, *, strict=False):
     path = Path(directory)
-    if not path.exists():
-        return
-    count = 0
-    with os.scandir(path) as entries:
-        for entry in entries:
-            if limit is not None and count >= limit:
-                break
-            run_id, extension = os.path.splitext(entry.name)
-            if extension != '.json' or not _run_id.fullmatch(run_id) or not entry.is_file(follow_symlinks=False):
-                continue
-            yield run_id
-            count += 1
-
-def _spooled(directory, limit=1000):
-    path = Path(directory)
-    return [
-        record
-        for run_id in _spool_ids(directory, limit)
-        if (record := _load_spool(path / (run_id + '.json'), run_id)) is not None
-    ]
+    records = []
+    for run_id in _spool_ids(directory, limit):
+        record = _load_spool(path / (run_id + '.json'), run_id)
+        if record is not None:
+            records.append(record)
+        elif strict:
+            raise RuntimeError(f'Cannot read execution recovery record {run_id}')
+    return records
 
 def _spool(directory, record):
-    if not _run_id.fullmatch(str(record.get('run_id', ''))):
-        raise ValueError('invalid run ID')
-    path = Path(directory)
-    path.mkdir(parents=True, exist_ok=True)
-    temporary = path / (record['run_id'] + '.' + uuid.uuid4().hex + '.tmp')
-    try:
-        with temporary.open('x', encoding='utf-8') as output:
-            if os.name != 'nt':
-                os.chmod(temporary, 384)
-            json.dump(record, output, ensure_ascii=False)
-            output.flush()
-            os.fsync(output.fileno())
-        replace_recovery(temporary, path / (record['run_id'] + '.json'))
-        if os.name != 'nt':
-            descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
-    finally:
-        temporary.unlink(missing_ok=True)
+    write_json(directory, record.get('run_id'), record)
 
-def _records(directory, sql, params=(), *, spool_limit=1000):
+def _records(directory, sql, params=(), *, spool_limit=1000, strict=False):
     try:
         with connection(directory) as db:
             rows = [json.loads(row[0]) for row in db.execute(sql, params)]
     except Exception:
+        if strict:
+            raise
         logger.warning('GaussDB journal unavailable; retained recovery files remain pending', exc_info=True)
         rows = []
     # 未补写的恢复文件可能比数据库行更新；合并时必须让同 run_id 的文件覆盖旧行。
     by_id = {row['run_id']: row for row in rows}
-    by_id.update({row['run_id']: row for row in _spooled(directory, spool_limit)})
+    if spool_limit != 0:
+        by_id.update({row['run_id']: row for row in _spooled(directory, spool_limit, strict=strict)})
     rows = list(by_id.values())
     return rows
 
@@ -137,73 +109,160 @@ def read_many(directory, run_ids):
             logger.warning('GaussDB journal batch lookup unavailable', exc_info=True)
     return records
 
-def write(directory, record, terminal):
+def write(directory, record, terminal, *, sync_execution=False):
     """先落可恢复文件，再写平台索引；索引写入失败时保留文件供后台重试。
 
     pending 同时涵盖执行状态未同步和终态历史未保存，
     不能仅因进程结束就把记录标为可清理。
     """
     with run_lock(record['run_id']):
-        # Keep a durable local copy until the journal transaction commits.
+        # A crash or ambiguous commit must always leave a replayable checkpoint.
+        if sync_execution:
+            record['db_synced'] = False
         record['log_path'] = _log_path(record)
         _spool(directory, record)
-        _write_index(directory, record, terminal)
+        return _write_index(directory, record, terminal, sync_execution=sync_execution)
 
 def _log_path(record):
     run_id = record['run_id']
     return record.get('log_path') or f"logs/{record['created_at'][:10]}/{run_id[:2]}/{run_id}.log"
 
-def _write_index(directory, record, terminal):
-    pending = not record.get('db_synced') or (record['status'] in terminal and (not record.get('history_saved')))
+def _write_execution(db, record, payload):
+    """Use the journal transaction's existing connection. Never commit here."""
+    values = (record['run_id'], record['pid'], record['status'], record['created_at'], payload)
+    insert = 'INSERT INTO wfs_executions(run_id,pid,status,created_at,payload) VALUES(?,?,?,?,?)'
+    if db.dialect == 'PostgreSQL':
+        db.execute_sql(insert + ' ON CONFLICT (run_id) DO UPDATE SET status=EXCLUDED.status,payload=EXCLUDED.payload',
+                       params=values)
+    elif db.execute_query_sql('SELECT run_id FROM wfs_executions WHERE run_id=? FOR UPDATE', params=(record['run_id'],)):
+        # The namespace lock already serializes checkpoint writers. Do not rely
+        # on an ODBC row count to distinguish an update from a missing row.
+        db.execute_sql('UPDATE wfs_executions SET status=?,payload=? WHERE run_id=?',
+                       params=(record['status'], payload, record['run_id']))
+    else:
+        db.execute_sql(insert, params=values)
+
+
+def _write_index(directory, record, terminal, *, sync_execution=False):
+    synced = sync_execution or record.get('db_synced')
+    pending = not synced or (record['status'] in terminal and not record.get('history_saved'))
     run_id = record['run_id']
     path = _log_path(record)
     record['log_path'] = path
     try:
+        payload = json.dumps(dict(record, db_synced=True) if sync_execution else record, ensure_ascii=False)
         with connection(directory) as db:
-            db.replace('journal',('run_id','pid','status','created_at','pending','retry_at','payload','log_path'),(run_id,record['pid'],record['status'],record['created_at'],int(pending),0,json.dumps(record,ensure_ascii=False),None if record.get('log_cleaned_at') else path))
+            db.replace('journal', ('run_id', 'pid', 'status', 'created_at', 'pending', 'retry_at', 'payload', 'log_path'),
+                       (run_id, record['pid'], record['status'], record['created_at'], int(pending), 0, payload,
+                        None if record.get('log_cleaned_at') else path))
+            if sync_execution:
+                _write_execution(db.database, record, payload)
     except Exception:
         logger.warning('GaussDB journal write deferred; recovery file retained', exc_info=True)
         return False
-    (Path(directory) / (run_id + '.json')).unlink(missing_ok=True)
+    if sync_execution:
+        record['db_synced'] = True
+    try:
+        (Path(directory) / (run_id + '.json')).unlink(missing_ok=True)
+    except OSError:
+        # Both tables committed. Replaying the same checkpoint is idempotent.
+        logger.warning('Committed recovery file could not be removed: %s', run_id, exc_info=True)
     return True
 
 def recent(directory, pid=None, limit=50):
     rows = _records(directory, 'SELECT payload FROM journal ' + ('WHERE pid=? ' if pid else '') + 'ORDER BY created_at DESC LIMIT ?', (pid, limit) if pid else (limit,))
     return sorted((row for row in rows if not pid or row['pid'] == pid), key=lambda row: row['created_at'], reverse=True)[:limit]
 
-def pending(directory, limit):
-    return _records(directory, 'SELECT payload FROM journal WHERE pending=1 AND retry_at<=? ORDER BY retry_at,created_at LIMIT ?', (time.time(), limit))[:limit]
+def pending(directory, limit, *, include_spooled=True):
+    return _records(directory, 'SELECT payload FROM journal WHERE pending=1 AND retry_at<=? ORDER BY retry_at,created_at LIMIT ?',
+                    (time.time(), limit), spool_limit=1000 if include_spooled else 0)[:limit]
 
-def defer(directory, run_id):
+def defer(directory, run_id, seconds=60):
     with connection(directory) as db:
-        db.execute('UPDATE journal SET retry_at=? WHERE run_id=?', (time.time() + 60, run_id))
+        db.execute('UPDATE journal SET retry_at=? WHERE run_id=?', (time.time() + seconds, run_id))
 
-def active(directory, *, spool_limit=1000):
-    rows = _records(directory, "SELECT payload FROM journal WHERE status IN ('running','queued')", spool_limit=spool_limit)
+def active(directory, *, spool_limit=1000, strict=False):
+    """Startup requires both sources. Operator views can still show partial data."""
+    rows = _records(directory, "SELECT payload FROM journal WHERE status IN ('running','queued')",
+                    spool_limit=spool_limit, strict=strict)
     return [row for row in rows if row['status'] in ('running', 'queued')]
 
-def expire(directory, cutoff, limit):
-    # 仅清理已完成同步的旧终态记录；正在运行或仍待补写的内容不受年龄阈值淘汰。
-    with connection(directory) as db:
-        rows = db.execute("SELECT run_id,log_path FROM journal WHERE created_at<? AND pending=0 AND status NOT IN ('running','queued') ORDER BY created_at LIMIT ?", (cutoff, limit)).fetchall()
-        for run_id, relative in rows:
-            if not relative:
-                db.execute('DELETE FROM journal WHERE run_id=?', (run_id,))
-                continue
-            path = (Path(directory) / relative).resolve()
-            path.relative_to(Path(directory).resolve())
+def _unlink_expired(root, run_id, relative):
+    # Hash stripes can be busy with live tasks. Skip them rather than stalling cleanup.
+    lock = run_lock(run_id)
+    if not lock.acquire(blocking=False):
+        return False
+    try:
+        # A newer recovery file takes precedence over an apparently settled SQL row.
+        try:
+            (root / (run_id + '.json')).lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            return False
+        if relative:
+            relative = Path(relative)
+            if relative.anchor or '..' in relative.parts or relative.name != run_id + '.log':
+                raise ValueError('invalid execution log path')
+            path = root / relative
+            if path.resolve() != path:
+                raise ValueError('linked execution log path')
             path.unlink(missing_ok=True)
-            db.execute('DELETE FROM journal WHERE run_id=?', (run_id,))
-    return len(rows)
+        return True
+    finally:
+        lock.release()
+
+
+def expire(directory, cutoff, limit, *, deadline=None):
+    """Expire settled logs in small batches, without holding a DB lock during file I/O."""
+    if deadline is not None and time.monotonic() >= deadline:
+        return 0
+    root = Path(directory).resolve()
+    eligible = ("created_at<? AND pending=0 AND status IN "
+                "('success','failed','timed_out','cancelled','interrupted','skipped','missed')")
+    with connection(directory) as db:
+        rows = db.execute(f'SELECT run_id,log_path FROM journal WHERE {eligible} AND retry_at<=? '
+                          'ORDER BY retry_at,created_at,run_id LIMIT ?', (cutoff, time.time(), limit)).fetchall()
+    expired = 0
+    for offset in range(0, len(rows), _EXPIRY_BATCH):
+        removed, deferred = [], []
+        for run_id, relative in rows[offset:offset + _EXPIRY_BATCH]:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            try:
+                if _unlink_expired(root, run_id, relative):
+                    removed.append(run_id)
+                    continue
+            except (OSError, ValueError, RuntimeError) as error:
+                logger.warning('Cannot expire execution log %s. Will retry. %s', run_id, error)
+            deferred.append(run_id)
+        if not removed and not deferred:
+            break
+        # Recheck eligibility at deletion. A failed commit can safely retry missing files.
+        with connection(directory) as db:
+            if removed:
+                placeholders = ','.join('?' for _ in removed)
+                result = db.execute(f'DELETE FROM journal WHERE {eligible} AND run_id IN ({placeholders})',
+                                    (cutoff, *removed))
+                expired += result.rowcount
+            if deferred:
+                # Keep a permanently locked file from monopolizing a small batch.
+                placeholders = ','.join('?' for _ in deferred)
+                db.execute(f'UPDATE journal SET retry_at=? WHERE {eligible} AND run_id IN ({placeholders})',
+                           (time.time() + _EXPIRY_RETRY_SECONDS, cutoff, *deferred))
+    return expired
 
 def recover_pending(directory, terminal, limit):
     recovered = []
-    for run_id in _spool_ids(directory, limit):
+    for run_id in _replay_order.candidates(directory, limit, _spool_ids):
         with run_lock(run_id):
             # A lifecycle update can replace or remove the file after enumeration.
             record = read_spooled(directory, run_id)
-            if record is not None and _write_index(directory, record, terminal):
+            if record is not None and _write_index(directory, record, terminal,
+                                                   sync_execution=not record.get('db_synced')):
                 recovered.append(record)
+            if (Path(directory) / (run_id + '.json')).is_file():
+                _replay_order.defer(directory, run_id)
     return recovered
 
 def health(directory):

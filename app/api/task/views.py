@@ -1,5 +1,7 @@
 from app.bootstrap.timebase import business_now
 import datetime
+import hashlib
+import json
 import logging
 import time
 import threading
@@ -16,7 +18,7 @@ from app.bootstrap.system_metrics import cpu_monitor_current, cpu_monitor_snapsh
 from app.bootstrap.task_loader import discover_task_specs
 from app.extensions import scheduler
 from app.bootstrap.execution_state import FAILURE_SQL, is_failure
-from app.bootstrap.run_summary import coverage
+from app.bootstrap.run_summary import failure_rank
 from app.bootstrap.snapshot_cache import cached
 from app.settings import WFS_ENABLE_SCHEDULER, WFS_SCHEDULER_CONTROL_URL
 MAX_PAGE_SIZE = 100
@@ -83,17 +85,38 @@ def _shared_runtime():
         return read_snapshot()
     return None
 
-def _task_runtime(spec, shared=None):
+def _local_runtime_index():
+    return {job.id: job for job in scheduler.get_jobs()}, runnings.counts_by_task()
+
+def _view_specs(shared):
+    if shared and shared.get('catalog_revision'):
+        return discover_task_specs(TASK_DIR, revision=shared['catalog_revision'])
+    return discover_task_specs(TASK_DIR)
+
+def _task_invalid(spec, snapshot):
+    # The scheduler and Web task catalogs may have refreshed at different times.
+    return bool(spec.get('error') or spec.get('main_file_error') or snapshot.get('state') == 'invalid')
+
+def _last_run_failed(job_stats, pid):
+    return is_failure((job_stats.get(pid) or {}).get('last_status'))
+
+def _task_runtime(spec, shared=None, *, local=None):
     pid = spec.get('pid') or spec.get('folder_name')
     if shared is not None:
         value = shared.get(pid, {})
-        result = {**value, 'state': value.get('state', 'false'), 'pending': bool(value.get('pending')), 'running_instances': value.get('running_instances', 0), 'next_run_time': value.get('next_run_time', '')}
+        # Older snapshots may only carry the pending flag.
+        active = bool(value.get('running_instances', value.get('pending')))
+        result = {**value, 'state': value.get('state', 'false'), 'pending': active,
+                  'running_instances': value.get('running_instances', 0), 'next_run_time': value.get('next_run_time', '')}
     else:
-        job = scheduler.get_job(pid)
+        if local is None:
+            job, instances = scheduler.get_job(pid), runnings.count(pid)
+        else:
+            jobs, counts = local
+            job, instances = jobs.get(pid), counts.get(pid, 0)
         next_time = getattr(job, 'next_run_time', None)
-        instances = runnings.count(pid)
         result = {'state': 'pause' if pid in ignores else 'true' if job else 'false', 'pending': bool(instances), 'running_instances': instances, 'next_run_time': next_time.strftime('%Y-%m-%d %H:%M:%S') if next_time else ''}
-    if spec.get('error') or spec.get('main_file_error'):
+    if _task_invalid(spec, result):
         result['state'] = 'invalid'
     return result
 
@@ -161,19 +184,17 @@ def _recent_run_stats():
     since = business_now().replace(minute=0, second=0, microsecond=0) - datetime.timedelta(hours=RECENT_HOURS - 1)
     try:
         with GaussDB() as db:
-            complete = coverage(db)['complete']
-            if complete:
-                rank = db.execute_query_sql("SELECT pid,SUM(executions) FROM wfs_run_summary WHERE bucket>=? AND status IN ('failed','timed_out') GROUP BY pid ORDER BY SUM(executions) DESC LIMIT 8", params=(since,))
-            else:
-                rank = db.execute_query_sql(f'SELECT pid,COUNT(*) FROM wfs_run_history WHERE end_time>=? AND {FAILURE_SQL} GROUP BY pid ORDER BY COUNT(*) DESC LIMIT 8', params=(since,))
+            rank = failure_rank(db, since)
             latest = db.execute_query_sql('SELECT id AS run_id,pid,taskname,state,start_time,end_time,group_name,folder_name FROM wfs_run_history ORDER BY end_time DESC,id DESC LIMIT 8', return_json=True)
-        names = {spec['pid']: spec.get('task_name') or spec['folder_name'] for spec in discover_task_specs()}
+        names = {spec['pid']: spec.get('task_name') or spec['folder_name'] for spec in discover_task_specs()} if rank else {}
         return {'failure_rank': [{'id': pid, 'name': names.get(pid, pid), 'count': int(count)} for pid, count in rank], 'recent_runs': [dict(row, id=row['pid'], name=row['taskname'] or row['pid'], start_time=str(row['start_time']), end_time=str(row['end_time'])) for row in latest]}
     except Exception:
         logging.getLogger(__name__).warning('Recent dashboard execution statistics could not be loaded', exc_info=True)
         return {'failure_rank': [], 'recent_runs': []}
 
 def _format_datetime_value(value):
+    if isinstance(value, datetime.datetime):
+        return value.isoformat(' ', timespec='seconds')[:19]
     if hasattr(value, 'strftime'):
         return value.strftime('%Y-%m-%d %H:%M:%S')
     text = str(value or '').strip()
@@ -186,6 +207,10 @@ def _parse_datetime_value(value):
     if not text:
         return None
     try:
+        # Restrict the fast path to local YYYY-MM-DD HH:MM:SS. ISO parsing
+        # also accepts shorter times with an offset, which cannot be compared here.
+        if len(text) == 19 and text[7] == '-' and text[10] == ' ' and text[13] == text[16] == ':':
+            return datetime.datetime.fromisoformat(text)
         return datetime.datetime.strptime(text, '%Y-%m-%d %H:%M:%S')
     except ValueError:
         return None
@@ -275,7 +300,10 @@ def _history_task_start_markers(hours):
 
 
 def _load_task_start_markers(hours=CPU_TIMELINE_HOURS, live_markers=None):
-    markers = cached(('overview-start-markers', hours), 5, lambda: _history_task_start_markers(hours))
+    # History contains only scalar fields. Deduplication copies each row before
+    # normalizing it, so readers can share the unmodified cached list.
+    markers = cached(('overview-start-markers', hours), 5, lambda: _history_task_start_markers(hours),
+                     copy_result=False)
     since = business_now() - datetime.timedelta(hours=hours)
     live = recent_task_starts(since) if live_markers is None else live_markers
     return sorted(_dedupe_task_markers(markers + live), key=lambda item: _parse_datetime_value(item.get('start_time')) or datetime.datetime.min)
@@ -300,42 +328,61 @@ def _latest_log_marker():
     except Exception as exc:
         return {'latest_end_time': '', 'count': 0, 'error': str(exc)}
 
+def _task_revision(rows):
+    # Stable across Web workers and scheduler restarts. Only the digest is public.
+    encoded = json.dumps(rows, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+    return hashlib.blake2s(encoded.encode('utf-8'), digest_size=16).hexdigest()
+
 def _event_snapshot(specs=None):
     if specs is None:
         specs = discover_task_specs(TASK_DIR)
-    scheduled = scheduler.get_jobs()
-    jobs = {job.id: job for job in scheduled}
-    counts = runnings.counts_by_task()
-    tasks = []
-    for spec in specs:
+    local = _local_runtime_index()
+    tasks, catalog = [], []
+    for spec in sorted(specs, key=lambda item: item.get('pid') or item.get('folder_name') or ''):
         pid = spec.get('pid') or spec.get('folder_name')
-        next_run_time = ''
-        if spec.get('error') or spec.get('main_file_error'):
-            state = 'invalid'
-        elif pid in ignores:
-            state = 'pause'
-        else:
-            job = jobs.get(pid)
-            if job:
-                state = 'true'
-                next_time = getattr(job, 'next_run_time', None)
-                next_run_time = next_time.strftime('%Y-%m-%d %H:%M:%S') if next_time else ''
-            else:
-                state = 'false'
-        instances = counts[pid]
-        tasks.append({'id': pid, 'state': state, 'pending': bool(instances), 'running_instances': instances, 'max_instances': spec.get('max_instances') or 1, 'next_run_time': next_run_time, 'schedule_configured': spec.get('schedule_configured'), 'schedule_enabled': spec.get('schedule_enabled')})
-    return {'server_time': business_now().strftime('%Y-%m-%d %H:%M:%S'), 'tasks': sorted(tasks, key=lambda item: item['id'] or ''), 'logs': _latest_log_marker(), 'scheduler': {'enabled': WFS_ENABLE_SCHEDULER, 'job_count': len(scheduled) if WFS_ENABLE_SCHEDULER else 0}}
+        runtime = _task_runtime(spec, local=local)
+        if runtime['state'] != 'true':
+            runtime['next_run_time'] = ''
+        task = dict(runtime, id=pid, max_instances=spec.get('max_instances') or 1,
+                    schedule_configured=spec.get('schedule_configured'), schedule_enabled=spec.get('schedule_enabled'))
+        tasks.append(task)
+        # Invalidate the Web catalog after a rename or deployment, not every time a job starts.
+        catalog.append((pid, spec.get('task_release'), (spec.get('config_record') or {}).get('version'),
+                        spec.get('task_name'), spec.get('group_name'), spec.get('folder_name'),
+                        spec.get('main_file'), spec.get('error') or spec.get('main_file_error'),
+                        task['max_instances'], task['schedule_configured'], task['schedule_enabled']))
+    catalog_revision = _task_revision(catalog)
+    return {'server_time': business_now().strftime('%Y-%m-%d %H:%M:%S'), 'tasks': tasks,
+            'catalog_revision': catalog_revision, 'task_revision': _task_revision((catalog_revision, tasks)),
+            'logs': _latest_log_marker(),
+            'scheduler': {'enabled': WFS_ENABLE_SCHEDULER, 'job_count': len(local[0]) if WFS_ENABLE_SCHEDULER else 0}}
+
+def _event_payload(snapshot, scope):
+    if scope == 'logs':
+        return {'logs': snapshot['logs']}
+    if scope == 'tasks':
+        # The previous scheduler version publishes tasks without a revision.
+        revision = snapshot.get('task_revision') or _task_revision(snapshot['tasks'])
+        return {'task_revision': revision, 'logs': snapshot['logs']}
+    return {key: snapshot[key] for key in ('server_time', 'tasks', 'logs', 'scheduler')}
 
 class Events(Resource):
 
     def get(self):
+        scope = request.args.get('scope')
         if _scheduler_control_enabled():
             shared = _shared_runtime()
             if shared is not None:
-                return success_msg({key: shared[key] for key in ('server_time', 'tasks', 'logs', 'scheduler')})
+                try:
+                    return success_msg(_event_payload(shared, scope))
+                except (KeyError, TypeError):
+                    # A partial snapshot must not hide a working control service.
+                    pass
             return _proxy_scheduler_resource('/api/taskinfo/events')
         try:
-            return success_msg(_event_snapshot())
+            if scope == 'logs':
+                return success_msg({'logs': _latest_log_marker()})
+            return success_msg(_event_payload(_event_snapshot(), scope))
         except Exception as exc:
             return (error_msg(str(exc)), 503)
 
@@ -345,25 +392,27 @@ class Dashboard(Resource):
         shared = _shared_runtime()
         if _scheduler_control_enabled() and shared is None:
             return _proxy_scheduler_resource('/api/taskinfo/dashboard')
-        specs = discover_task_specs(TASK_DIR)
+        specs = _view_specs(shared)
         runtime = {item['id']: item for item in shared['tasks']} if shared is not None else None
+        local = _local_runtime_index() if runtime is None else None
         job_stats = _load_job_stats(last_status_only=True)
         counters = {'total': len(specs), 'running': 0, 'pending': 0, 'paused': 0, 'stopped': 0, 'invalid': 0, 'failed_jobs': 0}
         for spec in specs:
             pid = spec.get('pid') or spec.get('folder_name')
-            if spec.get('error') or spec.get('main_file_error'):
+            task_state = _task_runtime(spec, runtime, local=local)
+            if task_state['state'] == 'invalid':
                 counters['invalid'] += 1
-                continue
-            task_state = _task_runtime(spec, runtime)
-            if task_state['state'] == 'pause':
+            elif task_state['state'] == 'pause':
                 counters['paused'] += 1
             elif task_state['state'] == 'true':
                 counters['running'] += 1
             else:
                 counters['stopped'] += 1
+            # Each card counts tasks. An invalid schedule can still have live
+            # instances and a failed previous result, just like the list filters.
             if task_state['pending']:
                 counters['pending'] += 1
-            if is_failure((job_stats.get(pid) or {}).get('last_status')):
+            if _last_run_failed(job_stats, pid):
                 counters['failed_jobs'] += 1
         if request.args.get('compact') == 'true':
             if request.args.get('resource_history') == 'true':
@@ -418,11 +467,13 @@ class State(Resource):
         task_tags = tags_all() if tag else {}
         selected_ids = set(request.args.getlist('ids[]'))
         status_filter = request.args.get('status')
+        filter_runtime = status_filter in ('active', 'enabled')
+        local = _local_runtime_index() if filter_runtime and runtime is None else None
         start = (current_page - 1) * pagesize
         matched = 0
         page = []
         last_status = _load_job_stats(last_status_only=True) if status_filter == 'failed' else {}
-        for spec in discover_task_specs(TASK_DIR):
+        for spec in _view_specs(shared):
             if taskgroup and taskgroup != spec.get('group_name'):
                 continue
             display_name = spec.get('task_name') or spec.get('folder_name')
@@ -438,12 +489,14 @@ class State(Resource):
             labels = task_tags.get(display_pid, {}).get('tags', [])
             if tag and (not any((tag in label.casefold() for label in labels))):
                 continue
-            if status_filter == 'failed' and not is_failure(last_status.get(display_pid, {}).get('last_status')):
+            if status_filter == 'failed' and not _last_run_failed(last_status, display_pid):
                 continue
             config_error = spec.get('error') or spec.get('main_file_error')
-            if status_filter == 'invalid' and not config_error:
-                continue
-            task_runtime = _task_runtime(spec, runtime) if status_filter in ('active', 'enabled') else None
+            if status_filter == 'invalid':
+                snapshot = runtime.get(display_pid, {}) if runtime is not None else {}
+                if not _task_invalid(spec, snapshot):
+                    continue
+            task_runtime = _task_runtime(spec, runtime, local=local) if filter_runtime else None
             if status_filter == 'active' and not task_runtime['pending']:
                 continue
             if status_filter == 'enabled' and task_runtime['state'] != 'true':
@@ -671,7 +724,12 @@ class TaskLogDetail(Resource):
             try:
                 from app.bootstrap.operations import read_log
                 detail = read_log(res[0][1], 'tail')
-                if detail['record']['pid'] == res[0][2] and not detail['log_unavailable']:
+                record = detail['record']
+                # A capped or failed file write can omit the error captured from the live pipe.
+                prefer_summary = (record.get('status') in ('failed', 'timed_out')
+                                  and (record.get('log_truncated') or record.get('log_error'))
+                                  and bool(content.strip()))
+                if record['pid'] == res[0][2] and not detail['log_unavailable'] and not prefer_summary:
                     content = detail['content']
                     if detail['start_offset']:
                         content = '[仅显示日志末尾。]\n' + content

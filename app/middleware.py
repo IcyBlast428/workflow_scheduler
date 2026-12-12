@@ -59,36 +59,48 @@ def init_middleware(app):
                 if request.is_json and not isinstance(request.get_json(silent=True), dict):
                     return error_msg('请求内容必须为对象。'), 400
 
+    def audit_write(resp):
+        from app.bootstrap.runtime_metrics import measure
+        payload = resp.get_json(silent=True) or {}
+        body = request.get_json(silent=True) or {}
+        payload = payload if isinstance(payload, dict) else {}
+        body = body if isinstance(body, dict) else {}
+        target = request.args.get('id') or request.args.get('pid') or body.get('pid') or body.get('username') or body.get('id') or ''
+        with measure('api:audit'):
+            audit(g.identity['username'], request.path, target,
+                  'success' if payload.get('code') == 20000 else 'failed', payload.get('message', ''))
+        from app.bootstrap.runtime_snapshot import publish
+        try:
+            with measure('api:publish'):
+                publish()
+        except Exception:
+            app.logger.exception('runtime read model refresh deferred')
+
     @app.after_request
     def af_request(resp):
         """补充缓存/安全响应头，并审计有副作用的请求；不把请求正文整体写入日志。"""
-        if request.path.startswith('/api'):
-            from app.bootstrap.runtime_metrics import record
-            endpoint = request.url_rule.rule if request.url_rule else '/api/unknown'
-            record('api:' + endpoint, 1000 * (time.monotonic() - getattr(g, 'request_started', time.monotonic())))
-            resp.headers['Cache-Control'] = 'no-store'
-            # 转发给调度服务的写操作由实际处理方审计，避免 Web 再记一次。
-            if (request.method in WRITE_METHODS
-                    and request.path not in PUBLIC_API_PATHS
-                    and request.path != '/api/user/logout'
-                    and getattr(g, 'identity', None)
-                    and not getattr(g, 'audit_forwarded', False)
-                    and (request.method != 'POST' or request.path not in READ_POSTS)):
-                payload = resp.get_json(silent=True) or {}
-                body = request.get_json(silent=True) or {}
-                payload = payload if isinstance(payload, dict) else {}
-                body = body if isinstance(body, dict) else {}
-                target = request.args.get('id') or request.args.get('pid') or body.get('pid') or body.get('username') or body.get('id') or ''
-                audit(g.identity['username'], request.path, target,
-                      'success' if payload.get('code') == 20000 else 'failed', payload.get('message', ''))
-                from app.bootstrap.runtime_snapshot import publish
-                try:
-                    publish()
-                except Exception:
-                    app.logger.exception('runtime read model refresh deferred')
-        if request.path.startswith('/static/') and resp.status_code >= 400:
-            resp.headers['Cache-Control'] = 'no-store'
-        resp.vary.add('User-Agent')
-        resp.headers['X-Content-Type-Options'] = 'nosniff'
-        resp.headers['Referrer-Policy'] = 'same-origin'
-        return resp
+        is_api = request.path.startswith('/api')
+        try:
+            if is_api:
+                resp.headers['Cache-Control'] = 'no-store'
+                # 转发给调度服务的写操作由实际处理方审计，避免 Web 再记一次。
+                if (request.method in WRITE_METHODS
+                        and request.path not in PUBLIC_API_PATHS
+                        and request.path != '/api/user/logout'
+                        and getattr(g, 'identity', None)
+                        and not getattr(g, 'audit_forwarded', False)
+                        and (request.method != 'POST' or request.path not in READ_POSTS)):
+                    audit_write(resp)
+            if request.path.startswith('/static/') and resp.status_code >= 400:
+                resp.headers['Cache-Control'] = 'no-store'
+            resp.vary.add('User-Agent')
+            resp.headers['X-Content-Type-Options'] = 'nosniff'
+            resp.headers['Referrer-Policy'] = 'same-origin'
+            return resp
+        finally:
+            if is_api:
+                from app.bootstrap.runtime_metrics import record
+                # 包含审计与快照刷新。仅使用路由模板，避免记录路径参数。
+                endpoint = request.url_rule.rule if request.url_rule else '/api/unknown'
+                finished = time.monotonic()
+                record('api:' + endpoint, 1000 * (finished - getattr(g, 'request_started', finished)))

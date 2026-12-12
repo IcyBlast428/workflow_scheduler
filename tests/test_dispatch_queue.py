@@ -279,7 +279,7 @@ class QueueIntegrationTests(unittest.TestCase):
     def test_real_burst_executes_all_without_exceeding_capacity_or_start_rate(self):
         from concurrent.futures import ThreadPoolExecutor
         from app.extensions import scheduler
-        from app.bootstrap import operations
+        from app.bootstrap import operations, task_loader
         from app.bootstrap.global_vars import runnings
         from app.bootstrap.scheduled_executor import ScheduledExecutor
         policy.save('dispatch','',{**policy.load('dispatch'),'max_active':3,'start_interval_ms':150},'admin')
@@ -293,8 +293,10 @@ class QueueIntegrationTests(unittest.TestCase):
                                 kwargs={'limits':{'_schedule_revision':1}},misfire_grace_time=60)
             executor.submit_job(job,[planned])
         executor.shutdown()
+        task_loader.invalidate_task_cache()
+        self.addCleanup(task_loader.invalidate_task_cache)
         try:
-            with patch.object(core,'discover_task_specs',return_value=specs),ThreadPoolExecutor(max_workers=3) as pool:
+            with patch.object(task_loader,'_discover_task_specs',return_value=specs),ThreadPoolExecutor(max_workers=3) as pool:
                 # This is a correctness check, not a throughput SLA. Native PostgreSQL
                 # connections on Windows may need more than 20 seconds for the burst.
                 deadline=time.monotonic()+60

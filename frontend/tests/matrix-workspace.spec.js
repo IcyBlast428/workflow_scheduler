@@ -91,7 +91,11 @@ test('queue lives in the matrix and silently refreshes an empty state without di
 test('completed results are buffered on log pages and explicit update returns to page one',async({page})=>{
  await page.clock.install();let revision=0,queries=[];const faults=[];page.on('pageerror',error=>faults.push(error.message));
  const row=name=>({logid:name,id:'task-log',name,datetime:'2026-11-04 12:00:00',starttime:'2026-11-04 11:59:00',state:'成功'});
- await page.route('**/api/taskinfo/events',route=>route.fulfill({json:ok({tasks:[],logs:{revision}})}));
+ const scopes=[];
+ await page.route('**/api/taskinfo/events*',route=>{
+  scopes.push(new URL(route.request().url()).searchParams.get('scope'));
+  return route.fulfill({json:ok({logs:{revision}})});
+ });
  await page.route('**/api/taskinfo/taskLogs?**',route=>{const params=new URL(route.request().url()).searchParams;queries.push(params);const second=params.get('currentPage')==='2';return route.fulfill({json:ok({data:second?[row('第二页记录')]:revision?[row('新记录'+revision),row('原有记录')]:[row('原有记录')],total:30,has_more:!second,next_cursor:second?'':'next-cursor'})});});
  await login(page,'taskLogs');const original=page.getByRole('row').filter({hasText:'原有记录'});await expect(original).toBeVisible();await expect(page.getByRole('button',{name:'下一页',exact:true})).toBeEnabled();await expect(page.getByRole('button',{name:'搜索',exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'? 搜索',exact:true})).toHaveCount(0);
   const y=(await original.boundingBox()).y;revision=1;await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));const update=page.getByRole('button',{name:'有新执行记录 · 点击查看'});await expect.poll(async()=>{await page.clock.fastForward(5001);return update.isVisible();}).toBe(true);await expect(page.getByRole('row').filter({hasText:'新记录1'})).toHaveCount(0);expect((await original.boundingBox()).y).toBe(y);
@@ -100,6 +104,7 @@ test('completed results are buffered on log pages and explicit update returns to
  await page.getByRole('button',{name:'最近结果',exact:true}).click();await page.getByRole('button',{name:'执行记录',exact:true}).click();
  await expect(secondPageRow).toBeVisible();expect(queries.at(-1).get('currentPage')).toBe('2');
  revision=2;await expect.poll(async()=>{await page.clock.fastForward(5001);return update.isVisible();}).toBe(true);await expect(secondPageRow).toBeVisible();await update.click();await expect(page.getByRole('row').filter({hasText:'新记录2'})).toBeVisible();expect(queries.at(-1).get('currentPage')).toBe('1');expect(faults).toEqual([]);
+ expect([...new Set(scopes)]).toEqual(['logs']);
 });
 
 test('viewer can read recent results and cannot access matrix queue controls',async({page})=>{

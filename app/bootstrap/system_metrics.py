@@ -1,7 +1,10 @@
 import ctypes
+from collections import deque
 from app.bootstrap.timebase import business_now
 
 import datetime
+import heapq
+import itertools
 import os
 import threading
 import time
@@ -13,6 +16,7 @@ from app.bootstrap.resource_history import ResourceHistory
 CPU_SAMPLE_INTERVAL_SECONDS = 5
 CPU_RETENTION_SECONDS = 6 * 60 * 60
 TASK_EVENT_RETENTION_SECONDS = 6 * 60 * 60
+TASK_EVENT_LIMIT = 1000  # Same completed-marker budget as the runtime snapshot and history query.
 
 
 def _current_metrics(sample, warning):
@@ -235,10 +239,18 @@ def _read_windows_memory_percent():
 class _TaskStartEvents:
     """保存最近任务运行段，补足数据库历史写入前的实时视图。"""
 
-    def __init__(self, retention=TASK_EVENT_RETENTION_SECONDS):
+    def __init__(self, retention=TASK_EVENT_RETENTION_SECONDS, limit=TASK_EVENT_LIMIT):
         self.retention = retention
-        self._events = []
+        self.limit = limit
+        self._active = deque(maxlen=TASK_EVENT_LIMIT)
+        self._completed = []
+        self._sequence = itertools.count()
         self._lock = threading.Lock()
+
+    def _expire(self):
+        cutoff = business_now() - datetime.timedelta(seconds=self.retention)
+        while self._completed and self._completed[0][0] < cutoff:
+            heapq.heappop(self._completed)
 
     def record(self, pid, task_name='', group_name='', folder_name='', start_time=None):
         start_time = start_time or business_now()
@@ -249,38 +261,39 @@ class _TaskStartEvents:
             'folder_name': folder_name or '',
             'start_time': start_time.strftime('%Y-%m-%d %H:%M:%S'),
             'end_time': '',
-            'start_time_obj': start_time,
             'source': 'running',
         }
-        cutoff = business_now() - datetime.timedelta(seconds=self.retention)
         with self._lock:
-            self._events.append(event)
-            # 只保留总览页需要的最近窗口，避免长时间运行后内存无限增长。
-            self._events = [item for item in self._events if item['start_time_obj'] >= cutoff]
+            # The scheduler limits concurrent processes. Completed markers must
+            # never evict an active long-running task.
+            self._active.append((start_time, next(self._sequence), event))
 
     def complete(self, pid, start_time, end_time=None):
         end_time = end_time or business_now()
-        start_key = start_time.strftime('%Y-%m-%d %H:%M:%S') if hasattr(start_time, 'strftime') else str(start_time or '')[:19]
+        exact = isinstance(start_time, datetime.datetime)
+        start_key = start_time if exact else str(start_time or '')[:19]
         with self._lock:
-            for item in reversed(self._events):
-                if item.get('id') == pid and item.get('start_time') == start_key:
-                    # 结束时间用于前端把“运行中块”收口，避免色块一直延伸。
+            for index in range(len(self._active) - 1, -1, -1):
+                started, sequence, item = self._active[index]
+                if item['id'] == pid and (started if exact else item['start_time']) == start_key:
+                    del self._active[index]
                     item['end_time'] = end_time.strftime('%Y-%m-%d %H:%M:%S')
-                    item['end_time_obj'] = end_time
                     item['source'] = 'memory'
+                    # Retain by start time even if workers finish out of order.
+                    heapq.heappush(self._completed, (started, sequence, item))
+                    if len(self._completed) > self.limit:
+                        heapq.heappop(self._completed)
+                    self._expire()
                     return
 
     def recent(self, since, include_active=False):
         with self._lock:
-            events = [
-                dict(item)
-                for item in self._events
-                if item['start_time_obj'] >= since or include_active and not item.get('end_time')
-            ]
-        for item in events:
-            item.pop('start_time_obj', None)
-            item.pop('end_time_obj', None)
-        return events
+            self._expire()
+            events = [(stamp, sequence, dict(item)) for stamp, sequence, item in self._active
+                      if include_active or stamp >= since]
+            events.extend((stamp, sequence, dict(item)) for stamp, sequence, item in self._completed
+                          if stamp >= since)
+        return [item for _, _, item in sorted(events)]
 
 
 _cpu_monitor = _CpuMonitor()

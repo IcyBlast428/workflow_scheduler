@@ -1,7 +1,17 @@
 import { watch, onScopeDispose } from 'vue';
-import {useRefreshLoop} from './useRefreshLoop.js';
+import { useRefreshLoop } from './useRefreshLoop.js';
 import { api } from '../api.js';
 import { businessDate } from '../timebase.js';
+
+// 任务可能在两次采样之间完成，日志变化也会影响最近结果、失败次数和筛选。
+// 滚动升级期间，旧服务忽略 scope 并返回完整任务列表。
+function eventMarker(scope, payload) {
+  const logs = payload.logs ?? {};
+  return scope === 'tasks'
+    ? JSON.stringify([payload.task_revision ?? payload.tasks ?? [], logs])
+    : JSON.stringify(logs);
+}
+
 export function useLiveUpdates({
   token,
   view,
@@ -12,119 +22,76 @@ export function useLiveUpdates({
   markBackendHealthy,
   handleRequestFailure,
 }) {
-  let liveRefreshInFlight = false,
-    liveTaskSignature = '',
-    liveLogSignature = '',
-    logsDirty = false,
-    tasksDirty = false,
-    epoch = 0,
-    stopped = false;
+  let appliedMarker = null;
+  let epoch = 0;
+  let stopped = false;
 
-  function canPoll(includeFuture = false) {
-    if (!token.value) return false;
-    if (view.value === 'tasks') return true;
-    if (view.value !== 'taskLogs') return false;
+  function scopeForView(includeFuture = false) {
+    if (!token.value || stopped) return '';
+    if (view.value === 'tasks') return 'tasks';
+    if (view.value !== 'taskLogs') return '';
     const today = businessDate();
     const end = taskLogs.liveEndDate;
-    return includeFuture ? end >= today : end === today;
+    return (includeFuture ? end >= today : end === today) ? 'logs' : '';
+  }
+
+  function invalidate() {
+    epoch++;
+    appliedMarker = null;
+  }
+
+  function available() {
+    return !document.hidden && document.visibilityState !== 'hidden' && navigator.onLine !== false;
   }
 
   async function pollLiveEvents() {
-    if (!canPoll() || document.visibilityState === 'hidden') return;
-    const generation = epoch;
-    try {
-      const payload = await api.events();
-      if (stopped || generation !== epoch || !canPoll()) return;
-      return await handleLiveSnapshot(payload);
-    } catch (error) {
-      if (stopped || generation !== epoch || !canPoll()) return;
-      await handleRequestFailure(error);
-      return false;
+    // 同一时刻只有一个读取。切页时若上次请求尚未结束，丢弃迟到结果并立即补读新页面。
+    while (available()) {
+      const scope = scopeForView();
+      if (!scope) return;
+      const generation = epoch;
+      const identity = token.value;
+      const current = () => generation === epoch && identity === token.value && scope === scopeForView();
+      try {
+        const payload = await api.events({ scope });
+        if (!current()) continue;
+        if (!available()) return;
+        markBackendHealthy();
+        const marker = eventMarker(scope, payload);
+        if (marker === appliedMarker) return;
+
+        // 只确认已成功消费的标记。前台加载中或后台失败时，下次即使版本不变也要重试。
+        appliedMarker = null;
+        if (scope === 'tasks') {
+          if (tasks.loading) return;
+          await loadTasks(false, { silent: tasks.loaded === true });
+        } else {
+          if (!taskLogs.loaded || taskLogs.loading) return;
+          await loadTaskLogs(false, { silent: true, buffer: true });
+        }
+        if (!current()) continue;
+        if (scope === 'tasks' ? tasks.error : taskLogs.refreshError) return false;
+        appliedMarker = marker;
+        return true;
+      } catch (error) {
+        if (!current()) continue;
+        await handleRequestFailure(error);
+        return false;
+      }
     }
   }
 
   const polling = useRefreshLoop({
     load: pollLiveEvents,
-    // Keep a local timer for a future end date so it can start fetching on that day.
-    enabled: () => canPoll(true),
-    key: () => view.value === 'taskLogs' ? taskLogs.liveEndDate : view.value,
-    onResume() {
-      if (view.value === 'tasks') tasksDirty = true;
-      if (view.value === 'taskLogs') logsDirty = true;
-    },
+    // 未来日期保留本地定时器，到当天才请求。
+    enabled: () => Boolean(scopeForView(true)),
+    key: () => `${token.value}:${view.value === 'taskLogs' ? taskLogs.liveEndDate : view.value}`,
+    onResume: invalidate,
   });
+
   function stopLiveEvents() {
-    epoch++;
+    invalidate();
     polling.stop();
-    liveTaskSignature = '';
-    liveLogSignature = '';
-    logsDirty = false;
-    tasksDirty = false;
-    liveRefreshInFlight = false;
-  }
-
-  function applyTaskSnapshot(snapshotTasks = []) {
-    const byId = new Map(snapshotTasks.map((item) => [item.id, item]));
-    tasks.items.forEach((row) => {
-      const next = byId.get(row.id);
-      if (!next) {
-        return;
-      }
-      row.state = next.state;
-      row.pending = next.pending;
-      row.running_instances = next.running_instances;
-      row.max_instances = next.max_instances;
-      row.next_run_time = next.next_run_time;
-    });
-  }
-
-  async function refreshFromLiveSnapshot({ taskChanged, logsChanged }) {
-    if(logsChanged)logsDirty=true;
-    if(taskChanged || logsChanged)tasksDirty=true;
-    if (liveRefreshInFlight || document.visibilityState === 'hidden') {
-      return;
-    }
-    liveRefreshInFlight = true;
-    try {
-      const jobs = [];
-
-      if (view.value === 'tasks' && tasksDirty && !tasks.loading) {
-        tasksDirty=false;
-        jobs.push(loadTasks(false, { silent: tasks.loaded === true }));
-      }
-      if (
-        view.value === 'taskLogs' &&
-        logsDirty &&
-        taskLogs.loaded &&
-        !taskLogs.loading &&
-        taskLogs.liveEndDate === businessDate()
-      ) {
-        logsDirty=false;
-        jobs.push(loadTaskLogs(false, { silent: true, buffer: true }));
-      }
-      if (jobs.length) {
-        await Promise.all(jobs);
-        return !tasks.error && !taskLogs.refreshError;
-      }
-    } finally {
-      if(taskLogs.refreshError)logsDirty=true;
-      if(tasks.error)tasksDirty=true;
-      liveRefreshInFlight = false;
-    }
-  }
-
-  function handleLiveSnapshot(payload) {
-    markBackendHealthy();
-
-    const nextTaskSignature = JSON.stringify(payload.tasks || []);
-    const nextLogSignature = JSON.stringify(payload.logs || {});
-    const taskChanged = nextTaskSignature !== liveTaskSignature;
-    const logsChanged = nextLogSignature !== liveLogSignature;
-    liveTaskSignature = nextTaskSignature;
-    liveLogSignature = nextLogSignature;
-
-    applyTaskSnapshot(payload.tasks || []);
-    return refreshFromLiveSnapshot({ taskChanged, logsChanged });
   }
   watch(token, value => { if (!value) stopLiveEvents(); });
   onScopeDispose(() => {

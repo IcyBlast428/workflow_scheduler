@@ -64,13 +64,20 @@ def _merge(db, prefix, incoming):
 
 def _retire_batch(cutoff, limit):
     with gauss_store('admission') as db:
+        eligible = (
+            "FROM receipts r WHERE r.status='accepted' AND r.created_at<? "
+            "AND NOT EXISTS (SELECT 1 FROM work_requests q WHERE q.id=r.key "
+            "AND q.status IN ('pending','dispatching','unknown'))")
+        # Avoid blocking submissions when there is no work. Recheck eligibility
+        # after taking the namespace lock, even if the probe found a candidate.
+        if not db.execute(f'SELECT 1 {eligible} LIMIT 1', (cutoff,)).fetchone():
+            return 0
+    with gauss_store('admission') as db:
         # Same namespace lock as admission. Either both the tombstone and deletion
         # commit, or the original receipt remains authoritative.
         db.execute('BEGIN')
         rows = db.execute(
-            "SELECT r.actor,r.key FROM receipts r WHERE r.status='accepted' AND r.created_at<? "
-            "AND NOT EXISTS (SELECT 1 FROM work_requests q WHERE q.id=r.key "
-            "AND q.status IN ('pending','dispatching','unknown')) ORDER BY r.created_at LIMIT ?",
+            f'SELECT r.actor,r.key {eligible} ORDER BY r.created_at LIMIT ?',
             (cutoff, limit)).fetchall()
         if rows:
             groups = defaultdict(set)

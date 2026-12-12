@@ -93,7 +93,7 @@ class ExecutionRecoveryEfficiencyTests(unittest.TestCase):
                 patch.object(operations, 'read_run', side_effect=[earlier, spool_only]):
             operations.maintenance(recover=True)
 
-        active.assert_called_once_with(operations._directory, spool_limit=None)
+        active.assert_called_once_with(operations._directory, spool_limit=None, strict=True)
         self.assertEqual([call.args[0] for call in recover.call_args_list], [earlier, spool_only])
 
     def test_startup_does_not_stop_a_run_that_the_journal_already_marked_terminal(self):

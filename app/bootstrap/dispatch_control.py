@@ -5,6 +5,7 @@ from app.bootstrap.operational_policy import load
 
 _lock=threading.Lock()
 _next_start=0.0
+_MAX_LAUNCH_WAIT = 0.1
 _sample_at=0.0
 _high_samples=0
 _low_samples=0
@@ -98,6 +99,12 @@ def snapshot():
                 max_active=effective_max(policy))
 
 
+def _interval_wait():
+    """Recheck long waits in slices and sleep only the remainder near a launch."""
+    with _lock:
+        return min(_MAX_LAUNCH_WAIT, max(0.0, _next_start - time.monotonic()))
+
+
 def wait_for_launch(reservation,deadline='',launch=lambda:None):
     """Do not hold admission lock while waiting; maintenance/cancellation remain responsive."""
     from app.bootstrap import admission
@@ -107,13 +114,17 @@ def wait_for_launch(reservation,deadline='',launch=lambda:None):
         admission.ensure_open()
         if runnings.is_cancelled(reservation): raise LaunchCancelled('启动前已取消。')
         if deadline and str(business_now())>=deadline: raise LaunchExpired('已超过允许启动的时间，未启动业务进程。')
-        with admission.lock:
-            # Cached checks keep the wait loop cheap. At the actual launch
-            # boundary, read maintenance directly under the same lock used by
-            # its writer; even a missing invalidation cannot start a new task.
-            if not reason():
-                admission.ensure_open(fresh=True)
-                if runnings.is_cancelled(reservation): raise LaunchCancelled('启动前已取消。')
-                if deadline and str(business_now())>=deadline: raise LaunchExpired('已超过允许启动的时间，未启动业务进程。')
-                if reserve_launch(): return launch()
-        time.sleep(0.1)
+        # Don't contend for the maintenance writer's lock while the gate is closed.
+        delay = _interval_wait()
+        if not delay and not reason(include_interval=False):
+            with admission.lock:
+                # A competing worker may have reserved this turn while we waited.
+                delay = _interval_wait()
+                if not delay:
+                    admission.ensure_open(fresh=True)
+                    if runnings.is_cancelled(reservation): raise LaunchCancelled('启动前已取消。')
+                    if deadline and str(business_now())>=deadline: raise LaunchExpired('已超过允许启动的时间，未启动业务进程。')
+                    # The atomic reservation rechecks both load and spacing.
+                    if reserve_launch(): return launch()
+                    delay = _interval_wait()
+        time.sleep(delay or _MAX_LAUNCH_WAIT)

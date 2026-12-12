@@ -51,7 +51,7 @@ class SchedulerLockOrderTests(unittest.TestCase):
 
         def execute(sql, params=()):
             cursor = Mock()
-            cursor.fetchone.return_value = ('{"enabled":true}',) if 'FROM settings' in sql else None
+            cursor.fetchone.return_value = (None, '{"enabled":true}') if 'FROM settings' in sql else None
             return cursor
 
         db.execute.side_effect = execute
@@ -70,4 +70,5 @@ class SchedulerLockOrderTests(unittest.TestCase):
         calls = db.execute.call_args_list
         self.assertEqual(calls[0].args, ('BEGIN',))
         self.assertIn('FROM settings', calls[-2].args[0])
+        self.assertIn('FROM work_requests', calls[-2].args[0])
         self.assertEqual(calls[-1].args[1][3], 'cancelled')

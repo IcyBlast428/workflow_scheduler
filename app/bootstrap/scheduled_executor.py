@@ -1,8 +1,9 @@
 from app.bootstrap.timebase import business_time
 """Attach the exact fire time while retaining APScheduler's runner semantics."""
 import copy
+from concurrent.futures import CancelledError
 from apscheduler.executors.pool import ThreadPoolExecutor
-from apscheduler.executors.base import run_job
+from apscheduler.executors.base import MaxInstancesReachedError, run_job
 
 
 def run_with_times(job, run_times, logger_name):
@@ -25,13 +26,37 @@ class ScheduledExecutor(ThreadPoolExecutor):
             for planned in run_times:
                 enqueue_scheduled(job, planned)
             return
-        return super().submit_job(job,run_times)
+        try:
+            return super().submit_job(job, run_times)
+        except MaxInstancesReachedError:
+            raise
+        except Exception:
+            # APScheduler logs executor rejection without sending a job event.
+            self._abort_unclaimed(job)
+            raise
+        finally:
+            # APScheduler increments after submission. An already completed
+            # Future calls done() inline, leaving a zero entry after that
+            # increment. A rejected submit also creates a zero via defaultdict.
+            if self._lock is not None:
+                with self._lock:
+                    if self._instances.get(job.id) == 0:
+                        del self._instances[job.id]
+
+    def _abort_unclaimed(self, job):
+        from app.bootstrap.core import abort_manual_submission, execute_manual
+        if job.func is execute_manual:
+            try:
+                abort_manual_submission(job.id)
+            except Exception:
+                self._logger.exception('Could not record rejected submission: %s', job.id)
 
     def _do_submit_job(self, job, run_times):
         def done(future):
-            error = future.exception()
+            error = CancelledError() if future.cancelled() else future.exception()
             if error:
                 self._run_job_error(job.id,error,error.__traceback__)
+                self._abort_unclaimed(job)
             else:
                 self._run_job_success(job.id,future.result())
         self._pool.submit(run_with_times,job,run_times,self._logger.name).add_done_callback(done)
