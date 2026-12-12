@@ -3,7 +3,10 @@
     <button v-if="row.pending" class="btn primary" type="button" @click="$emit('execution', row)">
       查看执行
     </button>
-    <button v-else-if="canRun" class="btn primary" type="button" :disabled="disabled" :title="callTaskTitle(row)" @click="$emit('call', row)">
+    <button v-else-if="canRun" class="btn run-once" type="button" :disabled="disabled" :title="callTaskTitle(row)" @click="$emit('call', row)">
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+        <path d="M4 2.8v10.4L13 8Z" stroke="currentColor" fill="none" stroke-width="1.6" stroke-linejoin="round" />
+      </svg>
       手动执行
     </button>
 

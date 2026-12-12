@@ -136,7 +136,7 @@ onBeforeUnmount(() => { stopped = true; });
 </script>
 
 <style scoped>
-.attention-trigger { white-space: nowrap; }
+.attention-trigger { white-space: nowrap; min-height: 34px; padding: 6px 10px; font-size: 13px; }
 .attention-body { overscroll-behavior: contain; }
 .attention-body > .hint { margin: 8px 0 0; }
 .attention-scheduler p { margin: 0; }

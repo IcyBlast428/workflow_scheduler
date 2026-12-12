@@ -1,5 +1,6 @@
 import { reactive, watch, onScopeDispose } from 'vue';
 import { api } from '../api.js';
+import { displayDateTime } from '../timebase.js';
 import {useRefreshLoop} from './useRefreshLoop.js';
 export function useDashboardWorkspace({
   token,
@@ -11,6 +12,7 @@ export function useDashboardWorkspace({
   const initialState = () => ({
     loading: false,
     loaded: false,
+    updatedAt: '',
     error: '',
     summary: {},
     cpu_timeline: {},
@@ -36,6 +38,7 @@ export function useDashboardWorkspace({
       const data = await api.dashboard({compact: true, resource_history: true});
       if (current !== serial) return;
       dashboard.loaded = true;
+      dashboard.updatedAt = displayDateTime(new Date().toISOString());
       markBackendHealthy();
       dashboard.summary = data.summary || {};
       dashboard.cpu_timeline = data.cpu_timeline || {};

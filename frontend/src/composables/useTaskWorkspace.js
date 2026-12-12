@@ -15,6 +15,7 @@ const defaults = () => ({
 const overviewFilters = new Map([
   ['all', ''],
   ['active', 'active'],
+  ['enabled', 'enabled'],
   ['failed', 'failed'],
   ['invalid', 'invalid'],
 ]);

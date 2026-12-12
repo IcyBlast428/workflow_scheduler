@@ -14,7 +14,7 @@ export function emptyExecutionLog(status) {
 export function statusClass(status) {
   if (['success', '成功'].includes(status)) return 'success';
   if (['failed', 'timed_out', '失败', '脚本失败', '超时/终止', statusLabels.timed_out].includes(status)) return 'danger';
-  if (['running', 'queued', statusLabels.running, statusLabels.queued].includes(status)) return 'brand';
+  if (['running', 'queued', statusLabels.running, statusLabels.queued].includes(status)) return 'active';
   return 'info';
 }
 export function exitClass(state) {

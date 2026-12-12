@@ -6,7 +6,7 @@
       </header>
       <div class="modal-body task-detail-body">
         <dl v-if="data.pid" class="task-overview" aria-label="任务运行摘要">
-          <div><dt>调度状态</dt><dd>{{ scheduleStatus }}</dd></div>
+          <div><dt>调度配置</dt><dd>{{ scheduleStatus }}</dd></div>
           <div><dt>最近结果</dt><dd><template v-if="latestCompleted"><span class="tag" :class="statusClass(latestCompleted.status)">{{ statusLabel(latestCompleted.status) }}</span><small v-if="latestCompleted.start_time && latestCompleted.end_time">耗时 {{ duration(latestCompleted) }}</small></template><template v-else>暂无记录</template></dd></div>
           <div><dt>下次执行</dt><dd>{{ displayDateTime(data.diagnostics?.next_run_time, '未安排') }}</dd></div>
           <div><dt>当前代码版本</dt><dd class="mono" :title="data.current_version">{{ data.current_version?.slice(0,12) || '未记录' }}</dd></div>
@@ -128,7 +128,14 @@ async function loadSection(id, force = false) {
 }
 watch(tab, id => loadSection(id));
 const latestCompleted=computed(()=>data.value.runs?.find(run=>!['queued','running'].includes(run.status) && run.source!=='trial'));
-const scheduleStatus=computed(()=>data.value.configuration_error?'配置异常':data.value.schedule?.application?.status==='failed'?'生效失败':data.value.schedule?.application?.status==='pending'?'待生效':!data.value.schedule?.configured?'未配置':data.value.schedule.enabled?'已启用':'已暂停');
+const scheduleStatus = computed(() => {
+  const { configuration_error, schedule } = data.value;
+  if (configuration_error) return '配置异常';
+  if (schedule?.application?.status === 'failed') return '生效失败';
+  if (schedule?.application?.status === 'pending') return '待生效';
+  if (!schedule?.configured) return '未配置';
+  return schedule.enabled ? '已启用' : '未启用';
+});
 const scheduleTypes = Object.values(typeOptions).flat();
 const scheduleRule = computed(() => {
   if (!data.value.schedule?.configured) return '';

@@ -8,6 +8,7 @@
 <div class="filter-grid"><label>最多重试次数<input v-model.number="form.retry_limit" class="input" type="number" min="0" max="3"></label><label>首次重试等待（秒）<input v-model.number="form.retry_delay" class="input" type="number" min="10" max="86400"></label><label>每日期望完成时间<input v-model="form.expected_by" class="input" type="time"></label><label>长时间运行提醒（分钟）<input v-model.number="form.slow_minutes" class="input" type="number" min="1" max="10080"></label></div>
 <label>允许错峰的最大延迟（秒）<input v-model.number="form.stagger_seconds" class="input" type="number" min="0" max="300"></label><p class="hint">0 表示不主动错峰。大于 0 时按任务标识固定偏移；原计划时间保留，排队与错峰合计不能超过允许迟到窗口。需要准点触发的任务请保持 0。</p>
 <label>默认运行参数（JSON 对象）<textarea v-model="parameters" class="input mono" rows="4" spellcheck="false" /></label>
+<p class="hint">保存运行策略后更新默认参数。下方的参数化执行和补跑会使用此处输入的内容，包括未保存的修改。</p>
 <label>声明使用的业务连接（每行一个标识）<textarea v-model="declared" class="input" rows="3" /></label>
 <label>试运行连接替换（每行 原标识=测试标识）<textarea v-model="mapping" class="input" rows="3" placeholder="orders=orders_test" /></label>
 <p class="hint">试运行不替换当前发布版本、调度策略或正式任务数据，只提供上述测试连接。脚本仍须避免自行连接生产系统或产生外部副作用。</p>
@@ -16,24 +17,139 @@
 <p class="hint">systemd 模式要求已冻结公共 SDK 的版本及指定连接授权；无法建立隔离时拒绝启动，不自动降级。</p>
 <div class="filter-actions"><button class="btn" type="button" @click="probe">检测隔离能力</button><button class="btn primary" type="submit">保存运行策略</button></div><p v-if="probeResult" class="hint">{{ probeResult.message }}</p>
 </fieldset></form>
-<details v-if="published" class="disclosure"><summary>参数化运行与按业务日期补跑</summary><div class="disclosure-body"><div class="operational-stack"><label>业务日期<input v-model="businessDate" class="input" type="date"></label><p class="hint">补跑使用当前已发布版本；提交前核对业务数据。默认参数沿用上方保存值。</p><div class="filter-actions"><button class="btn" :disabled="busy || !form.idempotent || !businessDate" @click="submit('backfill')">提交补跑请求</button><button class="btn" :disabled="busy" @click="submit('manual')">带参数执行一次</button></div></div></div></details>
+<details v-if="published" class="disclosure">
+  <summary>参数化运行与按业务日期补跑</summary>
+  <div class="disclosure-body"><div class="operational-stack">
+    <label>业务日期<input v-model="businessDate" class="input" type="date" :disabled="busy || !loaded"></label>
+    <p v-if="loaded" class="hint">本次使用当前已发布版本和{{ parameterSource }}。补跑需先保存可安全重复执行的声明，并填写业务日期。</p>
+    <p v-else class="hint">请等待运行策略加载成功后再提交。</p>
+    <div class="filter-actions">
+      <button class="btn" :disabled="busy || !canBackfill" @click="submit('backfill')">提交补跑请求</button>
+      <button class="btn" :disabled="busy || !loaded" @click="submit('manual')">带参数执行一次</button>
+    </div>
+  </div></div>
+</details>
 <div class="filter-actions"><h4>执行请求</h4><button class="btn" :disabled="busy" @click="loadRequests">刷新请求</button></div>
-<div class="table-wrap"><table><thead><tr><th>类型</th><th>状态</th><th>时间</th><th>结果</th></tr></thead><tbody><tr v-for="item in requests" :key="item.id"><td>{{ kinds[item.kind] }}</td><td>{{ statuses[item.status] || item.status }}</td><td>{{ displayDateTime(item.due_at) }}</td><td>{{ item.message }}<button v-if="item.status === 'pending'" class="btn" :disabled="busy" @click="cancelRequest(item)">取消待派发请求</button><button v-if="item.run_id" class="btn" @click="$emit('execution',item.run_id)">查看执行</button></td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>类型</th><th>状态</th><th>时间</th><th>结果</th></tr></thead><tbody><tr v-for="item in requests" :key="item.id"><td>{{ kinds[item.kind] || item.kind }}<small class="cell-subtitle" :title="item.id">{{ shortRequestId(item.id) }}</small></td><td>{{ statuses[item.status] || item.status }}</td><td>{{ displayDateTime(item.due_at) }}</td><td>{{ item.message }}<button v-if="item.status === 'pending'" class="btn" :disabled="busy" @click="cancelRequest(item)">取消待派发请求</button><button v-if="item.run_id" class="btn" @click="$emit('execution',item.run_id)">查看执行</button></td></tr></tbody></table></div>
 </section>
 </template>
 <script setup>
-import { ref,watch,onBeforeUnmount } from 'vue';import { api } from '../api';
-import {displayDateTime} from '../timebase.js';
+import { computed,ref,watch,onBeforeUnmount } from 'vue';import { api } from '../api';
+import {businessDate as today, displayDateTime} from '../timebase.js';
+import {cancelRequestPrompt, shortRequestId} from '../composables/useTaskActions.js';
 import {useUnsavedChanges} from '../composables/useUnsavedChanges';
 const props=defineProps({pid:String,confirm:Function,published:{type:Boolean,default:true}});defineEmits(['execution']);
 const form=ref({}),parameters=ref('{}'),declared=ref(''),mapping=ref(''),businessDate=ref(''),error=ref(''),message=ref(''),busy=ref(false),loaded=ref(false),requests=ref([]),probeResult=ref(null);
-const {saved:policySaved}=useUnsavedChanges(()=>({form:form.value,parameters:parameters.value,declared:declared.value,mapping:mapping.value}),()=>loaded.value);
+const savedParameters=ref(''), savedIdempotent=ref(false);
+const parameterSource=computed(()=>parameters.value===savedParameters.value ? '已保存的默认参数' : '上方未保存的临时参数（仅本次使用）');
+const canBackfill=computed(()=>loaded.value && savedIdempotent.value && form.value.idempotent && Boolean(businessDate.value));
+const {saved:markSaved}=useUnsavedChanges(()=>({form:form.value,parameters:parameters.value,declared:declared.value,mapping:mapping.value}),()=>loaded.value);
+function policySaved(){
+  savedParameters.value=parameters.value;
+  savedIdempotent.value=form.value.idempotent;
+  markSaved();
+}
 const kinds={direct:'手动执行',scheduled:'自动计划',trial:'试运行',retry:'自动重试',backfill:'业务补跑',manual:'参数化执行'},statuses={expired:'等待超时',rejected:'未接收',pending:'待派发',dispatching:'派发中',accepted:'已接收',unknown:'待人工核对',reviewed:'已人工结案',cancelled:'已取消'};let generation=0;
-async function loadRequests(){try{requests.value=await api.executionRequests(props.pid);}catch(e){error.value=e.message;}}
-watch(()=>props.pid,async pid=>{const seq=++generation;loaded.value=false;error.value='';try{const data=await api.operationalPolicy('task',pid);if(seq!==generation)return;form.value=data;parameters.value=JSON.stringify(data.parameters,null,2);declared.value=data.declared_connections.join('\n');mapping.value=Object.entries(data.test_connections).map(([a,b])=>a+'='+b).join('\n');loaded.value=true;policySaved();await loadRequests();}catch(e){if(seq===generation)error.value=e.message;}},{immediate:true});
-async function save(){if(busy.value)return;busy.value=true;try{const connections=Object.fromEntries(mapping.value.split(/\r?\n/).filter(s=>s.trim()).map(s=>{const parts=s.split('=');if(parts.length!==2)throw new Error('测试连接请使用 原标识=测试标识。');return parts.map(v=>v.trim());}));form.value=await api.saveOperationalPolicy('task',{...form.value,parameters:JSON.parse(parameters.value),declared_connections:declared.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean),test_connections:connections},props.pid);policySaved();message.value='运行策略已保存，下次执行生效。';error.value='';}catch(e){error.value=e.message;}finally{busy.value=false;}}
-async function submit(kind){if(!await props.confirm({title:kind==='backfill'?'按业务日期补跑':'带参数执行',message:kind==='backfill'?`使用当前发布版本补跑 ${businessDate.value}。`:'使用当前发布版本和本次输入的参数执行。',details:['这会执行业务脚本，请确认参数、目标连接及业务幂等规则。'],confirmText:'提交执行请求',danger:true}))return;busy.value=true;try{await api.submitExecutionRequest(props.pid,{kind,context:{business_date:businessDate.value,parameters:JSON.parse(parameters.value)}});message.value='执行请求已保存。';await loadRequests();}catch(e){error.value=e.message;}finally{busy.value=false;}}
-async function cancelRequest(item){if(!await props.confirm({title:'取消待派发请求',message:'只取消此请求，不停止已开始的执行。',confirmText:'取消此请求',danger:true}))return;busy.value=true;try{await api.cancelExecutionRequest(item.id);await loadRequests();}catch(e){error.value=e.message;}finally{busy.value=false;}}
+async function loadRequests(){
+  const seq=generation;
+  try{
+    const items=await api.executionRequests(props.pid);
+    if(seq===generation)requests.value=items;
+  }catch(e){if(seq===generation)error.value=e.message;}
+}
+watch(()=>props.pid,async pid=>{
+  const seq=++generation;
+  loaded.value=false;
+  busy.value=false;
+  error.value=message.value=businessDate.value='';
+  requests.value=[];
+  form.value={};
+  parameters.value='{}';
+  declared.value=mapping.value='';
+  try{
+    const data=await api.operationalPolicy('task',pid);
+    if(seq!==generation)return;
+    form.value=data;
+    parameters.value=JSON.stringify(data.parameters,null,2);
+    declared.value=data.declared_connections.join('\n');
+    mapping.value=Object.entries(data.test_connections).map(([a,b])=>a+'='+b).join('\n');
+    loaded.value=true;
+    policySaved();
+    await loadRequests();
+  }catch(e){if(seq===generation)error.value=e.message;}
+},{immediate:true});
+
+function readParameters(){
+  let value;
+  try{
+    value=JSON.parse(parameters.value,(_,item)=>{
+      if(typeof item==='number' && !Number.isFinite(item))throw new Error();
+      return item;
+    });
+  }catch{
+    // Native JSON errors may include part of the input.
+    throw new Error('运行参数格式有误，请填写有效的 JSON 对象。');
+  }
+  if(!value || typeof value!=='object' || Array.isArray(value) || Object.keys(value).length>50)
+    throw new Error('运行参数必须是最多 50 项的 JSON 对象。');
+  if(Object.keys(value).some(key=>!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key)))
+    throw new Error('参数名须以英文字母开头，只能包含英文字母、数字和下划线，最多 64 个字符。');
+  return value;
+}
+
+async function save(){
+  if(busy.value || !loaded.value)return;
+  const seq=generation;
+  busy.value=true;
+  error.value=message.value='';
+  try{
+    const connections=Object.fromEntries(mapping.value.split(/\r?\n/).filter(s=>s.trim()).map(s=>{
+      const parts=s.split('=');
+      if(parts.length!==2)throw new Error('测试连接请使用 原标识=测试标识。');
+      return parts.map(v=>v.trim());
+    }));
+    const data=await api.saveOperationalPolicy('task',{...form.value,parameters:readParameters(),
+      declared_connections:declared.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean),test_connections:connections},props.pid);
+    if(seq!==generation)return;
+    form.value=data;
+    policySaved();
+    message.value='运行策略已保存，下次执行生效。';
+  }catch(e){if(seq===generation)error.value=e.message;}finally{if(seq===generation)busy.value=false;}
+}
+async function submit(kind){
+  if(busy.value || !loaded.value || !props.published || (kind==='backfill' && !canBackfill.value))return;
+  const seq=generation, pid=props.pid, day=businessDate.value;
+  busy.value=true;
+  error.value=message.value='';
+  try{
+    if(kind==='backfill' && day>today())throw new Error('补跑日期不能在未来。');
+    const context={business_date:day,parameters:readParameters()};
+    const confirmed=await props.confirm({
+      title:kind==='backfill'?'按业务日期补跑':'带参数执行',
+      message:`确认使用任务 ${pid} 当前已发布的版本执行？`,
+      details:[`业务日期 ${day || '未指定'}`,`参数来源为${parameterSource.value}。`,
+        '请核对目标连接及业务幂等规则。其他未保存的策略修改不会生效。'],
+      confirmText:'提交执行请求',danger:true,
+    });
+    if(!confirmed || seq!==generation || !props.published)return;
+    const receipt=await api.submitExecutionRequest(pid,{kind,context});
+    if(seq!==generation)return;
+    message.value=`执行请求 ${shortRequestId(receipt.id)} 已保存，请在下方核对派发状态。`;
+    await loadRequests();
+  }catch(e){if(seq===generation)error.value=e.message;}finally{if(seq===generation)busy.value=false;}
+}
+async function cancelRequest(item){
+  const seq=generation;
+  if(busy.value || !await props.confirm(cancelRequestPrompt(item,kinds[item.kind])) || seq!==generation)return;
+  busy.value=true;
+  error.value=message.value='';
+  try{
+    await api.cancelExecutionRequest(item.id);
+    if(seq!==generation)return;
+    message.value=`请求 ${shortRequestId(item.id)} 已取消。`;
+    await loadRequests();
+  }catch(e){if(seq===generation)error.value=e.message;}finally{if(seq===generation)busy.value=false;}
+}
 async function probe(){try{probeResult.value=await api.isolationProbe();}catch(e){error.value=e.message;}}
 onBeforeUnmount(()=>generation++);
 </script>

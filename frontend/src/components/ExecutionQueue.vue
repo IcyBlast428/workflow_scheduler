@@ -24,7 +24,7 @@
         <thead><tr><th>任务 / 类型</th><th>状态</th><th>等待时长 / 最晚启动</th><th>等待原因或结果说明</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="item in state.items || []" :key="item.id">
-            <td><button class="task-name-link" :title="item.pid" @click="$emit('detail',item.pid)">{{ item.task_name }}</button><small class="cell-subtitle">{{ kinds[item.kind] || item.kind }}</small></td>
+            <td><button class="task-name-link" :title="item.pid" @click="$emit('detail',item.pid)">{{ item.task_name }}</button><small class="cell-subtitle" :title="item.id">{{ kinds[item.kind] || item.kind }} · {{ shortRequestId(item.id) }}</small></td>
             <td><span class="tag" :class="tone(item.status)">{{ statuses[item.status] || item.status }}</span></td>
             <td>{{ item.wait_seconds == null ? '—' : waiting(item.wait_seconds) }}<small class="cell-subtitle">{{ item.kind === 'direct' ? '即时提交' : displayDateTime(item.expires_at, '旧请求未设期限') }}</small></td>
             <td>{{ requestMessage(item) }}</td>
@@ -47,6 +47,7 @@
 <script setup>
 import { ref,onMounted,onBeforeUnmount } from 'vue';
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
+import {cancelRequestPrompt, shortRequestId} from '../composables/useTaskActions.js';
 import DispatchReview from './DispatchReview.vue';
 import { api } from '../api';
 import { displayDateTime } from '../timebase';
@@ -60,7 +61,7 @@ async function reviewed(result){reviewing.value=null;message.value=result.messag
 const kinds={direct:'手动执行',scheduled:'自动计划',manual:'参数化执行',trial:'试运行',retry:'重试',backfill:'补跑',replay:'历史重跑'};
 const waiting=value=>value==null?'—':value<60?value+' 秒':Math.floor(value/60)+' 分 '+value%60+' 秒';
 const percent=value=>value==null?'待采样':value+'%';
-const tone=status=>({pending:'warning',dispatching:'brand',expired:'danger',rejected:'danger',unknown:'warning',accepted:'info',cancelled:'info'})[status];
+const tone=status=>({pending:'warning',dispatching:'active',expired:'danger',rejected:'danger',unknown:'warning',accepted:'info',cancelled:'info'})[status];
 function requestMessage(item) {
   if (item.status === 'pending' && item.message === state.value.reason) return '—';
   return item.message || '—';
@@ -69,7 +70,15 @@ async function load(silent=false){if(silent===true && inFlight)return;const seq=
 function search(){applied.value={query:query.value,status:status.value,page:1};load();}
 function reset(){query.value='';status.value='';search();}
 function go(delta){applied.value={...applied.value,page:(state.value.page || 1)+delta};load();}
-async function cancel(item){if(!await props.confirm({title:'取消待派发请求',message:'取消 '+item.task_name+' 的这一次请求，不停用调度，也不停止已运行的任务。',confirmText:'取消此请求',danger:true}))return;busy.value=item.id;try{await api.cancelExecutionRequest(item.id);message.value='请求已取消。';await load();}catch(e){error.value=e.message;return false;}finally{busy.value='';}}
+async function cancel(item){
+  if(!await props.confirm(cancelRequestPrompt(item, kinds[item.kind])))return;
+  busy.value=item.id;
+  try{
+    await api.cancelExecutionRequest(item.id);
+    message.value=`请求 ${shortRequestId(item.id)} 已取消。`;
+    await load();
+  }catch(e){error.value=e.message;return false;}finally{busy.value='';}
+}
 function refresh(event){if(props.active)load(event?.detail?.silent===true);}
 useRefreshLoop({load:()=>load(loaded.value),enabled:()=>props.active && !busy.value});
 onMounted(()=>{window.addEventListener('wfs:matrix-refresh',refresh);});onBeforeUnmount(()=>{alive=false;generation++;window.removeEventListener('wfs:matrix-refresh',refresh);});

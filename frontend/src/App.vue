@@ -95,7 +95,7 @@
   </main>
 
   <div v-else class="app-shell" :class="{ 'nav-expanded': navExpanded }">
-    <aside class="sidebar" :class="{ open: mobileNavOpen }">
+    <aside class="sidebar" :class="{ open: mobileNavOpen }" @keydown.esc="closeMobileNav">
       <div class="brand">
         <BrandLogo />
         <div class="brand-copy">
@@ -104,17 +104,7 @@
         </div>
       </div>
       <button
-        class="btn sidebar-toggle"
-        type="button"
-        :aria-expanded="navExpanded"
-        aria-controls="workspace-navigation"
-        :aria-label="navExpanded ? '收起导航' : '展开导航'"
-        @click="navExpanded = !navExpanded"
-      >
-        <span aria-hidden="true">{{ navExpanded ? '‹' : '›' }}</span
-        ><span v-if="navExpanded">收起导航</span>
-      </button>
-      <button
+        ref="mobileToggle"
         class="btn icon-only mobile-menu"
         type="button"
         title="菜单"
@@ -123,7 +113,9 @@
         aria-controls="workspace-navigation"
         @click="mobileNavOpen = !mobileNavOpen"
       >
-        ≡
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path :d="mobileNavOpen ? 'M6 6l12 12M6 18 18 6' : 'M4 6h16M4 12h16M4 18h16'" />
+        </svg>
       </button>
       <nav id="workspace-navigation" class="nav" aria-label="工作区导航">
         <button
@@ -170,6 +162,21 @@
 
     <div class="main">
       <header class="topbar">
+        <button
+          class="btn icon-only sidebar-toggle"
+          type="button"
+          :aria-expanded="navExpanded"
+          aria-controls="workspace-navigation"
+          :aria-label="navExpanded ? '收起导航' : '展开导航'"
+          :title="navExpanded ? '收起导航' : '展开导航'"
+          @click="navExpanded = !navExpanded"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="2.5" y="4" width="19" height="16" rx="3" />
+            <path d="M9 4v16" />
+            <path :d="navExpanded ? 'm16.5 9-3 3 3 3' : 'm14 9 3 3-3 3'" />
+          </svg>
+        </button>
         <div class="page-title">
           <h2>{{ activeNav.label }}</h2>
           <span v-if="!canManage">{{ user.roles.includes('maintainer') ? '任务维护工作区 · 按授权操作' : '用户工作区 · 只读查看任务' }}</span>
@@ -179,6 +186,17 @@
           <MaintenanceControl v-if="view === 'tasks'" :confirm="requestConfirm" />
         </div>
         <div class="topbar-tools">
+          <template v-if="view === 'dashboard'">
+            <span v-if="dashboard.updatedAt" class="dashboard-updated" :title="dashboard.updatedAt">
+              上次更新 {{ dashboard.updatedAt.slice(11) }}
+            </span>
+            <button class="btn icon-only dashboard-refresh" type="button" :disabled="dashboard.loading"
+              :aria-busy="dashboard.loading" aria-label="刷新总览" title="刷新总览" @click="loadDashboard()">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 10a8 8 0 1 0-1.2 6M20 4v6h-6" />
+              </svg>
+            </button>
+          </template>
           <RuntimeOverview
             v-if="view === 'dashboard'"
             :can-manage="canManage"
@@ -443,7 +461,7 @@ const navHint = ref(null);
 const navExpanded = ref(Boolean(readPreference('wfs:nav-expanded', true)));
 watch(navExpanded, (value) => writePreference('wfs:nav-expanded', value));
 function showNavHint(item, event) {
-  if (navExpanded.value) return;
+  if (navExpanded.value || mobileNavOpen.value) return;
   const rect = event.currentTarget.getBoundingClientRect();
   navHint.value = {
     label: item.label,
@@ -462,6 +480,12 @@ const view = ref(initialRoute.view);
 const matrixTab = ref(initialRoute.params.get('tab') || 'logs');
 const packagePid = ref('');
 const mobileNavOpen = ref(false);
+const mobileToggle = ref(null);
+function closeMobileNav() {
+  if (!mobileNavOpen.value) return;
+  mobileNavOpen.value = false;
+  mobileToggle.value?.focus();
+}
 const loginLoading = ref(false);
 const detailPid = ref('');
 const executionRunId = ref('');
@@ -889,7 +913,21 @@ onUnmounted(() => {
 <style scoped>
 .nav-unread { position: absolute; inset-block-start: 3px; inset-inline-end: 4px; padding: 1px 5px; border-radius: 10px; background: var(--brand-fill); color: var(--on-brand); font-size: 11px; }
 .topbar > .page-title { margin-inline-end: auto; }
-.topbar-tools { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.dashboard-updated { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dashboard-refresh, .sidebar-toggle { background: transparent; border-color: transparent; color: var(--muted-strong); }
+.dashboard-refresh:hover, .sidebar-toggle:hover { background: var(--panel-soft); }
+.dashboard-refresh svg, .sidebar-toggle svg, .mobile-menu svg {
+  width: 20px; height: 20px; stroke: currentColor; fill: none;
+  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dashboard-refresh[aria-busy="true"] svg { animation: spin .9s linear infinite; }
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 760px) {
+  .dashboard-updated { display: none; }
+}
+.topbar-tools { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: var(--control-height); }
 @media (max-width: 980px) {
   .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .topbar > .topbar-tools { grid-column: 2; grid-row: 1; }

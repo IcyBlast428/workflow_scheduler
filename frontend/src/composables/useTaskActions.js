@@ -1,6 +1,27 @@
 import {reactive} from 'vue';
 import {api} from '../api.js';
 import {canTrigger,callTaskTitle} from '../executionLabels.js';
+import {displayDateTime} from '../timebase.js';
+
+export function shortRequestId(id) {
+  // Scheduled requests share a prefix. Show the identifying end instead.
+  if (!id) return '—';
+  return id.length > 12 ? '…' + id.slice(-12) : id;
+}
+
+export function cancelRequestPrompt(item, kind) {
+  return {
+    title: '取消待派发请求',
+    message: `仅取消任务 ${item.task_name || item.pid} 的这一次请求，不停用调度，也不停止已运行的任务。`,
+    details: [
+      `${kind || item.kind} · 请求 ${shortRequestId(item.id)}`,
+      `最晚启动时间 ${displayDateTime(item.expires_at, '未设期限')}`,
+    ],
+    confirmText: '取消此请求',
+    danger: true,
+  };
+}
+
 export function useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,openExecution}) {
   const pendingActions=reactive({});
 
@@ -9,10 +30,11 @@ export function useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackend
     if (state === 'kill') {
       const confirmed = await requestConfirm({
         title: `强制停止任务 ${row.id}`,
-        message: '该操作会终止正在运行的任务进程，并将任务加入暂停列表。',
+        message: '将暂停后续自动调度，并请求停止该任务的全部活动实例，包括已占用名额但还未启动的实例。',
         details: [
           `任务名称：${row.name}`,
           `组名：${row.group_name || '-'}`,
+          '尚未派发的参数化执行、补跑等请求需在执行队列中另行取消。',
           '如果脚本正在写入数据，请确认它具备幂等或补偿能力。',
         ],
         confirmText: '强制停止',

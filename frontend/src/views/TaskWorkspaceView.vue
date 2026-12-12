@@ -183,7 +183,12 @@ const advancedCount = computed(() => {
 </script>
 
 <style scoped>
-.task-search{padding:12px 20px;display:grid;gap:12px}.task-search-basic{display:grid;grid-template-columns:minmax(180px,1fr) minmax(140px,.6fr) auto;gap:12px;align-items:end}.task-search label{display:grid;gap:8px}.task-search .checkbox-row{display:flex;align-items:center}.task-search-advanced{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding-top:16px;border-top:1px solid var(--line)}.search-icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2}
+.task-search { padding: var(--panel-padding) var(--panel-padding) 12px; display: grid; gap: 12px; }
+.task-search-basic { display: grid; grid-template-columns: minmax(180px,1fr) minmax(140px,.6fr) auto; gap: 12px; align-items: end; }
+.task-search label { display: grid; gap: 7px; font-size: 13px; color: var(--muted-strong); }
+.task-search .checkbox-row { display: flex; align-items: center; }
+.task-search-advanced { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.search-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }
 @media(max-width:1100px){.task-search-basic{grid-template-columns:1fr 1fr}.task-search-basic>.filter-actions{grid-column:1/-1}}
 .list-control-lane {
   display: flex;
@@ -209,8 +214,9 @@ const advancedCount = computed(() => {
   display: inline-flex;
   flex: none;
   align-items: stretch;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  padding: 2px;
+  border-radius: var(--radius);
   background: var(--panel-soft);
 }
 .task-view-switch > button {
@@ -227,7 +233,7 @@ const advancedCount = computed(() => {
   font-size: 13px;
 }
 .task-view-switch > button:not([aria-pressed="true"]):hover { color: var(--ink); background: var(--button-bg); }
-.task-view-switch > button[aria-pressed="true"] { color: var(--on-brand); background: var(--brand-fill); font-weight: 700; }
+.task-view-switch > button[aria-pressed="true"] { color: var(--brand-strong); background: var(--brand-soft); font-weight: 600; }
 .task-view-switch svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.3; }
 .density-switch {
   display: inline-flex;

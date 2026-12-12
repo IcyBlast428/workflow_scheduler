@@ -21,4 +21,17 @@ const tab=computed(()=>tabs.value.some(item=>item.id===props.selectedTab)?props.
 const visited=reactive(new Set());
 watch(tab,value=>visited.add(value),{immediate:true});
 </script>
-<style scoped>.execution-matrix-workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0}.matrix-workspace-tabs{display:flex;gap:10px;flex-wrap:wrap;padding:14px 18px}</style>
+<style scoped>
+.execution-matrix-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--page-gap); min-width: 0; }
+.matrix-workspace-tabs { display: flex; gap: 6px; padding: 6px; flex-wrap: wrap; }
+.matrix-workspace-tabs .btn {
+  min-height: 36px; padding: 6px 16px; border-color: transparent;
+  color: var(--muted-strong); background: transparent;
+}
+.matrix-workspace-tabs .btn:hover { background: var(--panel-soft); box-shadow: none; }
+.matrix-workspace-tabs .btn.primary { background: var(--brand-soft); color: var(--brand-strong); }
+@media (max-width: 560px) {
+  .matrix-workspace-tabs { gap: 2px; }
+  .matrix-workspace-tabs .btn { flex: 1; font-size: 13px; padding-inline: 3px; }
+}
+</style>

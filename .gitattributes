@@ -1,3 +1,4 @@
 *.sh text eol=lf
 *.service text eol=lf
 deploy/*.example text eol=lf
+frontend/index.html text eol=lf

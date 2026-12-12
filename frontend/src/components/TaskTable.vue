@@ -38,7 +38,7 @@
         <tr>
           <th>任务名称</th>
           <th>组名</th>
-          <th>状态</th>
+          <th>调度状态</th>
           <th>活动实例 / 上限</th>
           <th>最近结果</th>
           <th>连续 / 累计失败</th>
@@ -101,7 +101,7 @@
             }}</span>
           </td>
           <td>
-            <span class="tag" :class="row.pending ? 'brand' : 'info'"
+            <span class="tag" :class="row.pending ? 'active' : 'info'"
               >{{ row.running_instances || 0 }} /
               {{ row.max_instances || 1 }}</span
             >
@@ -204,8 +204,8 @@ function stateClass(row) {
   }
   const map = {
     true: 'success',
-    false: row.schedule_enabled ? 'info' : 'warning',
-    pause: 'warning',
+    false: row.schedule_enabled || props.view !== 'grid' ? 'info' : 'warning',
+    pause: props.view === 'grid' ? 'warning' : 'info',
     kill: 'info',
     error: 'danger',
   };
@@ -228,6 +228,9 @@ function gridScheduleState(row) {
 :global(html:has(.task-table-wrap)) { scrollbar-gutter: stable; }
 .task-table.hide-group .col-group,.task-table.hide-group tr>:nth-child(2),.task-table.hide-pending .col-pending,.task-table.hide-pending tr>:nth-child(4),.task-table.hide-failed .col-failed,.task-table.hide-failed tr>:nth-child(6){display:none}
 .task-table.hide-group.hide-pending.hide-failed { min-width: 720px; }
+.task-table :deep(.run-once) { color: var(--brand-strong); background: var(--accent-soft); border-color: transparent; gap: 4px; }
+.task-table :deep(.run-once:hover:not(:disabled)) { border-color: var(--brand); }
+.task-grid :deep(.run-once svg) { display: none; }
 .task-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .task-title-line > .task-name-link { flex: 0 1 auto; max-width: 100%; }
 .task-compact-tags {
