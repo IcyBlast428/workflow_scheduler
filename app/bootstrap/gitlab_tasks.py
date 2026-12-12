@@ -391,6 +391,11 @@ def recover(identifier, actor):
         record = packages.task(owner['pid'])
         if record['revision'] != owner['revision'] or record.get('pending'):
             raise packages.PackageError('原任务状态已变化，请刷新后重试。', 409)
+        # 先验证替换后的完整绑定集合，避免因数量或目录冲突误停原任务。
+        bindings = [binding for binding in config['tasks']
+                    if binding['pid'] != record['pid'] and binding['path'] != item['path']]
+        bindings.append(dict(pid=record['pid'], path=item['path'], commit=''))
+        bindings = updates.validate_bindings(bindings)
         if record.get('deleted_at'):
             record = packages.recycle(record['pid'], record['revision'], actor, restore=True)
         else:
@@ -398,8 +403,5 @@ def recover(identifier, actor):
             if scheduler.get_job(record['pid']):
                 scheduler.remove_job(record['pid'])
             record = packages._write_task(record, expected=record['revision'])
-        bindings = [binding for binding in config['tasks']
-                    if binding['pid'] != record['pid'] and binding['path'] != item['path']]
-        bindings.append(dict(pid=record['pid'], path=item['path'], commit=''))
         updates.save_configuration({**config, 'tasks': bindings})
         return record

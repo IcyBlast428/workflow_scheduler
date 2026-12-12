@@ -71,6 +71,25 @@ def _paths(value):
         raise GitLabError('目录规则需要 1 至 20 项。')
     return list(dict.fromkeys((_path(path) for path in value)))
 
+def validate_bindings(bindings):
+    if not isinstance(bindings, list) or len(bindings) > 100:
+        raise GitLabError('最多绑定 100 个任务。')
+    tasks = []
+    for item in bindings:
+        if not isinstance(item, dict):
+            raise GitLabError('任务绑定格式无效。')
+        pid = _text(item.get('pid', ''), '任务编号')
+        if not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,199}', pid):
+            raise GitLabError('请为目录选择有效任务编号。')
+        commit = _text(item.get('commit', ''), '任务已发布提交', 64)
+        if commit and (not SHA.fullmatch(commit)):
+            raise GitLabError('任务基线需要完整 Git 提交 SHA。')
+        path = _path(item.get('path', ''))
+        if any((t['pid'] == pid or _under(path, t['path']) or _under(t['path'], path) for t in tasks)):
+            raise GitLabError('任务编号和绑定目录不能重复或互相包含。')
+        tasks.append(dict(pid=pid, path=path, commit=commit))
+    return tasks
+
 def save_configuration(form):
     with store() as db:
         db.execute('BEGIN')
@@ -111,23 +130,7 @@ def save_configuration(form):
         value['platform_commit'] = _text(value['platform_commit'], '平台已部署提交', 64)
         if value['platform_commit'] and (not SHA.fullmatch(value['platform_commit'])):
             raise GitLabError('平台基线需要完整 Git 提交 SHA。')
-        if not isinstance(value['tasks'], list) or len(value['tasks']) > 100:
-            raise GitLabError('最多绑定 100 个任务。')
-        tasks = []
-        for item in value['tasks']:
-            if not isinstance(item, dict):
-                raise GitLabError('任务绑定格式无效。')
-            pid = _text(item.get('pid', ''), '任务编号')
-            if not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,199}', pid):
-                raise GitLabError('请为目录选择有效任务编号。')
-            commit = _text(item.get('commit', ''), '任务已发布提交', 64)
-            if commit and (not SHA.fullmatch(commit)):
-                raise GitLabError('任务基线需要完整 Git 提交 SHA。')
-            path = _path(item.get('path', ''))
-            if any((t['pid'] == pid or _under(path, t['path']) or _under(t['path'], path) for t in tasks)):
-                raise GitLabError('任务编号和绑定目录不能重复或互相包含。')
-            tasks.append(dict(pid=pid, path=path, commit=commit))
-        value['tasks'] = tasks
+        value['tasks'] = validate_bindings(value['tasks'])
         revision = previous['revision'] + 1
         value['revision'] = revision
         db.replace('configuration', ('id', 'revision', 'payload'), (1, revision, _cipher().encrypt(json.dumps(value).encode())))

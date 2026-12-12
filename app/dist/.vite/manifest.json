@@ -1,6 +1,24 @@
 {
-  "_DatabaseUsageExamples-BPsPUp3n.js": {
-    "file": "static/DatabaseUsageExamples-BPsPUp3n.js",
+  "_CodeDiff-CEfCQMX3.css": {
+    "file": "static/CodeDiff-CEfCQMX3.css",
+    "src": "_CodeDiff-CEfCQMX3.css"
+  },
+  "_CodeDiff-DATuAXXv.js": {
+    "file": "static/CodeDiff-DATuAXXv.js",
+    "name": "CodeDiff",
+    "imports": [
+      "index.html"
+    ],
+    "css": [
+      "static/CodeDiff-CEfCQMX3.css"
+    ]
+  },
+  "_DatabaseUsageExamples-DxtE8cro.css": {
+    "file": "static/DatabaseUsageExamples-DxtE8cro.css",
+    "src": "_DatabaseUsageExamples-DxtE8cro.css"
+  },
+  "_DatabaseUsageExamples-zWAW9n2e.js": {
+    "file": "static/DatabaseUsageExamples-zWAW9n2e.js",
     "name": "DatabaseUsageExamples",
     "imports": [
       "index.html"
@@ -9,12 +27,8 @@
       "static/DatabaseUsageExamples-DxtE8cro.css"
     ]
   },
-  "_DatabaseUsageExamples-DxtE8cro.css": {
-    "file": "static/DatabaseUsageExamples-DxtE8cro.css",
-    "src": "_DatabaseUsageExamples-DxtE8cro.css"
-  },
   "index.html": {
-    "file": "static/index-DDP-UnZk.js",
+    "file": "static/index-VyfeJdBt.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -27,24 +41,24 @@
       "src/components/ExecutionMatrixWorkspace.vue"
     ],
     "css": [
-      "static/index--wayULWy.css"
+      "static/index-CXyyK1u-.css"
     ]
   },
   "src/components/AdminPanel.vue": {
-    "file": "static/AdminPanel-DKcv301a.js",
+    "file": "static/AdminPanel-B7THsD_4.js",
     "name": "AdminPanel",
     "src": "src/components/AdminPanel.vue",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_DatabaseUsageExamples-BPsPUp3n.js"
+      "_DatabaseUsageExamples-zWAW9n2e.js"
     ],
     "css": [
       "static/AdminPanel-C9n9oR4w.css"
     ]
   },
   "src/components/ExecutionMatrixWorkspace.vue": {
-    "file": "static/ExecutionMatrixWorkspace-B01pkXey.js",
+    "file": "static/ExecutionMatrixWorkspace-BSwSpkup.js",
     "name": "ExecutionMatrixWorkspace",
     "src": "src/components/ExecutionMatrixWorkspace.vue",
     "isDynamicEntry": true,
@@ -56,19 +70,20 @@
     ]
   },
   "src/components/GitlabUpdates.vue": {
-    "file": "static/GitlabUpdates-DGkbEXae.js",
+    "file": "static/GitlabUpdates-1KwFvruH.js",
     "name": "GitlabUpdates",
     "src": "src/components/GitlabUpdates.vue",
     "isDynamicEntry": true,
     "imports": [
-      "index.html"
+      "index.html",
+      "_CodeDiff-DATuAXXv.js"
     ],
     "css": [
-      "static/GitlabUpdates-BGBXmfoM.css"
+      "static/GitlabUpdates-DdXZAcWT.css"
     ]
   },
   "src/components/TaskDetailDialog.vue": {
-    "file": "static/TaskDetailDialog-DCBIxWUZ.js",
+    "file": "static/TaskDetailDialog-DtwTTnv0.js",
     "name": "TaskDetailDialog",
     "src": "src/components/TaskDetailDialog.vue",
     "isDynamicEntry": true,
@@ -83,20 +98,20 @@
     ]
   },
   "src/components/TaskExamples.vue": {
-    "file": "static/TaskExamples-N13nG45B.js",
+    "file": "static/TaskExamples-B3QBy2QL.js",
     "name": "TaskExamples",
     "src": "src/components/TaskExamples.vue",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_DatabaseUsageExamples-BPsPUp3n.js"
+      "_DatabaseUsageExamples-zWAW9n2e.js"
     ],
     "css": [
       "static/TaskExamples-ZCwLV9o9.css"
     ]
   },
   "src/components/TaskOperations.vue": {
-    "file": "static/TaskOperations-Dkj8bozz.js",
+    "file": "static/TaskOperations-B2VzvofA.js",
     "name": "TaskOperations",
     "src": "src/components/TaskOperations.vue",
     "isDynamicEntry": true,
@@ -108,18 +123,19 @@
     ]
   },
   "src/components/TaskReleaseDialog.vue": {
-    "file": "static/TaskReleaseDialog--tXwBYB4.js",
+    "file": "static/TaskReleaseDialog-UY1r2V2h.js",
     "name": "TaskReleaseDialog",
     "src": "src/components/TaskReleaseDialog.vue",
     "isDynamicEntry": true,
     "imports": [
-      "index.html"
+      "index.html",
+      "_CodeDiff-DATuAXXv.js"
     ],
     "dynamicImports": [
       "src/components/TaskOperations.vue"
     ],
     "css": [
-      "static/TaskReleaseDialog-CQWnuQdo.css"
+      "static/TaskReleaseDialog-4vn-V_ol.css"
     ]
   }
 }

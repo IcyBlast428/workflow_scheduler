@@ -77,6 +77,13 @@ npm.cmd run dev
 - 运行中的日志按字节继续读取，向上滚动后会提示新输出。点击“暂停刷新”可固定当前内容，点击“继续刷新”从上次读取的位置接着显示。暂停刷新不会暂停任务。在线日志保留最近 256 KiB 阅读缓冲，可通过分段导航查看更早的输出。
 - 已结束的正式执行可在“历史对比”中选择同一任务的近期记录。优先选用故障证据中的同版本成功记录，其次选择较早的成功执行。对比只使用已有执行列表或按需查询最近 50 条记录。试运行和仅保留日志的旧记录不参与对比，缺失值不推断为差异。
 
+### 代码更新与版本发布
+
+- “待审查任务”先按任务名、编号或目录搜索全部可见任务，再按变更类型筛选，每页显示 10 项。可直接跳到指定页。“受阻”用于查找暂时无法操作的任务。
+- 管理员可查看待合并分支和版本差异，按新旧路径搜索文件。差异按每段 400 行显示，可跨段跳到上、下一处改动。对已截断的文件，增删行统计只涵盖已收到的内容。
+- 在任务版本页按版本号、操作人或发布说明检索，选择版本后与当前已发布版本比较。发布或回滚前检查目标版本、入口与依赖。操作成功后如果刷新失败，可单独重试读取状态。
+- 手工目录绑定每页 10 项，保存时校验全部页面。100 项上限只适用于手工绑定。自动发现的新任务不占用手工绑定名额。
+
 ### 回归检查
 
 修改公共样式后，分别检查亮色、深色、宽屏和窄屏。项目的 Playwright 默认配置通过临时服务和隔离测试数据验证页面，需要先构建前端。
@@ -84,6 +91,8 @@ npm.cmd run dev
 ```powershell
 npm.cmd test
 npm.cmd run build
+npx.cmd playwright test tests/hundred-tasks.spec.js tests/code-updates-workspace.spec.js tests/release-experience.spec.js
+npm.cmd run test:e2e:gitlab
 npx.cmd playwright test tests/matrix-workspace.spec.js tests/matrix-scale.spec.js tests/recent-interactions.spec.js tests/timeline-interactions.spec.js
 npx.cmd playwright test tests/log-filter-layout.spec.js tests/execution-layout.spec.js tests/execution-prefetch.spec.js tests/execution-comparison.spec.js tests/failure-evidence.spec.js
 npx.cmd playwright test tests/dialog-layout.spec.js tests/task-description.spec.js tests/schedule-recovery.spec.js

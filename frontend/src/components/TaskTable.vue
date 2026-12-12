@@ -398,6 +398,18 @@ input:enabled { cursor: pointer; }
   line-height: 18px;
   white-space: nowrap;
 }
+/* 在侧栏展开或平板宽度下，给固定操作列留足空间，让日期和时间分行。 */
+.task-table-wrap { container: task-list / inline-size; }
+@container task-list (min-width: 600px) and (max-width: 1039px) {
+  .task-table { min-width: 100%; }
+  .task-table th, .task-table td { padding-inline: 8px; }
+  .task-table .col-name { width: 164px; }
+  .task-table .col-group { width: 72px; }
+  .task-table .col-result { width: 90px; }
+  .task-table .col-next { width: 94px; }
+  .task-table .col-actions { width: 208px; }
+  .task-table .next-run-value { white-space: normal; }
+}
 @media (max-width: 560px) {
   .task-table.hide-group.hide-pending.hide-failed { min-width: 0; }
   .task-table thead:has(input) { display: block; }
