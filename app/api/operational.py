@@ -111,14 +111,74 @@ def connection_action():
     audit('connection_' + form.get('action', ''), form.get('id', ''))
     return success_msg({'message': '连接状态已更新，下次建立连接时生效。'})
 
+_RESOLVED = ('resolved_sent', 'resolved_not_sent', 'resolved_manual')
+_NOTIFICATION_STATUSES = ('unknown', 'failed', 'pending', 'sending') + _RESOLVED
+
+
+def _notification_queue():
+    from app.bootstrap.database import GaussDB
+    from app.bootstrap import admission
+    status = request.args.get('status', '')
+    pid = request.args.get('pid', '')
+    query = request.args.get('query', '')
+    if len(query) > 200 or len(pid) > 200:
+        raise ValueError('搜索条件过长。')
+    statuses = _NOTIFICATION_STATUSES
+    if status == 'resolved':
+        statuses = _RESOLVED
+    elif status:
+        if status not in _NOTIFICATION_STATUSES:
+            raise ValueError('未知通知状态。')
+        statuses = (status,)
+    where = ' WHERE status IN (' + ','.join('?' for _ in statuses) + ')'
+    params = list(statuses)
+    if pid:
+        where += ' AND pid=?'
+        params.append(pid)
+    if query:
+        where += ' AND POSITION(LOWER(?) IN LOWER(pid))>0'
+        params.append(query)
+
+    paged = 'page' in request.args
+    try:
+        page = int(request.args.get('page', '1'))
+    except ValueError:
+        raise ValueError('通知页码无效。') from None
+    size = 10 if paged else 100
+    with GaussDB() as db:
+        if paged:
+            total = db.execute_query_sql('SELECT COUNT(*) FROM wfs_notifications' + where, params=tuple(params))[0][0]
+            page = max(1, min(page, (total + size - 1) // size))
+        rows = db.execute_query_sql(
+            'SELECT id,pid,channel,status,message,created_at FROM wfs_notifications' + where +
+            " ORDER BY CASE WHEN status IN ('unknown','failed','pending','sending') THEN 0 ELSE 1 END,"
+            'created_at DESC,id DESC LIMIT ? OFFSET ?',
+            params=(*params, size, (page - 1) * size), return_json=True)
+    # Only manual decisions have a receipt. Fetch the visible ones in one bounded read.
+    keys = tuple('notification:' + row['id'] for row in rows if row['status'] in _RESOLVED)
+    resolutions = {}
+    if keys:
+        with admission.store() as store:
+            placeholders = ','.join('?' for _ in keys)
+            for key, raw in store.execute(f'SELECT key,payload FROM settings WHERE key IN ({placeholders})', keys):
+                value = json.loads(raw)
+                if not isinstance(value, dict):
+                    continue
+                resolutions[key] = {field: value[field] for field in ('transport_status', 'outcome', 'note', 'actor', 'at')
+                                    if field in value}
+    items = [{**row, 'created_at': str(row['created_at']), 'resolution': resolutions.get('notification:' + row['id'], {})}
+             for row in rows]
+    if not paged:
+        return items
+    return dict(items=items, total=total, page=page, page_size=size)
+
+
 @blueprint.route('/api/admin/operational/notifications', methods=['GET', 'POST'])
 def notification_resolution():
     from app.bootstrap.database import GaussDB
     from app.bootstrap import admission
     if request.method == 'GET':
-        with GaussDB() as db:
-            rows = db.execute_query_sql("SELECT id,pid,channel,status,message,created_at FROM wfs_notifications WHERE status IN ('unknown','failed','pending','sending','resolved_sent','resolved_not_sent','resolved_manual') ORDER BY CASE WHEN status IN ('unknown','failed','pending','sending') THEN 0 ELSE 1 END,created_at DESC LIMIT 100", return_json=True)
-        return success_msg([{**r, 'created_at': str(r['created_at']), 'resolution': admission.policy('notification:' + r['id'], {})} for r in rows])
+        return success_msg(_notification_queue())
     form = request.get_json(silent=True) or {}
     identifier = form.get('id', '')
     note = form.get('note', '')
@@ -186,7 +246,8 @@ def isolation_probe():
 @blueprint.get('/api/admin/operational/dispatch')
 def dispatch_status():
     value = requests.queue_status(request.args.get('status', ''), request.args.get('query', ''),
-                                  int(request.args.get('page', '1')), include_names=True)
+                                  int(request.args.get('page', '1')), include_names=True,
+                                  pid=request.args.get('pid', ''))
     if request.args.get('capacity') == '1':
         from app.bootstrap.runtime_metrics import capacity_snapshot
         from app.bootstrap.snapshot_cache import cached

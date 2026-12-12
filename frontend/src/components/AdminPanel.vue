@@ -22,11 +22,20 @@
       </div>
       <p class="runtime-meta">上次维护：{{ (runtime.maintenance?.maintenance?.completed_at || '-').split('.')[0] }}</p>
       <p v-if="runtime.journal?.oldest_pending" class="runtime-meta">最早待补写：{{ runtime.journal.oldest_pending }}</p>
-      <div class="runtime-alerts"><span class="tag info">待发告警 {{ runtime.alerts?.pending || 0 }}</span><span class="tag warning">待核对 {{ runtime.alerts?.unknown || 0 }}</span><span class="tag danger">发送失败 {{ runtime.alerts?.failed || 0 }}</span></div>
+      <div class="runtime-alerts" role="group" aria-label="按状态查看通知">
+        <button v-for="item in alertLinks" :key="item.status" type="button" class="btn" @click="showAlerts(item.status)">
+          <span :class="['tag',item.tone]">{{ item.label }}</span>
+          <strong>{{ runtime.alerts ? (runtime.alerts[item.status] ?? 0) : '—' }}</strong>
+          <span aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="btn" @click="showAlerts('')">查看通知记录</button>
+      </div>
       <p v-if="runtimeError" class="inline-alert warning" role="status">性能状态更新失败：{{ runtimeError }}。保留上次结果，稍后自动重试。</p>
       <RuntimeDiagnostics :runtime="runtime" />
     </section>
-    <OperationalWorkbench v-show="['runtime','release','storage'].includes(section)" :section="section" />
+    <OperationalWorkbench v-show="['runtime','release','storage'].includes(section)" :section="section"
+      :alert-filter="alertFilter" @investigate="$emit('investigate',$event)" @filter-change="saveAlertFilter"
+      @notifications-changed="refreshNotifications" />
     <VersionStorage v-show="section==='storage'" />
     <TaskAccessEditor v-show="section==='accounts'" :confirm="confirm" />
     <section v-show="section==='accounts'" class="admin-section" aria-labelledby="accounts-heading">
@@ -60,7 +69,30 @@ import PackageRepositorySettings from './PackageRepositorySettings.vue';
 import LogStorage from './LogStorage.vue';
 import HistoryStoragePolicy from './HistoryStoragePolicy.vue';
 import { useUnsavedChanges } from '../composables/useUnsavedChanges';
+import { readFilter, filterValues } from '../investigationRoutes.js';
+import { routeHash } from '../routeLocation.js';
 const props = defineProps({ confirm: { type: Function, required: true } });
+defineEmits(['investigate']);
+const alertLinks = [
+  { status: 'pending', label: '待发告警', tone: 'info' },
+  { status: 'unknown', label: '待核对', tone: 'warning' },
+  { status: 'failed', label: '发送失败', tone: 'danger' },
+];
+const alertFilter = ref(null);
+function saveAlertFilter(filter) {
+  if (section.value !== 'runtime' || !location.hash.startsWith('#admin')) return;
+  const hash = routeHash('admin', { section: 'runtime', panel: 'alerts', ...filterValues(filter) });
+  history.replaceState(history.state, '', hash);
+}
+function showAlerts(status) {
+  alertFilter.value = { pid: '', query: '', status, page: 1 };
+  saveAlertFilter(alertFilter.value);
+}
+async function refreshNotifications() {
+  // A pending read may still contain counts from before the write.
+  if (runtimePending) await runtimePending;
+  if (alive && section.value === 'runtime') loadRuntime();
+}
 const groups=[{id:'operations',label:'运行与发布',sections:[{id:'runtime',label:'运行策略'},{id:'release',label:'发布设置'}]},{id:'connections',label:'连接与依赖',sections:[{id:'connections',label:'数据库连接'},{id:'repository',label:'依赖仓库'},{id:'ai-models',label:'AI 模型'}]},{id:'accounts',label:'账户与权限',sections:[{id:'accounts',label:'账户权限'}]},{id:'storage',label:'审计与存储',sections:[{id:'audit',label:'审计记录'},{id:'storage',label:'存储清理与备份'}]}];
 const sections=groups.flatMap(item=>item.sections);
 const visited=reactive(new Set());
@@ -70,8 +102,11 @@ function readSection() {
   const [route, query] = location.hash.slice(1).split('?');
   // Keep the current section while the app confirms navigation outside settings.
   if (!['admin', 'connections', 'repository'].includes(route)) return;
-  const id = route === 'admin' ? new URLSearchParams(query).get('section') : route;
+  const params = new URLSearchParams(query);
+  const id = route === 'admin' ? params.get('section') : route;
   section.value = sections.some(item => item.id === id) ? id : 'runtime';
+  alertFilter.value = section.value === 'runtime' && params.get('panel') === 'alerts'
+    ? readFilter(params, 'alerts') : null;
   visited.add(section.value);
 }
 function selectSection(id){section.value=id;visited.add(id);history.replaceState(null,'',location.pathname+'#admin?section='+id);}
@@ -149,4 +184,7 @@ async function save() {
 .settings-nav .btn, .settings-refresh { min-height: 40px; }
 .settings-refresh { margin-inline-start: auto; }
 .runtime-status h3 { margin: 0 0 12px; }
+.runtime-alerts .btn { gap: 8px; padding: 5px 9px; min-height: 38px; }
+.runtime-alerts strong { font-variant-numeric: tabular-nums; }
+.runtime-alerts [aria-hidden] { color: var(--muted); font-size: 18px; }
 </style>

@@ -65,12 +65,30 @@ def _build_task_log_filters(pid=None, taskstate=None, datetimeval=None, taskname
         params.extend([datetimeval[0], datetimeval[1]])
     return (clauses, params)
 
-def _build_system_log_filters(systemids=None, datetimeval=None):
+# These are the listener's event markers. Keep unfamiliar/legacy messages as
+# "other" and use the same classification for filtering and display.
+_SYSTEM_EVENT_KIND = """CASE
+    WHEN system_info = 'APScheduler EVENT_JOB_MISSED' THEN 'missed'
+    WHEN system_info = 'APScheduler EVENT_JOB_ERROR' THEN 'error'
+    WHEN system_info LIKE 'Execution of job:%maximum number of running instances%' THEN 'concurrency'
+    ELSE 'other' END"""
+
+def _build_system_log_filters(systemids=None, datetimeval=None, *, include_manual=False, kind=''):
     clauses = []
     params = []
-    if systemids:
+    if systemids and include_manual:
+        # Manual jobs have a per-request UUID. Do not match similarly named tasks
+        # or let a literal underscore in the task ID become a wildcard.
+        clauses.append("(pid = ? OR (LEFT(pid, -32) = ? AND RIGHT(pid, 32) ~ '^[0-9a-f]{32}$'))")
+        params.extend([systemids, 'manual_' + systemids + '_'])
+    elif systemids:
         clauses.append('pid = ?')
         params.append(systemids)
+    if kind:
+        if kind not in ('missed', 'error', 'concurrency', 'other'):
+            raise ValueError('未知的平台事件类型。')
+        clauses.append(_SYSTEM_EVENT_KIND + ' = ?')
+        params.append(kind)
     if datetimeval and len(datetimeval) >= 2:
         clauses.append('datetime_info >= ?')
         clauses.append('datetime_info <= ?')
@@ -664,18 +682,23 @@ class TaskLogs(Resource):
 class SystemLogs(Resource):
 
     def todict(self, data):
-        return {'id': data[0], 'name': data[1], 'systeminfo': data[2], 'datetime': f'{data[3]}'}
+        return {'id': data[0], 'name': data[1], 'systeminfo': data[2], 'datetime': f'{data[3]}',
+                'logid': data[4], 'kind': data[5]}
 
     def post(self):
         current_page, pagesize = _get_page_args()
         systemids = request.args.get('systemids')
         datetimeval = request.args.getlist('datetimeval[]')
         try:
-            clauses, params = _build_system_log_filters(systemids=systemids, datetimeval=datetimeval)
+            clauses, params = _build_system_log_filters(
+                systemids, datetimeval, include_manual=request.args.get('include_manual') == '1',
+                kind=request.args.get('kind', ''))
             where_sql = ''
             if clauses:
                 where_sql = ' AND ' + ' AND '.join(clauses)
-            sql = 'SELECT pid, taskname, system_info, datetime_info\nFROM wfs_schedule_history\nWHERE 1=1{} ORDER BY datetime_info DESC LIMIT ? OFFSET ?'.format(where_sql)
+            sql = f"""SELECT pid, taskname, system_info, datetime_info, id, {_SYSTEM_EVENT_KIND}
+                      FROM wfs_schedule_history
+                      WHERE 1=1{where_sql} ORDER BY datetime_info DESC, id DESC LIMIT ? OFFSET ?"""
             limit = pagesize + 1
             offset = (current_page - 1) * pagesize
             with GaussDB() as db:
@@ -684,6 +707,8 @@ class SystemLogs(Resource):
             val = rows[:pagesize]
             data = {'total': _approx_total(current_page, pagesize, len(val), has_more), 'has_more': has_more, 'total_exact': False, 'data': list(map(self.todict, val))}
             return success_msg(data)
+        except ValueError as err:
+            return (error_msg(str(err)), 400)
         except Exception as err:
             return error_msg(str(err))
 

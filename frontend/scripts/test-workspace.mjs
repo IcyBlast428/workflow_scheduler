@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { mergeMatrixSnapshot, mergeRecentSnapshot, matrixQuery, matrixViewMode, readPreference, writePreference } from '../src/workspacePreferences.js';
 import { emptyExecutionLog } from '../src/executionLabels.js';
+import { readRoute } from '../src/routeLocation.js';
+import { investigationHash, readEventFilter, readFilter, validDay } from '../src/investigationRoutes.js';
 const store=new Map();globalThis.localStorage={getItem:key=>store.get(key),setItem:(key,value)=>store.set(key,value)};
 writePreference('alice',{favorites:['one']});writePreference('bob',{favorites:['two']});
 assert.deepEqual(readPreference('alice',{}).favorites,['one']);
@@ -30,4 +32,16 @@ assert.equal(matrixViewMode('3d',390),'3d');
 assert.equal(matrixViewMode('invalid',390),'2d');
 assert.equal(emptyExecutionLog('success'),'本次执行没有日志输出。');
 assert.equal(emptyExecutionLog('running'),'等待任务输出…');
+// UTC 16:00 is already the next business day. A task filter must not open a drawer.
+const eventRoute = readRoute(investigationHash({ target:'events', pid:'job_1', at:'2026-12-08T16:00:00Z' }));
+assert.equal(eventRoute.view, 'systemLogs');
+assert.equal(eventRoute.pid, '');
+assert.deepEqual(readEventFilter(eventRoute.params), {
+  systemids:'job_1', startDate:'2026-12-09', endDate:'2026-12-09', currentPage:1, pagesize:10, kind:'',
+});
+assert.equal(validDay('2026-02-29'), false);
+const alertRoute = readRoute(investigationHash({ target:'alerts', pid:'job_1', status:'unknown' }));
+assert.deepEqual(readFilter(alertRoute.params, 'alerts'), { pid:'job_1', status:'', query:'', page:1 });
+assert.equal(readFilter(new URLSearchParams('status=resolved&page=-3'), 'queue').status, '');
+assert.equal(readFilter(new URLSearchParams('page=-3'), 'queue').page, 1);
 console.log('Workspace preferences, delta reconciliation and midnight follow checks passed');

@@ -281,12 +281,12 @@ def _dispatch(now):
         with admission.store() as db:
             db.execute("UPDATE work_requests SET status=?,run_id=?,message=? WHERE id=? AND status='dispatching'", (status, run_id, message, identifier))
 
-def queue_status(status='', query='', page=1, include_names=False):
+def queue_status(status='', query='', page=1, include_names=False, pid=''):
     from app.bootstrap import dispatch_control
     valid = {'pending', 'dispatching', 'accepted', 'expired', 'rejected', 'unknown', 'reviewed', 'cancelled'}
     if status and status not in valid:
         raise ValueError('未知队列状态。')
-    if not isinstance(query, str) or len(query) > 200:
+    if not isinstance(query, str) or len(query) > 200 or not isinstance(pid, str) or len(pid) > 200:
         raise ValueError('搜索条件过长。')
     if type(page) is not int or not 1 <= page <= 100000:
         raise ValueError('队列页码无效。')
@@ -299,6 +299,9 @@ def queue_status(status='', query='', page=1, include_names=False):
     if status:
         clauses.append('status=?')
         params.append(status)
+    if pid:
+        clauses.append('pid=?')
+        params.append(pid)
     if query:
         matches = [pid for pid, name in names.items() if query.casefold() in name.casefold()]
         clauses.append('(POSITION(LOWER(?) IN LOWER(pid))>0'+(' OR pid IN ('+','.join('?' for _ in matches)+')' if matches else '')+')')

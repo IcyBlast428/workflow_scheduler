@@ -76,9 +76,11 @@ await task.submit('backfill');
 assert.equal(prompts.length, 2);
 assert.equal(submitted.length, 2);
 
-const item = {pid, kind: 'scheduled', id: 'schedule_1234567890abcdef', expires_at: '2025-01-02 03:04:05'};
+const item = {pid, kind: 'scheduled', status: 'pending', id: 'schedule_1234567890abcdef', expires_at: '2025-01-02 03:04:05'};
 const queue = await setup(Queue, {active: false});
 approve = false;
+await queue.cancel({...item, status: 'accepted'});
+assert.equal(prompts.length, 2, 'An already dispatched request cannot be cancelled');
 await queue.cancel(item);
 assert.deepEqual(prompts.at(-1), cancelRequestPrompt(item, '自动计划'));
 assert.match(prompts.at(-1).details.join(), /自动计划.*567890abcdef.*2025-01-02 03:04:05/);

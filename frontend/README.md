@@ -84,6 +84,13 @@ npm.cmd run dev
 - 在任务版本页按版本号、操作人或发布说明检索，选择版本后与当前已发布版本比较。发布或回滚前检查目标版本、入口与依赖。操作成功后如果刷新失败，可单独重试读取状态。
 - 手工目录绑定每页 10 项，保存时校验全部页面。100 项上限只适用于手工绑定。自动发现的新任务不占用手工绑定名额。
 
+### 队列、通知与平台事件
+
+- 在总览打开“待处理”，从通知和派发问题跳到对应状态。队列顶部的数字是全局统计，列表会另行显示筛选后的请求数。等待超时与未接收的数字统计最近 24 小时创建的请求，列表可查保留期内的记录。
+- “关联排查”使用精确任务编号。进入平台事件或执行记录时按来源记录的业务日期查找，当天跨零点的执行可手动扩展时间范围。队列和通知按编号跨日期查找。用浏览器返回可恢复来源列表的筛选和页码。
+- “平台事件”可按任务 ID、类型或起止日期筛选。手动请求保留原调度编号，也可按所属任务查找。日期范围包含结束日全天。未提交的条件不会影响翻页或刷新。
+- “通知核对”每页显示 10 条，先在服务端按条件筛选。旧版接口只返回前 100 条，页面会标明范围。保存前需主动选择结果并填写核对依据，刷新或翻页保留本次编辑的草稿。保存结果不明时，先刷新核实。核对不会重发通知。
+
 ### 回归检查
 
 修改公共样式后，分别检查亮色、深色、宽屏和窄屏。项目的 Playwright 默认配置通过临时服务和隔离测试数据验证页面，需要先构建前端。
@@ -91,6 +98,7 @@ npm.cmd run dev
 ```powershell
 npm.cmd test
 npm.cmd run build
+npx.cmd playwright test tests/incident-navigation.spec.js tests/notification-experience.spec.js tests/queue-experience.spec.js tests/dispatch-review.spec.js
 npx.cmd playwright test tests/hundred-tasks.spec.js tests/code-updates-workspace.spec.js tests/release-experience.spec.js
 npm.cmd run test:e2e:gitlab
 npx.cmd playwright test tests/matrix-workspace.spec.js tests/matrix-scale.spec.js tests/recent-interactions.spec.js tests/timeline-interactions.spec.js

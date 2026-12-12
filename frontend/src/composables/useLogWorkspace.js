@@ -28,13 +28,11 @@ export function useLogWorkspace({
   handleRequestFailure,
   syncRoute,
 }) {
-  let taskLogRequestSerial = 0,
-    systemLogRequestSerial = 0;
+  let taskLogRequestSerial = 0;
   let requestedTaskQuery = null;
   const matrixLogRange = ref([]);
   onScopeDispose(() => {
     taskLogRequestSerial++;
-    systemLogRequestSerial++;
   });
   const defaultFilters = defaultTaskLogFilters();
   const taskLogs = reactive({
@@ -60,21 +58,6 @@ export function useLogWorkspace({
     },
     params: {
       ...defaultFilters,
-      currentPage: 1,
-      pagesize: 10,
-    },
-  });
-  const systemLogs = reactive({
-    hasMore: false,
-    loading: false,
-    error: '',
-    rows: [],
-    total: 0,
-    ids: [],
-    params: {
-      systemids: '',
-      startDate: '',
-      endDate: '',
       currentPage: 1,
       pagesize: 10,
     },
@@ -228,77 +211,14 @@ export function useLogWorkspace({
     return loadTaskLogs(true);
   }
 
-  function systemLogQueryParams() {
-    return {
-      systemids: systemLogs.params.systemids,
-      datetimeval: buildDateRange(systemLogs.params),
-      currentPage: systemLogs.params.currentPage,
-      pagesize: systemLogs.params.pagesize,
-    };
-  }
-
-  async function loadSystemLogs(resetPage = false) {
-    const serial = ++systemLogRequestSerial;
-    if (resetPage) {
-      systemLogs.params.currentPage = 1;
-    }
-    systemLogs.loading = true;
-    systemLogs.error = '';
-    try {
-      const data = await api.systemLogs(systemLogQueryParams());
-      if (serial !== systemLogRequestSerial) return;
-      markBackendHealthy();
-      systemLogs.rows = data.data || [];
-      systemLogs.total = data.total || 0;
-      systemLogs.hasMore = Boolean(data.has_more);
-    } catch (error) {
-      if (serial !== systemLogRequestSerial) return;
-      await handleRequestFailure(error, { state: systemLogs });
-    } finally {
-      if (serial === systemLogRequestSerial) systemLogs.loading = false;
-    }
-  }
-
-  async function loadSystemIds() {
-    try {
-      systemLogs.ids = await api.systemIds();
-      markBackendHealthy();
-    } catch (error) {
-      await handleRequestFailure(error, { toastTitle: '平台事件 ID 加载失败' });
-    }
-  }
-
-  function resetSystemLogFilters() {
-    systemLogs.params.systemids = '';
-    systemLogs.params.startDate = '';
-    systemLogs.params.endDate = '';
-    loadSystemLogs(true);
-  }
-
-  function setSystemLogPage(page) {
-    systemLogs.params.currentPage = page;
-    loadSystemLogs();
-  }
-
-  function setSystemLogPageSize(size) {
-    systemLogs.params.pagesize = size;
-    systemLogs.params.currentPage = 1;
-    loadSystemLogs();
-  }
   return {
     taskLogs,
     applyTaskLogRoute,
-    systemLogs,
     matrixLogRange,
     loadTaskLogs,
     resetTaskLogFilters,
     searchTaskLogs,
     setTaskLogPage,
     setTaskLogPageSize,
-    loadSystemLogs,
-    loadSystemIds,
-    resetSystemLogFilters,
-    setSystemLogPage,
-    setSystemLogPageSize,
   };
 }

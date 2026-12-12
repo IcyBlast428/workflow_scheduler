@@ -35,6 +35,42 @@ class HistoryTests(unittest.TestCase):
     def query(self, **kwargs):
         return self.client.post('/api/taskinfo/taskLogs', headers=self.headers, query_string={'taskid':self.pid, **kwargs})
 
+    def test_platform_events_filter_before_paging_and_keep_manual_jobs_distinct(self):
+        pid = self.pid + '_01'
+        manual = 'manual_' + pid + '_' + uuid.uuid4().hex
+        rows = [
+            (pid, 'APScheduler EVENT_JOB_MISSED'),
+            (pid, 'APScheduler EVENT_JOB_ERROR'),
+            (manual, 'Execution of job:example skipped: maximum number of running instances reached'),
+            (pid, '旧事件'),
+            ('manual_' + pid + '0_' + uuid.uuid4().hex, 'APScheduler EVENT_JOB_ERROR'),
+            ('manual_' + pid + '_not_a_uuid', 'APScheduler EVENT_JOB_ERROR'),
+        ]
+        stamp = '2026-11-05 23:59:59.999999'
+        prefix = uuid.uuid4().hex
+        with GaussDB() as db:
+            for i, (job, message) in enumerate(rows):
+                db.execute_sql('INSERT INTO wfs_schedule_history(id,pid,taskname,system_info,datetime_info) VALUES(?,?,?,?,?)',
+                               params=(prefix + str(i), job, pid, message, stamp))
+        def query(**kwargs):
+            return self.client.post('/api/taskinfo/systemLogs', headers=self.headers, query_string={
+                'systemids': pid, 'datetimeval[]': ['2026-11-05 00:00:00', stamp], **kwargs})
+
+        try:
+            self.assertEqual(len(query().json['data']['data']), 3)
+            first = query(include_manual=1, pagesize=2).json['data']
+            second = query(include_manual=1, pagesize=2, currentPage=2).json['data']
+            self.assertTrue(first['has_more'])
+            self.assertFalse(second['has_more'])
+            self.assertEqual([row['kind'] for row in first['data'] + second['data']],
+                             ['other', 'concurrency', 'error', 'missed'])
+            self.assertEqual(first['data'][1]['id'], manual)
+            self.assertEqual(query(kind='missed', pagesize=1).json['data']['data'][0]['logid'], prefix + '0')
+            self.assertEqual(query(kind='invalid').status_code, 400)
+        finally:
+            with GaussDB() as db:
+                db.execute_sql('DELETE FROM wfs_schedule_history WHERE taskname=?', params=(pid,))
+
     def test_cursor_same_timestamp_no_duplicates_with_new_writes(self):
         stamp = dt.datetime.now().replace(microsecond=0)
         expected = sorted([f'{self.pid[-12:]}-{i:03}' for i in range(15)], reverse=True)

@@ -203,7 +203,7 @@
             @detail="detailPid = $event"
             @execution="openExecution"
             @admin="switchView('admin')"
-            @queue="switchView('queue')"
+            @investigate="investigate"
           />
           <ThemeToggle :light="lightTheme" @toggle="toggleTheme" />
         </div>
@@ -232,6 +232,9 @@
             :can-manage="canManage"
             :confirm="requestConfirm"
             :selected-tab="view==='taskLogs'?'logs':view==='queue'?'queue':matrixTab"
+            :queue-filter="queueFilter"
+            @queue-filter-change="saveQueueFilter"
+            @investigate="investigate"
             @select="selectExecutionTab"
             @record="openHistoryRecord"
             @history="openTaskHistory"
@@ -289,12 +292,16 @@
           <GitlabUpdates :can-configure="canManage" @state="acceptGitlabState" @release="openPackages" />
         </template>
         <template v-else-if="['admin','connections','repository'].includes(view) && canManage"
-          ><AdminPanel :confirm="requestConfirm"
+          ><AdminPanel :confirm="requestConfirm" @investigate="investigate"
         /></template>
         <template v-else-if="canManage">
           <SystemEventsView
             :system-logs="systemLogs"
-            @search="loadSystemLogs(true)"
+            @search="searchSystemLogs"
+            @revert="revertSystemDraft"
+            @refresh="loadSystemLogs"
+            @investigate="investigate"
+            @detail="detailPid = $event"
             @reset="resetSystemLogFilters"
             @open="
               (row) => showModal('平台事件：' + row.id, row.systeminfo || ' ')
@@ -420,6 +427,8 @@ import {
 import ModalShell from './components/ModalShell.vue';
 import { readPreference, writePreference } from './workspacePreferences';
 import { readRoute, routeHash } from './routeLocation';
+import { eventValues, filterValues, investigationHash, readFilter } from './investigationRoutes.js';
+import { useSystemEvents } from './composables/useSystemEvents.js';
 import BrandLogo from './components/BrandLogo.vue';
 import { useGitlabUpdates } from './composables/useGitlabUpdates';
 import UserMenu from './components/UserMenu.vue';
@@ -487,6 +496,8 @@ let acceptedHash = window.location.hash;
 const initialRoute = readRoute(acceptedHash);
 const view = ref(initialRoute.view);
 const matrixTab = ref(initialRoute.params.get('tab') || 'logs');
+const queueFilter = ref(null);
+let queueValues = {};
 const packagePid = ref('');
 const mobileNavOpen = ref(false);
 const mobileToggle = ref(null);
@@ -582,19 +593,27 @@ const { dashboard, loadDashboard } =
 const {
   taskLogs,
   applyTaskLogRoute,
-  systemLogs,
   matrixLogRange,
   loadTaskLogs,
   resetTaskLogFilters,
   searchTaskLogs,
   setTaskLogPage,
   setTaskLogPageSize,
+} = useLogWorkspace({ markBackendHealthy, handleRequestFailure, syncRoute });
+const {
+  systemLogs,
+  applySystemLogRoute,
+  searchSystemLogs,
+  revertSystemDraft,
   loadSystemLogs,
   loadSystemIds,
   resetSystemLogFilters,
   setSystemLogPage,
   setSystemLogPageSize,
-} = useLogWorkspace({ markBackendHealthy, handleRequestFailure, syncRoute });
+} = useSystemEvents({
+  markBackendHealthy, handleRequestFailure,
+  saveFilter: params => replaceFilter('systemLogs', eventValues(params)),
+});
 const { stopLiveEvents } = useLiveUpdates({
   token: refreshToken,
   view,
@@ -785,6 +804,7 @@ async function switchView(nextView) {
   const route = readRoute(hash);
   if (route.view !== view.value && !await confirmUnsaved(requestConfirm)) return;
   const changedTaskScope = setTaskOverview('');
+  if (route.view === 'systemLogs' && view.value !== 'systemLogs') applySystemLogRoute(route.params);
   view.value = route.view;
   matrixTab.value = route.params.get('tab') || 'logs';
   acceptedHash = hash;
@@ -819,6 +839,7 @@ async function applyRoute(event) {
     return;
   }
   if (hash !== window.location.hash) return;
+  const previous = view.value;
   acceptedHash = hash;
   view.value = route.view;
   matrixTab.value = route.params.get('tab') || 'logs';
@@ -829,6 +850,39 @@ async function applyRoute(event) {
   const changedTaskScope = setTaskOverview(route.view === 'tasks' ? route.params.get('overview') : '');
   if (changedTaskScope && route.view === 'tasks') loadTasks();
   if (route.view === 'taskLogs') applyTaskLogRoute(route.params);
+  if (route.view === 'systemLogs' && applySystemLogRoute(route.params) &&
+      previous === 'systemLogs' && workspaceReady.value) loadSystemLogs();
+  applyQueueRoute(route);
+}
+function investigate(payload) {
+  if (!canManage.value) return;
+  const hash = investigationHash(payload);
+  if (hash && hash !== location.hash) location.hash = hash;
+}
+function replaceFilter(target, values) {
+  const current = readRoute(location.hash);
+  if (current.view !== target || view.value !== target) return;
+  acceptedHash = routeHash(target, { ...Object.fromEntries(current.params), ...values });
+  history.replaceState(history.state, '', acceptedHash);
+}
+function applyQueueRoute(route) {
+  if (!['matrix', 'queue', 'taskLogs'].includes(route.view) || !canManage.value) {
+    queueValues = {};
+    queueFilter.value = null;
+    return;
+  }
+  if (route.view !== 'queue' && route.params.get('tab') !== 'queue') return;
+  const filter = readFilter(route.params, 'queue');
+  const next = filterValues(filter);
+  // A drawer open/close on the same page must not erase unsent search text.
+  if (Object.keys(next).some(key => next[key] !== queueValues[key])) queueFilter.value = filter;
+  queueValues = next;
+}
+function saveQueueFilter(filter) {
+  const route = readRoute(location.hash);
+  if (!(route.view === 'queue' || (route.view === 'matrix' && route.params.get('tab') === 'queue'))) return;
+  queueValues = filterValues(filter);
+  replaceFilter(route.view, queueValues);
 }
 function syncRoute() {
   const current = readRoute(window.location.hash);
@@ -892,7 +946,7 @@ async function openActiveExecution(row) {
   }
 }
 function selectExecutionTab(tab) {
-  const hash=tab==='logs'?routeHash('taskLogs',logRouteValues()):routeHash('matrix',{tab});
+  const hash=tab==='logs'?routeHash('taskLogs',logRouteValues()):routeHash('matrix',{tab,...(tab==='queue'?queueValues:{})});
   if(hash!==window.location.hash)window.location.hash=hash;
 }
 function openHistoryRecord(record) {

@@ -32,7 +32,14 @@
               <div v-if="item.run_id || item.pid || canManage" class="filter-actions">
                 <button v-if="item.run_id" type="button" class="btn" @click="navigate('execution', item.run_id)">查看执行</button>
                 <button v-else-if="item.pid" type="button" class="btn" @click="navigate('detail', item.pid)">查看任务</button>
-                <button v-else-if="canManage && item.key.startsWith('queue-')" type="button" class="btn" @click="navigate('queue')">查看队列</button>
+                <template v-else-if="canManage && item.key === 'queue-expired'">
+                  <button type="button" class="btn" @click="navigate('investigate', {target:'queue', status:'expired'})">查看等待超时</button>
+                  <button type="button" class="btn" @click="navigate('investigate', {target:'queue', status:'rejected'})">查看未接收</button>
+                </template>
+                <button v-else-if="canManage && item.key.startsWith('queue-')" type="button" class="btn"
+                  @click="navigate('investigate', { target:'queue', status:item.key.slice(6) })">查看队列</button>
+                <button v-else-if="canManage && item.key.startsWith('alerts-')" type="button" class="btn"
+                  @click="navigate('investigate', { target:'alerts', status:item.key.slice(7) })">查看通知</button>
                 <button v-else-if="canManage" type="button" class="btn" @click="navigate('admin')">平台设置</button>
                 <button v-if="canManage && !item.resolution?.note" type="button" class="btn" :disabled="saving"
                   @click="openResolution(item.key)">记录处理结果</button>
@@ -60,7 +67,7 @@ import { useRefreshLoop } from '../composables/useRefreshLoop.js';
 import { displayDateTime } from '../timebase.js';
 
 defineProps({ canManage: Boolean });
-const emit = defineEmits(['detail', 'execution', 'admin', 'queue']);
+const emit = defineEmits(['detail', 'execution', 'admin', 'investigate']);
 
 const open = ref(false);
 const data = ref({});

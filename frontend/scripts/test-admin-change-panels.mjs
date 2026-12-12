@@ -24,7 +24,7 @@ try {
     const source = script.content
       .replace("import AiAnalysis from './AiAnalysis.vue';", 'const AiAnalysis = {render:()=>null};')
       .replace("import MatrixTooltip from './MatrixTooltip.vue';", 'const MatrixTooltip = {render:()=>null};')
-      .replace(/import (GitlabCodeReview|GitlabBindings|ReviewPager) from '\.\/\1\.vue';/g, 'const $1 = {render:()=>null};')
+      .replace(/import (GitlabCodeReview|GitlabBindings|ReviewPager|NotificationReview) from '\.\/\1\.vue';/g, 'const $1 = {render:()=>null};')
       .replace("'../recentMatrixData.js'", "'../src/recentMatrixData.js'")
       .replace("'../api'", JSON.stringify(mockPath.href))
       .replace("'../composables/useRefreshLoop.js'", "'../src/composables/useRefreshLoop.js'")
@@ -61,7 +61,7 @@ try {
   assert.equal(runtime.state.error.value, '');
   assert.equal(runtime.state.loaded.value, true);
   assert.deepEqual(runtime.state.quotas.value, [{ group: 'daily', limit: 2 }]);
-  assert.equal(runtime.state.alerts.value[0].outcome, 'confirmed_sent');
+  assert.deepEqual(runtime.state.notifications.items, [{ id: 1, status: 'unknown' }], 'Unknown delivery must not default to confirmed');
 
   const release = await setup('release');
   assert.deepEqual(requests.map(r => r.kind), ['release']);

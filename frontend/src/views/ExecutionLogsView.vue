@@ -82,7 +82,7 @@
       <p v-if="taskLogs.refreshError" class="record-filter-note hint" role="status">{{ taskLogs.refreshError }}</p>
     </form>
     <LoadingStatus compact class="table-progress" :active="taskLogs.loading && taskLogs.rows.length > 0" label="正在更新执行记录…" />
-    <LogTable kind="task" :rows="taskLogs.rows" :loading="taskLogs.loading" :error="taskLogs.error"
+    <LogTable :rows="taskLogs.rows" :loading="taskLogs.loading" :error="taskLogs.error"
       @open="$emit('open', $event)" />
     <Pagination :page="taskLogs.params.currentPage" :page-size="taskLogs.params.pagesize" :total="taskLogs.total"
       :exact="false" :has-more="taskLogs.hasMore" :busy="taskLogs.loading"

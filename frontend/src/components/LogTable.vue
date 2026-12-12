@@ -2,43 +2,30 @@
   <div v-if="error" class="error-state" role="alert">{{ error }}</div>
   <div v-if="!rows.length && !error" class="empty-state">
     <strong>{{ loading ? '正在读取记录' : '当前时间范围内没有记录' }}</strong>
-    <span v-if="!loading">{{ isTask ? '可调整日期或筛选条件。' : '这段时间没有平台事件。' }}</span>
+    <span v-if="!loading">可调整日期或筛选条件。</span>
   </div>
-  <div v-else-if="rows.length" class="table-wrap" :class="{ 'execution-log-table': isTask }">
-    <table role="table" :aria-label="isTask ? '执行记录' : undefined">
+  <div v-else-if="rows.length" class="table-wrap execution-log-table">
+    <table role="table" aria-label="执行记录">
       <thead role="rowgroup">
-        <tr v-if="isTask" role="row">
+        <tr role="row">
           <th scope="col" role="columnheader">任务名称</th>
           <th scope="col" role="columnheader" class="state-heading">状态</th>
           <th scope="col" role="columnheader" class="time-heading">结束时间</th>
           <th scope="col" role="columnheader" class="duration-heading">耗时</th>
           <th scope="col" role="columnheader" class="detail-heading">操作</th>
         </tr>
-        <tr v-else>
-          <th scope="col">任务 ID</th>
-          <th scope="col">任务名称</th>
-          <th scope="col">报错时间</th>
-          <th scope="col">操作</th>
-        </tr>
       </thead>
       <tbody role="rowgroup">
         <tr v-for="row in rows" :key="`${row.logid || row.id}-${row.datetime}`" role="row">
-          <template v-if="isTask">
-            <td class="log-task-name" role="cell">
-              <span>{{ row.name || row.id }}</span>
-              <small v-if="row.name && row.id && row.id !== row.name" class="mono" :title="row.id">{{ row.id }}</small>
-            </td>
-            <td class="log-task-state" role="cell">
-              <span class="tag" :class="stateTone(row.state)">{{ row.state || '未知' }}</span>
-            </td>
-            <td class="log-task-time" role="cell">{{ displayDateTime(row.datetime) }}</td>
-            <td class="log-task-duration" role="cell">{{ formatDuration(row.times) }}</td>
-          </template>
-          <template v-else>
-            <td class="mono cell-strong">{{ row.id }}</td>
-            <td>{{ row.name }}</td>
-            <td class="nowrap">{{ row.datetime || '-' }}</td>
-          </template>
+          <td class="log-task-name" role="cell">
+            <span>{{ row.name || row.id }}</span>
+            <small v-if="row.name && row.id && row.id !== row.name" class="mono" :title="row.id">{{ row.id }}</small>
+          </td>
+          <td class="log-task-state" role="cell">
+            <span class="tag" :class="stateTone(row.state)">{{ row.state || '未知' }}</span>
+          </td>
+          <td class="log-task-time" role="cell">{{ displayDateTime(row.datetime) }}</td>
+          <td class="log-task-duration" role="cell">{{ formatDuration(row.times) }}</td>
           <td class="log-task-detail" role="cell">
             <button class="btn" type="button" @click="$emit('open', row)">详情</button>
           </td>
@@ -49,19 +36,15 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
 import { statusClass } from '../executionLabels.js';
 import { displayDateTime } from '../timebase.js';
 
-const props = defineProps({
-  kind: { type: String, required: true },
+defineProps({
   rows: { type: Array, required: true },
   loading: Boolean,
   error: { type: String, default: '' },
 });
 defineEmits(['open']);
-
-const isTask = computed(() => props.kind === 'task');
 
 function stateTone(state) {
   return ['重启中断', '并发跳过', '已跳过', '错过调度'].includes(state) ? 'warning' : statusClass(state);

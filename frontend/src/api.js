@@ -135,7 +135,7 @@ export const api = {
   },
   connectionUsage() { return request('/api/admin/operational/connections'); },
   connectionLifecycle(body) { return request('/api/admin/operational/connection',{method:'POST',body}); },
-  notificationQueue() { return request('/api/admin/operational/notifications'); },
+  notificationQueue(params = {}) { return request('/api/admin/operational/notifications', { params }); },
   resolveNotification(body) { return request('/api/admin/operational/notifications',{method:'POST',body}); },
   cleanupPlan(keep) { return request('/api/admin/operational/cleanup',{params:{keep},timeout:20000}); },
   cleanupVersions(body) { return request('/api/admin/operational/cleanup',{method:'POST',body,timeout:65000}); },
