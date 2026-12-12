@@ -880,6 +880,8 @@ tbody tr:hover, tbody tr:focus-within {
   text-transform: uppercase;
 }
 
+.confirm-body { overflow-wrap: anywhere; }
+
 .confirm-body p {
   margin: 0;
   line-height: 1.7;

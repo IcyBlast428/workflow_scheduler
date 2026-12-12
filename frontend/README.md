@@ -91,6 +91,13 @@ npm.cmd run dev
 - “平台事件”可按任务 ID、类型或起止日期筛选。手动请求保留原调度编号，也可按所属任务查找。日期范围包含结束日全天。未提交的条件不会影响翻页或刷新。
 - “通知核对”每页显示 10 条，先在服务端按条件筛选。旧版接口只返回前 100 条，页面会标明范围。保存前需主动选择结果并填写核对依据，刷新或翻页保留本次编辑的草稿。保存结果不明时，先刷新核实。核对不会重发通知。
 
+### 平台设置与权限
+
+- “查找设置”只匹配本地分栏名称和关键词。输入“任务授权”“日志清理”或“Nacos”后，按上下键选择分栏，按回车打开，按 Esc 清空。分栏切换保留已打开表单的草稿。
+- 账户和业务连接沿用全量读取接口，在浏览器中筛选，每页分别显示 10 条和 20 条。账户按用户名区分新建与编辑。提交前会重新读取列表，若发现重名、角色或启用状态有变化，页面会阻止本次写入。该检查与保存分属两次请求，不能替代服务端并发控制。
+- 任务维护员的授权编辑器在读取指定账户后才查询任务。每次请求 10 条，按任务编号、名称和分组筛选。单项和分组取并集，切换页码保留选择。授权有版本冲突时，先核对草稿再重新读取。确认弹窗列出新增和移除的范围与能力。
+- 审计检索只覆盖接口返回的最近 100 条记录，匹配操作人、操作名称、英文标识和对象。版本占用筛选只改变本次扫描结果的展示，清理和保留范围由单独的预览计划决定。详见[导航与执行日志管理](../docs/navigation-and-log-storage.md)。
+
 ### 回归检查
 
 修改公共样式后，分别检查亮色、深色、宽屏和窄屏。项目的 Playwright 默认配置通过临时服务和隔离测试数据验证页面，需要先构建前端。
@@ -98,6 +105,7 @@ npm.cmd run dev
 ```powershell
 npm.cmd test
 npm.cmd run build
+npx.cmd playwright test tests/settings-workspace.spec.js tests/permission-experience.spec.js tests/connection-experience.spec.js tests/audit-records.spec.js tests/storage-safety.spec.js
 npx.cmd playwright test tests/incident-navigation.spec.js tests/notification-experience.spec.js tests/queue-experience.spec.js tests/dispatch-review.spec.js
 npx.cmd playwright test tests/hundred-tasks.spec.js tests/code-updates-workspace.spec.js tests/release-experience.spec.js
 npm.cmd run test:e2e:gitlab

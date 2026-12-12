@@ -1,7 +1,8 @@
 <template>
   <section class="surface-card log-storage">
     <div class="section-heading"><h3>执行日志清理</h3><p>按结束时间保留日志，每批最多清理 500 条；执行记录、统计和历史摘要保留。不会清理运行中、排队中或尚未完成历史保存的执行。</p></div>
-    <div class="filter-actions"><label class="retention-field">日志至少保留（天）<input v-model.number="days" class="input" type="number" min="7" max="3650" :disabled="busy" @input="invalidate" /></label><button class="btn" :disabled="busy" @click="preview">{{ busy ? '处理中…' : '预览日志清理' }}</button></div>
+    <div class="filter-actions"><label class="retention-field">日志至少保留（天）<input v-model.number="days" class="input" type="number" min="7" max="3650" :disabled="busy" @input="invalidate" /></label><button class="btn" :disabled="busy || !validDays" @click="preview">{{ busy ? '处理中…' : '预览日志清理' }}</button></div>
+    <p v-if="!validDays" class="hint">保留天数须为 7 至 3650 的整数。</p>
     <p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p>
     <p v-if="message" class="inline-alert success" role="status">{{ message }}</p>
     <template v-if="plan">
@@ -15,12 +16,56 @@
   </section>
 </template>
 <script setup>
-import {ref} from 'vue';
+import {computed, onBeforeUnmount, ref} from 'vue';
 import {api} from '../api';
 const days=ref(90),plan=ref(null),confirmation=ref(''),error=ref(''),message=ref(''),busy=ref(false);
 const size=value=>`${(value/1024**2).toFixed(1)} MiB`;
-function invalidate(){plan.value=null;confirmation.value='';message.value='';}
-async function preview(){busy.value=true;invalidate();error.value='';try{plan.value=await api.logStorage(days.value);}catch(e){error.value=e.message;}finally{busy.value=false;}}
-async function cleanup(){busy.value=true;error.value='';try{const result=await api.cleanLogs({token:plan.value.token,confirm:confirmation.value});invalidate();message.value=`已清理 ${result.count} 条，释放 ${size(result.bytes)}；${result.skipped} 条发生变化或无法处理，已跳过。可再次预览下一批。`;}catch(e){error.value=e.message;}finally{busy.value=false;}}
+const validDays = computed(() => Number.isInteger(days.value) && days.value >= 7 && days.value <= 3650);
+let expiryTimer, expiresAt, disposed = false;
+function invalidate() {
+  clearTimeout(expiryTimer);
+  plan.value = null;
+  confirmation.value = message.value = error.value = '';
+}
+function expire() {
+  invalidate();
+  error.value = '日志清理计划已过期，请重新预览。';
+}
+async function preview() {
+  if (busy.value || !validDays.value) return;
+  busy.value = true;
+  invalidate();
+  // 与服务端签名的 600 秒有效期一致，提交时再检查一次，避免后台标签页延迟触发计时器。
+  expiresAt = Date.now() + 600000;
+  try {
+    const result = await api.logStorage(days.value);
+    if (disposed) return;
+    plan.value = result;
+    if (result.count) expiryTimer = setTimeout(expire, expiresAt - Date.now());
+  } catch (e) {
+    error.value = e.message;
+  } finally {
+    busy.value = false;
+  }
+}
+async function cleanup() {
+  if (busy.value || !plan.value?.count || confirmation.value !== plan.value.confirm) return;
+  if (Date.now() >= expiresAt) return expire();
+  const body = {token:plan.value.token, confirm:confirmation.value};
+  busy.value = true;
+  invalidate();
+  try {
+    const result = await api.cleanLogs(body);
+    message.value = `已清理 ${result.count} 条，释放 ${size(result.bytes)}。${result.skipped} 条发生变化或无法处理，已跳过。可再次预览下一批。`;
+  } catch (e) {
+    error.value = e.message + ' 请核对清理结果后重新预览。';
+  } finally {
+    busy.value = false;
+  }
+}
+onBeforeUnmount(() => {
+  disposed = true;
+  clearTimeout(expiryTimer);
+});
 </script>
-<style scoped>.log-storage{margin-bottom:24px}.log-storage .input{max-width:300px}.log-storage .retention-field{display:grid;gap:8px;flex:0 0 190px}.retention-field .input{width:120px}.log-storage .filter-actions{align-items:end}.log-storage>label{display:grid;gap:8px;margin:12px 0}.log-storage p{line-height:1.7}</style>
+<style scoped>.log-storage{margin-bottom:24px}.log-storage .input{max-width:300px}.log-storage .retention-field{display:grid;gap:8px;flex:0 0 190px}.retention-field .input{width:120px}.log-storage .filter-actions{align-items:end;flex-wrap:wrap}.log-storage>label{display:grid;gap:8px;margin:12px 0}.log-storage p{line-height:1.7}</style>

@@ -4,6 +4,10 @@
     <div class="section-heading"><h3>历史记录与日志摘要</h3></div>
     <LoadingStatus compact :active="loading" label="正在读取历史存储策略…" />
     <p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p>
+    <p v-if="conflict" class="inline-alert warning">存储策略已变化，当前表单仍保留。请先核对修改，再重新加载最新策略。</p>
+    <div v-if="conflict || (error && form.revision == null)">
+      <button class="btn" :disabled="loading || busy" @click="reload">重新加载存储策略</button>
+    </div>
     <p v-if="message" class="inline-alert success" role="status">{{ message }}</p>
     <form @submit.prevent="save"><fieldset :disabled="loading || busy || form.revision == null">
       <div class="storage-grid">
@@ -29,8 +33,9 @@
         <input class="input" type="number" v-model.number="form.receipt_days" min="7" max="3650" required />
       </label>
       <p class="hint">默认永久保留明细。压缩后仅保留永久去重摘要，旧请求仍会被拦截。待核对和派发中的请求继续保留明细。</p>
+      <p v-if="compressReceipts" class="inline-alert warning">已压缩的成功回执明细无法恢复，关闭压缩也不会还原。</p>
       <div class="filter-actions">
-        <button class="btn primary" type="submit">{{ busy ? '保存中…' : '保存历史存储策略' }}</button>
+        <button class="btn primary" type="submit" :disabled="conflict">{{ busy ? '保存中…' : '保存历史存储策略' }}</button>
         <button class="btn" type="button" @click="load(false)">刷新归档状态</button>
       </div>
     </fieldset></form>
@@ -50,9 +55,11 @@ import {useUnsavedChanges} from '../composables/useUnsavedChanges';
 import LoadingStatus from './LoadingStatus.vue';
 import StorageCapacity from './StorageCapacity.vue';
 
+const props = defineProps({confirm:{type:Function, required:true}});
 const capacity = ref(null), retirement = ref({}), form = ref({}), status = ref({});
 const loading = ref(false), busy = ref(false), error = ref(''), message = ref('');
-const {saved} = useUnsavedChanges(() => form.value, () => form.value.revision != null);
+const {saved, dirty} = useUnsavedChanges(() => form.value, () => form.value.revision != null);
+const conflict = ref(false);
 let generation = 0;
 const compressReceipts = ref(false);
 function toggleReceipts(enabled) {
@@ -65,15 +72,27 @@ function update(result, assignForm) {
   capacity.value = result.capacity;
   retirement.value = result.receipt_retirement || {};
   if (assignForm) {
+    conflict.value = false;
     form.value = result.policy;
     compressReceipts.value = form.value.receipt_days > 0;
     saved();
+  } else if (result.policy.revision !== form.value.revision) {
+    conflict.value = true;
   }
 }
+async function reload() {
+  const seq = generation;
+  if (dirty.value && !await props.confirm({
+    title:'重新加载存储策略？', message:'重新加载会丢弃当前表单中未保存的修改。',
+    confirmText:'放弃修改并重新加载', cancelText:'继续编辑', danger:true,
+  })) return;
+  if (seq === generation) await load();
+}
 async function load(assign = true) {
+  if (busy.value || loading.value) return;
   const seq = ++generation;
   loading.value = true;
-  error.value = '';
+  error.value = message.value = '';
   try {
     const result = await api.historyStorage();
     if (seq === generation) update(result, assign);
@@ -84,14 +103,19 @@ async function load(assign = true) {
   }
 }
 async function save() {
-  if (busy.value) return;
+  if (busy.value || loading.value || conflict.value || form.value.revision == null) return;
+  const seq = ++generation;
   busy.value = true;
   error.value = message.value = '';
   try {
-    update(await api.saveHistoryStorage(form.value), true);
+    const result = await api.saveHistoryStorage(form.value);
+    if (seq !== generation) return;
+    update(result, true);
     message.value = '历史存储策略已保存。';
   } catch (e) {
-    error.value = e.message;
+    if (seq !== generation) return;
+    if (e.code === 'HTTP_409') conflict.value = true;
+    else error.value = e.message;
   } finally {
     busy.value = false;
   }
@@ -100,7 +124,7 @@ onMounted(load);
 onBeforeUnmount(() => generation++);
 </script>
 <style scoped>
-.history-storage-policy{display:grid;gap:16px;margin-bottom:24px}
+.history-storage-policy{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;margin-bottom:24px;overflow-wrap:anywhere}
 .history-storage-policy h3,.history-storage-policy p{margin:0}
 .history-storage-policy fieldset{border:0;padding:0;margin:0;display:grid;gap:16px;min-width:0}
 .storage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:16px}

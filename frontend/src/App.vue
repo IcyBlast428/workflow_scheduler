@@ -292,7 +292,7 @@
           <GitlabUpdates :can-configure="canManage" @state="acceptGitlabState" @release="openPackages" />
         </template>
         <template v-else-if="['admin','connections','repository'].includes(view) && canManage"
-          ><AdminPanel :confirm="requestConfirm" @investigate="investigate"
+          ><AdminPanel :current-user="user.name" :confirm="requestConfirm" @investigate="investigate"
         /></template>
         <template v-else-if="canManage">
           <SystemEventsView
