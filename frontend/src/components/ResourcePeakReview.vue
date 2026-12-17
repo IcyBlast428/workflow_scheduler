@@ -34,7 +34,8 @@
           <div v-if="series[plot.key].length" class="resource-plot" role="slider" tabindex="0"
             :aria-label="plot.label + '曲线'" :aria-describedby="chartId + '-hint'" aria-valuemin="0" :aria-valuemax="series[plot.key].length - 1"
             :aria-valuenow="selectedIndex(plot.key)" :aria-valuetext="sampleLabel(series[plot.key][selectedIndex(plot.key)], plot.key)"
-            @click="selectPointer($event, plot.key)" @keydown="selectKey($event, plot.key)">
+            @pointermove="preview($event, plot.key)" @pointerleave="hover = null"
+            @click="hover = null; selectPointer($event, plot.key)" @keydown="hover = null; selectKey($event, plot.key)">
             <svg viewBox="0 0 600 100" preserveAspectRatio="none" aria-hidden="true">
               <defs>
                 <linearGradient :id="chartId + '-' + plot.key" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" :y2="plotY(0)">
@@ -49,9 +50,18 @@
             <span v-if="isSurge" class="surge-window" :style="surgeWindow" aria-hidden="true"></span>
             <span v-for="surge in surgesByMetric[plot.key]" :key="surge.time" class="surge-marker"
               :style="{ left: position(surge.at) + '%', top: plotY(surge.after) + '%' }" aria-hidden="true"></span>
-            <span v-if="selected" class="plot-cursor" :style="{ left: position(selected.at) + '%' }" aria-hidden="true"></span>
-            <span v-if="selected?.[plot.key] != null" class="plot-point"
-              :style="{ left: position(selected.at) + '%', top: plotY(selected[plot.key]) + '%' }" aria-hidden="true"></span>
+            <span v-if="peaks[plot.key]" class="peak-flag" aria-hidden="true"
+              :class="{ right: position(peaks[plot.key].at) > 55 }"
+              :style="{ left: position(peaks[plot.key].at) + '%', top: plotY(peaks[plot.key][plot.key]) + '%' }">
+              {{ percent(peaks[plot.key][plot.key]) }}
+            </span>
+            <span v-if="cursor" class="plot-cursor" :style="{ left: position(cursor.at) + '%' }" aria-hidden="true"></span>
+            <span v-if="cursor?.[plot.key] != null" class="plot-point"
+              :style="{ left: position(cursor.at) + '%', top: plotY(cursor[plot.key]) + '%' }" aria-hidden="true"></span>
+            <span v-if="hover" class="plot-value" :class="{ right: position(hover.at) > 50 }" aria-hidden="true"
+              :style="{ left: position(hover.at) + '%' }">
+              {{ displayDateTime(hover.time).slice(11) }} · {{ percent(hover[plot.key]) }}
+            </span>
           </div>
           <div v-else class="resource-plot resource-plot-empty muted">暂无采样</div>
         </div>
@@ -132,6 +142,8 @@ const surgeLimit = 3;
 const expanded = ref(false);
 const metric = ref('cpu');
 const point = ref(null);
+const hover = ref(null);
+const cursor = computed(() => hover.value || selected.value);
 const useLatestSurge = ref(true);
 const runs = ref([]);
 const truncated = ref(false);
@@ -247,11 +259,18 @@ function selectPoint(key, index) {
   metric.value = key;
   point.value = sample;
 }
-function selectPointer(event, key) {
+function pointerIndex(event, key) {
   const bounds = event.currentTarget.getBoundingClientRect();
   const at = start.value + (event.clientX - bounds.left) / bounds.width * (end.value - start.value);
-  selectPoint(key, nearest(series.value[key], at));
+  return nearest(series.value[key], at);
 }
+function preview(event, key) {
+  if (event.pointerType === 'mouse') hover.value = series.value[key][pointerIndex(event, key)];
+}
+function selectPointer(event, key) {
+  selectPoint(key, pointerIndex(event, key));
+}
+watch(samples, () => { hover.value = null; });
 function selectKey(event, key) {
   const last = series.value[key].length - 1;
   const index = selectedIndex(key);
@@ -400,6 +419,18 @@ watch([() => selected.value?.time, () => selected.value?.from, retry], async ([t
   background: var(--curve-color); transform: translate(-50%, -50%);
 }
 .plot-cursor { inset-block: 6%; border-left: 1px dashed var(--muted); opacity: .75; z-index: 1; }
+.peak-flag, .plot-value {
+  position: absolute; z-index: 2; pointer-events: none; white-space: nowrap; font-size: 11px;
+  border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px; background: var(--panel);
+  color: var(--curve-text); transform: translate(9px, -50%);
+}
+.right { transform: translate(calc(-100% - 9px), -50%); }
+.plot-value { top: 23%; font-size: 12px; box-shadow: var(--panel-shadow); z-index: 3; }
+.resource-plot:has(.plot-value) .peak-flag { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .resource-plot svg { animation: plot-in 320ms var(--ease-out); }
+  @keyframes plot-in { from { opacity: .25; } }
+}
 .plot-point {
   width: 10px; height: 10px; z-index: 2;
   box-shadow: 0 0 0 2px var(--panel), 0 0 0 6px color-mix(in srgb, var(--curve-color) 18%, transparent);

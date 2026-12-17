@@ -1,5 +1,5 @@
 <template>
-  <TaskCards v-if="view === 'cards'" :rows="rows" :action-props="rowActionProps" :action-listeners="rowActionListeners"
+  <TaskCards v-if="view === 'cards'" :rows="rows" :now="now" :action-props="rowActionProps" :action-listeners="rowActionListeners"
     :state-text="stateText" :state-class="stateClass" @detail="$emit('detail', $event)" @favorite="$emit('favorite', $event)" />
   <div v-else-if="view === 'grid'" class="task-grid-wrap">
     <ul class="task-grid" aria-label="任务网格">
@@ -31,7 +31,7 @@
         <col class="col-group" />
         <col class="col-status" />
         <col class="col-pending" />
-        <col class="col-result" />
+        <col class="col-result" :class="{ 'with-recent': showRecent }" />
         <col class="col-failed" />
         <col class="col-next" />
         <col class="col-actions" />
@@ -53,7 +53,7 @@
           <th>组名</th>
           <th>调度状态</th>
           <th>活动实例 / 上限</th>
-          <th>最近结果</th>
+          <th>最近结果 <small v-if="showRecent" class="recent-hint" title="最近 10 次执行，右侧最新，点击查看日志">近 10 次 →</small></th>
           <th>连续 / 累计失败</th>
           <th>下次执行</th>
           <th>操作</th>
@@ -82,11 +82,12 @@
                     <path d="m10 1.4 2.7 5.4 6 .9-4.4 4.2 1.1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9Z"/>
                   </svg>
                   <span v-if="density === 'compact' && row.tags?.length" class="task-compact-tags clip" :title="row.tags.join('、')">
-                    {{ row.tags.join(' · ') }}
+                    <span class="tag-names">{{ row.tags.join(' · ') }}</span>
+                    <span class="tag-count" :aria-label="row.tags.join('、')">+{{ row.tags.length }}</span>
                   </span>
                 </div>
-                <div v-if="density !== 'compact'" class="task-row-id mono muted clip" :title="row.id">{{ row.id }}</div>
-                <div v-if="density !== 'compact' && row.tags?.length" class="filter-actions">
+                <div v-if="density !== 'compact'" class="task-meta">
+                  <div class="task-row-id mono muted clip" :title="row.id">{{ row.id }}</div>
                   <button v-for="tag in row.tags" :key="tag" type="button" class="tag info tag-filter"
                     :title="'按标签筛选 · ' + tag" :aria-label="'按标签筛选 ' + tag" @click="$emit('tag', tag)">
                     <span class="clip">{{ tag }}</span>
@@ -95,10 +96,11 @@
                 <div class="mobile-task-status">
                   <span class="tag schedule-badge" :class="stateClass(row)">{{ stateText(row) }}</span>
                   <TaskOutcome :state="row.last_status" />
+                  <b v-if="row.failed_times >= 2" class="streak">连败 {{ row.failed_times }} 次</b>
                   <small v-if="columns.includes('group')">组名 {{ row.group_name || '—' }}</small>
                   <small v-if="columns.includes('pending')">活动 {{ row.running_instances || 0 }} / {{ row.max_instances || 1 }}</small>
                   <small v-if="columns.includes('failed')">连续 / 累计失败 {{ row.failed_times || 0 }} / {{ row.total_failures || 0 }}</small>
-                  <small>下次 {{ row.next_run_time || '未安排' }}</small>
+                  <small :title="row.next_run_time">下次 {{ nextRunLabel(row.next_run_time, now) }}</small>
                 </div>
                 <div
                   v-if="row.config_error"
@@ -129,8 +131,12 @@
               {{ row.max_instances || 1 }}</span
             >
           </td>
-          <td>
-            <TaskOutcome :state="row.last_status" />
+          <td class="result-cell">
+            <div class="latest">
+              <TaskOutcome :state="row.last_status" />
+              <b v-if="row.failed_times >= 2" class="streak">连败 {{ row.failed_times }} 次</b>
+            </div>
+            <TaskRunStrip v-if="showRecent" :row="row" :records="recent.get(row.id)" @record="$emit('record', $event)" />
           </td>
           <td>
             <span class="tag" :class="row.failed_times ? 'danger' : 'info'"
@@ -138,7 +144,8 @@
             >
           </td>
           <td class="next-run-cell">
-            <time v-if="row.next_run_time" class="next-run-value" :title="row.next_run_time">{{ row.next_run_time }}</time>
+            <time v-if="row.next_run_time" class="next-run-value" :title="row.next_run_time"
+              :aria-label="row.next_run_time">{{ nextRunLabel(row.next_run_time, now) }}</time>
             <span v-else class="unplanned">未安排</span>
           </td>
           <td class="action-cell">
@@ -151,7 +158,10 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, ref, onScopeDispose } from 'vue';
+import { nextRunLabel } from '../timebase.js';
+import { useTaskRecent } from '../composables/useTaskRecent.js';
+import TaskRunStrip from './TaskRunStrip.vue';
 import TaskCards from './TaskCards.vue';
 import TaskOutcome from './TaskOutcome.vue';
 import { batchBlockReason, MAX_BATCH } from '../taskBatch.js';
@@ -169,6 +179,10 @@ const props = defineProps({
   canOperate: { type: Boolean, default: true },
   canManage: { type: Boolean, default: true },
 });
+const { enabled: showRecent, results: recent } = useTaskRecent(props);
+const now = ref(Date.now());
+const clock = setInterval(() => { now.value = Date.now(); }, 30000);
+onScopeDispose(() => clearInterval(clock));
 const gridRows = computed(() => props.view === 'grid'
   ? props.rows.map(row => ({
     row,
@@ -177,6 +191,7 @@ const gridRows = computed(() => props.view === 'grid'
   : []);
 
 const emit = defineEmits([
+  'record',
   'action',
   'pause',
   'call',
@@ -291,6 +306,11 @@ function gridScheduleState(row) {
 .task-table .col-actions { width: 224px; }
 .task-table .col-pending, .task-table .col-failed { width: 132px; }
 .task-table .col-next { width: 172px; }
+.task-table .col-result.with-recent { width: 182px; }
+.recent-hint { margin-left: 6px; font-weight: 400; color: var(--muted); }
+.latest { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; line-height: 18px; }
+.streak { font-size: 11px; color: var(--danger); white-space: nowrap; }
+.task-table.compact .result-cell { padding-block: 2px; }
 .task-table .next-run-value { display: inline; font-size: 13px; width: auto; }
 .unplanned { font-size: 13px; color: var(--muted); }
 .name-heading, .name-heading label { display: flex; align-items: center; gap: 9px; }
@@ -299,21 +319,27 @@ function gridScheduleState(row) {
 .name-heading label:has(:disabled), input:disabled { cursor: not-allowed; }
 input:enabled { cursor: pointer; }
 .task-table .task-identity { gap: 9px; }
+@media (min-width: 561px) {
+  .task-table:not(.compact) tbody td { padding-block: 7px; }
+  .task-table .task-name-copy { gap: 1px; }
+}
 .task-table .task-name-copy { flex: 1; }
-.task-table .task-row-id { font-size: 12px; }
-.tag-filter { border: 1px solid transparent; max-width: 100%; }
+.task-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 5px; min-width: 0; }
+.task-table .task-meta .task-row-id { font-size: 11px; flex: 0 1 auto; max-width: 100%; }
+.task-table .task-meta:has(button) .task-row-id { max-width: 46%; }
+.task-table .task-meta .tag-filter { border: 1px solid transparent; max-width: 100%; min-height: 19px; font: 11px/15px var(--sans); padding: 1px 5px; }
 .tag-filter:hover { color: var(--brand-strong); border-color: var(--brand); }
 .schedule-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .favorite-mark { width: 15px; height: 15px; flex: none; fill: var(--chart-gold); }
 .task-table tbody tr[data-selected=true] .task-name-cell { box-shadow: inset 3px 0 var(--brand); }
-.task-table tbody tr[data-selected=true]:is(:hover, :focus-within) { background: var(--brand-soft); }
+.task-table tbody tr[data-selected=true]:is(:hover, :focus-within) { background: color-mix(in srgb, var(--brand) 16%, var(--panel)); }
 .task-table :deep(.run-once) { color: var(--brand-strong); background: var(--accent-soft); border-color: transparent; gap: 4px; }
 .task-table :deep(.run-once:hover:not(:disabled)) { border-color: var(--brand); }
 .task-grid :deep(.run-once svg) { display: none; }
 .task-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .task-title-line > .task-name-link { flex: 0 1 auto; max-width: 100%; }
-.task-compact-tags {
-  flex: 0 1 auto;
+.task-table .task-compact-tags {
+  flex: 0 0 auto;
   max-width: 45%;
   padding-inline: 6px;
   border-radius: 4px;
@@ -321,6 +347,14 @@ input:enabled { cursor: pointer; }
   color: var(--muted-strong);
   font-size: 11px;
   line-height: 18px;
+}
+.tag-count { display: none; }
+@media (min-width: 561px) {
+  .task-table.compact .task-title-line { container: compact-title / inline-size; }
+  @container compact-title (max-width: 300px) {
+    .tag-names { display: none; }
+    .tag-count { display: inline; }
+  }
 }
 .task-table.compact tbody td { padding-block: 5px; vertical-align: middle; }
 .task-table.compact tbody .task-identity { align-items: center; }
@@ -375,6 +409,10 @@ input:enabled { cursor: pointer; }
   --task-card-bg: var(--task-tile-danger-bg);
   --task-card-border: var(--task-tile-danger-edge);
 }
+.task-grid-item[data-result="warning"] {
+  --task-card-bg: var(--warning-soft);
+  --task-card-border: color-mix(in srgb, var(--warning) 42%, var(--line));
+}
 .task-grid-time { color: var(--muted); font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; }
 .task-grid-time > time { display: block; }
 .task-grid-content { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -403,9 +441,12 @@ input:enabled { cursor: pointer; }
 @container task-list (min-width: 600px) and (max-width: 1039px) {
   .task-table { min-width: 100%; }
   .task-table th, .task-table td { padding-inline: 8px; }
-  .task-table .col-name { width: 164px; }
-  .task-table .col-group { width: 72px; }
   .task-table .col-result { width: 90px; }
+  .task-table .col-result.with-recent { width: 124px; }
+  .task-table .recent-hint { display: none; }
+  .task-table .col-group { width: 62px; }
+  .task-table .col-name { width: 148px; }
+  .task-table .col-status { width: 106px; }
   .task-table .col-next { width: 94px; }
   .task-table .col-actions { width: 208px; }
   .task-table .next-run-value { white-space: normal; }
@@ -420,6 +461,8 @@ input:enabled { cursor: pointer; }
   .name-heading label span { display: inline; }
   .task-table tbody tr[data-selected=true] .task-name-cell { box-shadow: none; }
   .task-table tbody tr[data-selected=true] { box-shadow: inset 3px 0 var(--brand); }
+  .task-table tr > .result-cell:has(.run-strip) { display: block; padding: 4px 0 0; border: 0; }
+  .latest { display: none; }
   .task-table :deep(.task-actions > .btn) { min-height: 38px; }
   .task-table.compact tbody tr { padding-block: 10px; }
   .task-table.compact tbody td { padding-block: 0; }

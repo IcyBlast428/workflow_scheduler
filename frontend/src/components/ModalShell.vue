@@ -1,10 +1,12 @@
 <template>
   <section v-if="embedded && open" class="embedded-workspace"><slot /></section>
-  <div v-else-if="open" ref="backdrop" class="modal-backdrop" :class="[backdropClass, { 'drawer-backdrop': drawer }]" @click.self="$emit('close')">
-    <section ref="panel" class="modal glass-surface glass-floating" :class="[panelClass, { 'modal-drawer': drawer }]" role="dialog" aria-modal="true" :aria-label="label" :aria-describedby="describedBy" tabindex="-1">
-      <slot />
-    </section>
-  </div>
+  <Transition v-else name="dialog" appear @before-leave="disableClosingPanel">
+    <div v-if="open" ref="backdrop" class="modal-backdrop" :class="[backdropClass, { 'drawer-backdrop': drawer }]" @click.self="$emit('close')">
+      <section ref="panel" class="modal glass-surface glass-floating" :class="[panelClass, { 'modal-drawer': drawer }]" role="dialog" aria-modal="true" :aria-label="label" :aria-describedby="describedBy" tabindex="-1">
+        <slot />
+      </section>
+    </div>
+  </Transition>
 </template>
 <script setup>
 import { nextTick, ref, watch } from 'vue';
@@ -17,6 +19,14 @@ const props = defineProps({
 });
 const emit = defineEmits(['close']);
 const backdrop = ref(null), panel = ref(null);
+
+// Focus is restored when open changes, before the old DOM finishes fading.
+function disableClosingPanel(element) {
+  // Chromium can defer blurring an inert subtree until after focus restoration.
+  if (element.contains(document.activeElement)) document.activeElement.blur();
+  element.inert = true;
+  element.setAttribute('aria-hidden', 'true');
+}
 
 function focusable() {
   const selector = 'button, a[href], input, select, textarea, summary, [tabindex]';
@@ -66,6 +76,13 @@ watch(() => props.open && !props.embedded, async (open, _, onCleanup) => {
 </script>
 
 <style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .dialog-enter-active { transition: opacity 180ms var(--ease-out); }
+  .dialog-enter-active > .modal:not(.modal-drawer) { transition: transform 180ms var(--ease-out); }
+  .dialog-enter-from, .dialog-leave-to { opacity: 0; }
+  .dialog-enter-from > .modal:not(.modal-drawer) { transform: translateY(5px) scale(.985); }
+  .dialog-leave-active { transition: opacity 120ms ease-in; pointer-events: none; }
+}
 .modal-backdrop.drawer-backdrop {
   display: flex;
   align-items: stretch;

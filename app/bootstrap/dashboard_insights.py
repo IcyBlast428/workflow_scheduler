@@ -29,6 +29,19 @@ def _optional(section, read):
         return None
 
 
+def _dispatch_counts():
+    from app.bootstrap import admission, dispatch_control, operational_policy
+    maximum = dispatch_control.effective_max(operational_policy.load('dispatch'))
+    with admission.store() as db:
+        waiting = db.execute("SELECT COUNT(*) FROM work_requests WHERE status='pending'").fetchone()[0]
+    return dict(waiting=waiting, maximum=maximum)
+
+
+def dispatch_counts():
+    return _optional('dispatch counts', lambda: cached('dashboard-dispatch-counts', 10,
+                                                       _dispatch_counts, mutable=False))
+
+
 class DashboardInsights:
     def __init__(self, now):
         self.now = now

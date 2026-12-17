@@ -24,13 +24,16 @@ export function emptyExecutionLog(status) {
 }
 export function statusClass(status) {
   if (['success', '成功'].includes(status)) return 'success';
-  if (['failed', 'timed_out', '失败', '脚本失败', '超时/终止', statusLabels.timed_out].includes(status)) return 'danger';
-  if (['running', 'queued', statusLabels.running, statusLabels.queued].includes(status)) return 'active';
+  if (['failed', '失败', '脚本失败', '信号终止', '启动失败', '执行器异常'].includes(status)) return 'danger';
+  if (['timed_out', '执行超时', '启动超时', '超时/终止', statusLabels.timed_out].includes(status)) return 'warning';
+  if (['queued', 'pending', statusLabels.pending, statusLabels.queued].includes(status)) return 'queued';
+  if (['running', statusLabels.running].includes(status)) return 'active running';
   return 'info';
 }
 export function exitClass(state) {
   if (state === null || state === undefined || state === '') return 'info';
   const value = Number(state);
+  if (value === -9) return 'warning';
   return value === 0 ? 'success' : [-15, -1, -10001, -10002].includes(value) || Number.isNaN(value) ? 'info' : 'danger';
 }
 export function exitLabel(state) {

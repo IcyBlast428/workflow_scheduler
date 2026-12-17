@@ -83,6 +83,11 @@ onBeforeUnmount(clear);
   stroke-linejoin: round;
 }
 .error svg { stroke: var(--danger); }
+.success svg { stroke: var(--success); }
+@media (prefers-reduced-motion: no-preference) {
+  .toast { animation: toast-enter 200ms var(--ease-out); }
+  @keyframes toast-enter { from { transform: translateY(10px); opacity: 0; } }
+}
 .toast strong { line-height: 22px; font-size: 14px; }
 .toast small { font-size: 12px; font-weight: 500; color: var(--muted-strong); }
 .toast > div { align-self: stretch; min-height: 0; max-height: 20dvh; overflow: auto; overscroll-behavior: contain; }

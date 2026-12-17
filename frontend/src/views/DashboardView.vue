@@ -3,8 +3,11 @@
     <LoadingStatus v-if="dashboard.loading && !dashboard.loaded" :active="dashboard.loading" label="正在读取总览…" />
     <div v-if="dashboard.error" class="error-state" role="alert">{{ dashboard.error }}</div>
     <template v-if="!dashboard.error || dashboard.loaded">
+      <DashboardHealth :status="status" :insights="dashboard.insights" :can-manage="canManage" :stale="Boolean(dashboard.error)"
+        @tasks="$emit('tasks', $event)" @logs="$emit('logs', $event)" @queue="$emit('queue')" />
       <DashboardSummary :loaded="dashboard.loaded" :summary="dashboard.summary" @tasks="$emit('tasks', $event)" />
       <DashboardInsights v-if="dashboard.insights" :insights="dashboard.insights" :summary="dashboard.summary"
+        :can-manage="canManage && !dashboard.error" :pending-actions="pendingActions" @rerun="$emit('rerun', $event)"
         @record="$emit('record', $event)" @detail="$emit('detail', $event)"
         @tasks="$emit('tasks', $event)" @logs="$emit('logs', $event)" />
       <div class="dashboard-panels" :class="{ 'with-distribution': hasDistribution }">
@@ -22,6 +25,7 @@
 <script setup>
 import { computed } from 'vue';
 import DashboardSummary from '../components/DashboardSummary.vue';
+import DashboardHealth from '../components/DashboardHealth.vue';
 import DashboardInsights from '../components/DashboardInsights.vue';
 import ScheduleDistribution from '../components/ScheduleDistribution.vue';
 import LoadingStatus from '../components/LoadingStatus.vue';
@@ -29,8 +33,9 @@ import ResourcePeakReview from '../components/ResourcePeakReview.vue';
 
 const props = defineProps({
   dashboard: { type: Object, required: true },
+  status: Object, canManage: Boolean, pendingActions: Object,
 });
-defineEmits(['tasks', 'execution', 'record', 'detail', 'logs']);
+defineEmits(['tasks', 'execution', 'record', 'detail', 'logs', 'queue', 'rerun']);
 
 // Older snapshots can lack the breakdown. Do not show missing counts as zeros.
 const hasDistribution = computed(() => {

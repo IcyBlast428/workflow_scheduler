@@ -265,3 +265,94 @@ test('独立调度健康提示与外部信号终止详情', async({page})=>{
   await expect(dialog.getByText('终止信号：9',{exact:true})).toBeVisible();
   await expect(page.locator('.service-indicator[data-status="degraded"]').first()).toHaveAttribute('title', /队列派发进度延迟/);
 });
+
+for (const reducedMotion of ['reduce', 'no-preference']) {
+  test(`execution status and motion follow user preference (${reducedMotion})`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion });
+    let status = 'queued';
+    await page.route('**/api/taskinfo/run?**', route => route.fulfill({ json: {
+      code: 20000,
+      data: {
+        record: { run_id: runId, pid: 'acceptance__slow', task_name: '状态反馈', status },
+        content: '', start_offset: 0, next_offset: 0, log_size: 0, has_more: false,
+      },
+    }}));
+    await login(page, `matrix?tab=logs&run=${runId}`);
+    const badge = page.locator('.execution-modal .workbench-summary .tag');
+    await expect(badge).toHaveText('排队中');
+    await expect(badge).toHaveClass(/queued/);
+    status = 'running';
+    await expect(badge).toHaveText('执行中');
+    const animation = () => badge.evaluate(el => getComputedStyle(el, '::before').animationName);
+    expect(await animation()).toBe(reducedMotion === 'reduce' ? 'none' : 'run-pulse');
+    status = 'timed_out';
+    await expect(badge).toHaveText('超时或资源终止');
+    await expect(badge).toHaveClass(/warning/);
+    expect(await animation()).toBe('none');
+    if (reducedMotion === 'reduce') {
+      expect(await badge.evaluate(el => el.getAnimations().length)).toBe(0);
+    }
+  });
+}
+
+test('structured logs keep original bytes and only show verified source on demand', async ({page}) => {
+  const clue = 'ValueError: invalid <input>';
+  const trace = 'Traceback (most recent call last):\r\n  File "/jobs/t/releases/v1/code/main.py", line 2, in run\r\n    parse()\r\n' + clue + '\r\n';
+  const content = '2026-12-18 06:10:11 INFO 开始\r\n{"金额":1234}\r\n' + trace + 'x'.repeat(900);
+  const size = Buffer.byteLength(content);
+  let reads = 0, sources = 0, histories = 0;
+  const reply = data => ({json:{code:20000,data}});
+  await page.route('**/api/taskinfo/run?**', route => {
+    reads++;
+    return route.fulfill(reply({
+      record:{run_id:runId,pid:'t',status:'failed',task_name:'校验',code_version:{task_release:'v1',entry:'main.py',entry_sha256:'abc'}},
+      failure_evidence:{category:'进程异常退出',log_available:true,log_clue:clue,log_offset:Buffer.byteLength(content.slice(0,content.indexOf(clue)))},
+      content,start_offset:0,next_offset:size,log_size:size,has_more:false,
+    }));
+  });
+  await page.route('**/api/taskinfo/source?**',route => {
+    sources++;
+    return route.fulfill(reply({kind:'text',path:'main.py',sha256:'abc',release:sources===1?'v2':'v1',
+      content:sources===1?'ignore\nwrong version':'def run():\n    parse()\n'}));
+  });
+  await page.route('**/api/taskinfo/matrix-recent?**', route => {
+    histories++;
+    return route.fulfill(reply({tasks:[{pid:'t',records:[{run_id:runId,status:'failed'},{status:'timed_out'},{status:'success'}]}]}));
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: text => { window.copied = text; } } });
+  });
+  await login(page,'matrix?tab=logs&run='+runId);
+  const modal = page.locator('.execution-modal');
+  const button = name => modal.getByRole('button',{name,exact:true});
+  const output = modal.locator('.execution-output');
+  await expect(output.locator('.log-time')).toHaveText('2026-12-18 06:10:11');
+  await expect(output.locator('.frame')).toContainText('main.py');
+  await expect(output.locator('input')).toHaveCount(0);
+  expect(sources + histories).toBe(0);
+  await button('复制异常堆栈').click();
+  expect(await page.evaluate(()=>window.copied)).toBe(trace);
+  await output.locator('[data-row="2"]').click();
+  await expect(modal.getByLabel('JSON 格式化预览')).toHaveText('{\n  "金额": 1234\n}');
+  await button('复制第 2 行').click();
+  expect(await page.evaluate(()=>window.copied)).toBe('{"金额":1234}');
+  await button('折叠长行').click();
+  await expect(output.locator('.folded')).toHaveCount(1);
+  await button('定位本段第 6 行').click();
+  await expect(output.locator('.selected')).toHaveText(clue);
+  await output.locator('.log-time').evaluate(node=>window.getSelection().selectAllChildren(node));
+  await button('复制选中内容').click();
+  expect(await page.evaluate(()=>window.copied)).toBe('2026-12-18 06:10:11');
+  await button('查看对应代码').click();
+  await expect(modal).toContainText('无法确认文件与执行版本一致');
+  await expect(modal).not.toContainText('wrong version');
+  await button('收起代码').click();
+  await button('查看对应代码').click();
+  await expect(modal.locator('.excerpt .target')).toContainText('parse()');
+  await button('查看连续失败次数').click();
+  await expect(modal).toContainText('截至本次连续失败或超时 2 次');
+  await button('定位日志').click();
+  await expect(output).toBeFocused();
+  expect(await output.textContent()).toBe(content);
+  expect([reads,sources,histories]).toEqual([1,2,1]);
+});

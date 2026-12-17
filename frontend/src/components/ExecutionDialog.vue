@@ -6,21 +6,23 @@
         <LoadingStatus compact :active="initialLoading" label="正在读取执行详情与日志…" />
         <div v-if="error" class="inline-alert danger">{{ error }} <button class="btn" @click="refresh(true)">重试</button></div>
         <section v-if="record.status" class="workbench-summary" aria-label="执行摘要">
-          <div><small>执行结果</small><strong><span class="tag" :class="statusClass(record.status)">{{ executionResult(record) }}</span></strong></div>
+          <div><small>执行结果</small><strong role="status"><span ref="resultBadge" class="tag" :class="statusClass(record.status)">{{ executionResult(record) }}</span></strong></div>
           <div><small>{{ record.status === 'running' && record.heartbeat ? '执行耗时 · 截至心跳' : '执行耗时' }}</small><strong>{{ elapsed }}</strong></div>
           <div><small>开始时间 · 北京时间</small><strong>{{ displayDateTime(record.start_time, record.status === 'queued' ? '尚未开始' : '未记录') }}</strong></div>
           <div><small>触发来源</small><strong>{{ record.source || record.replay_of ? executionSource(record) : '未记录' }}</strong></div>
         </section>
         <section v-if="evidence" class="failure-evidence inline-alert warning" aria-label="故障证据">
           <div class="failure-heading">
-            <h4>故障证据</h4>
+            <h4>{{ record.status === 'failed' ? '任务执行失败' : '故障证据' }}</h4>
             <span class="tag warning">{{ evidence.category }}</span>
             <button v-if="evidence.log_available && (evidence.log_offset != null || contentView !== 'logs' || historical)"
               type="button" class="btn" @click="openEvidenceLog">{{ evidence.log_offset == null ? '查看日志' : '定位日志' }}</button>
           </div>
+          <div v-if="evidence.log_clue" class="failure-clue">{{ evidence.log_clue }}</div>
+          <FailureLocation v-if="runId && record.pid && ['failed','timed_out'].includes(record.status)"
+            :key="JSON.stringify([runId, failureTrace?.frames])" :trace="failureTrace" :record="record" :run-id="runId" />
           <dl class="failure-facts">
             <div v-if="evidence.reason"><dt>执行说明</dt><dd>{{ evidence.reason }}</dd></div>
-            <div v-if="evidence.log_clue"><dt>日志线索</dt><dd>{{ evidence.log_clue }}</dd></div>
             <div><dt>先查什么</dt><dd>{{ evidence.next_check }}</dd></div>
             <div v-if="evidence.previous_success"><dt>同版本成功参考</dt><dd><a class="failure-reference" :href="routeHash('taskLogs', {run:evidence.previous_success.run_id})">{{ displayDateTime(evidence.previous_success.end_time) }}</a></dd></div>
             <div v-if="evidence.changes"><dt>执行间变化</dt><dd>较 <a class="failure-reference" :href="routeHash('taskLogs', {run:evidence.changes.run_id})">{{ displayDateTime(evidence.changes.end_time) }} 的成功执行</a>
@@ -74,7 +76,7 @@
         <div v-show="contentView === 'logs'" class="execution-comparison" :class="{'has-diagnosis':showDiagnosis}">
           <ExecutionLogViewer
             :key="runId || historyRecord?.logid" ref="viewer" :active="contentView === 'logs'"
-            :record="record" :content="content" :page-start="pageStart" :offset="offset" :log-size="logSize"
+            :record="record" :structure="structure" :content="content" :page-start="pageStart" :offset="offset" :log-size="logSize"
             :unavailable="logUnavailable" :historical="historical" :archived="archived"
             :busy="initialLoading || inFlight" :complete="complete" :paused="paused"
             :highlights="showDiagnosis ? analysis?.logHighlights : undefined" :evidence="evidence"
@@ -92,6 +94,9 @@
   </ModalShell>
 </template>
 <script setup>
+import { inspectLog } from '../logStructure.js';
+import { verifiedLogLines } from '../logReading.js';
+import FailureLocation from './FailureLocation.vue';
 import ExecutionLogViewer from './ExecutionLogViewer.vue';
 import RunComparison from './RunComparison.vue';
 import ModalShell from './ModalShell.vue';
@@ -107,6 +112,16 @@ import { canCompareExecution, executionResult, statusClass, executionSource } fr
 const props = defineProps({ embedded: Boolean, runId: { type: String, default: '' }, historyRecord: Object, runs: Array });
 const emit = defineEmits(['close', 'run-loaded', 'history-loaded', 'history-error']);
 const record = ref({}), content = ref(''), error = ref(''), viewer = ref(null);
+const resultBadge = ref(null);
+// A single open run can change state on polling. Do not replay on log updates or navigation.
+watch(() => record.value.status, (status, before) => {
+  if (!['running', 'queued'].includes(before) || !['failed', 'timed_out', 'interrupted'].includes(status)) return;
+  if (!window.matchMedia('(prefers-reduced-motion: no-preference)').matches) return;
+  resultBadge.value?.animate?.([
+    { outline: '3px solid currentColor', outlineOffset: '0px', opacity: 1 },
+    { outline: '3px solid transparent', outlineOffset: '5px', opacity: 1 },
+  ], { duration: 1200, easing: 'ease-out' });
+}, { flush: 'post' });
 const comparisonVisited = ref(false), paused = ref(false);
 const evidence = ref(null);
 const analysis = ref(null);
@@ -132,6 +147,12 @@ const elapsed = computed(() => {
 const initialLoading = ref(false), contentView = ref('logs'), outputsVisited = ref(false);
 const pageStart = ref(0), logSize = ref(0), logUnavailable = ref(false);
 const historical = ref(false), offset = ref('tail'), inFlight = ref(false);
+const structure = computed(() => inspectLog(content.value));
+const failureTrace = computed(() => {
+  if (!structure.value?.traces.length || !evidence.value?.log_clue) return;
+  const [line] = verifiedLogLines(content.value, pageStart.value, offset.value, logSize.value, [], evidence.value);
+  return structure.value.traces.find(trace => structure.value.rows[trace.last].start === line?.start);
+});
 let generation = 0;
 const complete = ref(false);
 const encoder = new TextEncoder();
@@ -213,6 +234,11 @@ async function openEvidenceLog() {
   const id = props.runId;
   contentView.value = 'logs';
   const position = evidence.value?.log_offset;
+  if (failureTrace.value) {
+    await nextTick();
+    if (props.runId === id && failureTrace.value) viewer.value?.locate(failureTrace.value.last + 1);
+    return;
+  }
   if (Number.isInteger(position)) await showPage(position);
   else if (historical.value) await showPage('tail');
   await nextTick();
@@ -249,7 +275,8 @@ onUnmounted(() => { generation++; });
 </script>
 
 <style scoped>
-.failure-evidence { gap: 10px; }
+.failure-evidence { gap: 10px; border-inline-start: 3px solid var(--warning); }
+.failure-clue { font: 600 14px/1.55 var(--mono); color: var(--danger); overflow-wrap: anywhere; white-space: pre-wrap; }
 .failure-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .failure-heading h4 { margin: 0; }
 .failure-heading .btn { margin-left: auto; }

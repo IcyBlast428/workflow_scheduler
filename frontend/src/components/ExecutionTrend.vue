@@ -3,14 +3,20 @@
     <header class="trend-head">
       <div>
         <h2 :id="headingId">执行趋势</h2>
-        <span v-if="buckets.length">{{ shortTime(buckets[0].hour) }} 至今</span>
+        <span>按结束时间统计 · {{ days ? '今天未结束' : '本小时未结束' }}</span>
       </div>
-      <span>按结束时间统计 · 本小时未结束</span>
+      <div class="range" role="group" aria-label="趋势范围">
+        <button v-for="value in [0, 7, 30]" :key="value" type="button"
+          :aria-pressed="value === days" @click="days = value">{{ value ? value + ' 天' : '24 小时' }}</button>
+      </div>
     </header>
-
-    <template v-if="total">
+    <p v-if="error" class="trend-empty" role="alert">每日趋势暂不可用 <button type="button" class="trend-logs" @click="loadDays()">重试</button></p>
+    <p v-else-if="loading && !buckets.length" class="trend-empty" role="status">正在读取每日趋势…</p>
+    <template v-else-if="total">
       <div class="trend-summary">
         <span><strong>{{ format(total) }}</strong> 次执行</span>
+        <button class="rate-key" type="button" :aria-pressed="showRate" title="成功次数 ÷ 成功与失败次数之和，点击切换折线"
+          @click="showRate = !showRate">成功率 {{ rateLabel(totals) }}</button>
         <dl class="trend-legend" aria-label="各类执行总数">
           <div v-for="item in categories" :key="item.key" :class="item.key">
             <dt>{{ item.label }}</dt>
@@ -19,14 +25,14 @@
         </dl>
       </div>
 
-      <div class="trend-chart">
+      <div class="trend-chart" :style="{ '--slots': buckets.length }">
         <div class="trend-scale" aria-hidden="true">
           <span v-for="value in ticks" :key="value">{{ format(value) }}</span>
         </div>
         <div class="trend-guides" aria-hidden="true">
           <span v-for="value in ticks" :key="value"></span>
         </div>
-        <div class="trend-bars" role="group" aria-label="按小时查看执行记录，左右方向键切换小时">
+        <div class="trend-bars" role="group" :aria-label="days ? '按天查看执行记录，左右方向键切换日期' : '按小时查看执行记录，左右方向键切换小时'">
           <button v-for="(bucket, index) in buckets" :key="bucket.hour" class="trend-hour" type="button"
             :class="{ selected: bucket === selected }" :tabindex="bucket === selected ? 0 : -1"
             :aria-label="hourDescription(bucket)" :aria-disabled="!bucket.total"
@@ -39,23 +45,34 @@
             </span>
           </button>
         </div>
+        <div v-if="showRate && ratePoints.length" class="rate-line" aria-hidden="true">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+            <path :d="ratePath" vector-effect="non-scaling-stroke" />
+          </svg>
+          <i v-for="point in ratePoints" :key="point.index" :class="{ inspected: point.index === selectedIndex }"
+            :style="{ left: point.x + '%', top: point.y + '%' }"></i>
+        </div>
+        <div v-if="showRate && ratePoints.length" class="rate-scale" aria-hidden="true">
+          <span>100%</span><span>50%</span><span>0%</span>
+        </div>
         <div class="trend-axis" aria-hidden="true">
           <span v-for="tick in labels" :key="tick.index" :class="{ minor: tick.index % 8 && !tick.current }"
-            :style="{ gridColumn: tick.index + 1 }">{{ tick.current ? '本小时' : tick.text }}</span>
+            :style="{ gridColumn: tick.index + 1 }">{{ tick.current ? days ? '今天' : '本小时' : tick.text }}</span>
         </div>
       </div>
 
       <div class="trend-detail" role="group" aria-label="选中时段">
         <div class="trend-period">
-          <button type="button" aria-label="上一个小时" :disabled="selectedIndex === 0" @click="inspect(buckets[selectedIndex - 1])">
+          <button type="button" :aria-label="days ? '前一天' : '上一个小时'" :disabled="selectedIndex === 0" @click="inspect(buckets[selectedIndex - 1])">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 4-4 4 4 4" /></svg>
           </button>
-          <strong aria-live="polite">{{ shortTime(selected.hour) }}{{ selected.current ? ' 至今' : '–' + selected.end }}</strong>
-          <button type="button" aria-label="下一个小时" :disabled="selected.current" @click="inspect(buckets[selectedIndex + 1])">
+          <strong aria-live="polite">{{ days ? selected.hour.slice(0, 10) : shortTime(selected.hour) }}{{ selected.current ? ' 至今' : days ? '' : '–' + selected.end }}</strong>
+          <button type="button" :aria-label="days ? '后一天' : '下一个小时'" :disabled="selected.current" @click="inspect(buckets[selectedIndex + 1])">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>
           </button>
         </div>
         <div class="trend-breakdown" aria-live="polite" aria-atomic="true">
+          <span>成功率 <strong>{{ rateLabel(selected) }}</strong></span>
           <span v-for="item in categories" :key="item.key">
             {{ item.label }} <strong :class="{ abnormal: item.key === 'failed' && selected.failed }">{{ format(selected[item.key]) }}</strong>
           </span>
@@ -74,7 +91,9 @@
 </template>
 
 <script setup>
-import { computed, ref, useId } from 'vue';
+import { computed, onScopeDispose, ref, useId, watch } from 'vue';
+import { api } from '../api.js';
+import { successRate } from '../trendMetrics.js';
 
 const props = defineProps({ hours: { type: Array, required: true } });
 const emit = defineEmits(['logs']);
@@ -89,18 +108,64 @@ const { format } = new Intl.NumberFormat('zh-CN');
 function shortTime(hour) {
   return hour.slice(5, 16).replace('-', '/');
 }
-const buckets = computed(() => props.hours.map((row, index) => ({
+const days = ref(0), daily = ref([]), error = ref(false), loading = ref(false);
+const showRate = ref(true);
+let controller, lastRead = 0;
+async function loadDays() {
+  controller?.abort();
+  error.value = false;
+  loading.value = Boolean(days.value);
+  if (!days.value) return;
+  const request = new AbortController();
+  controller = request;
+  lastRead = Date.now();
+  try {
+    const data = await api.dashboard({ trend_days: days.value }, request.signal);
+    if (request.signal.aborted) return;
+    if (data.days !== days.value || data.trend?.length !== days.value) throw new Error('Invalid trend');
+    daily.value = data.trend;
+  } catch {
+    if (!request.signal.aborted) error.value = true;
+  } finally {
+    if (!request.signal.aborted) loading.value = false;
+  }
+}
+watch(days, () => {
+  daily.value = [];
+  inspected.value = '';
+  loadDays();
+});
+// Reuse the dashboard refresh cadence. Never poll longer ranges in the background.
+watch(() => props.hours, () => {
+  if (days.value && !loading.value && Date.now() - lastRead >= 60000) loadDays();
+});
+onScopeDispose(() => controller?.abort());
+const rows = computed(() => days.value ? daily.value : props.hours);
+const buckets = computed(() => rows.value.map((row, index) => ({
   ...row,
   total: row.success + row.failed + row.other,
-  current: index === props.hours.length - 1,
+  current: index === rows.value.length - 1,
   end: String((Number(row.hour.slice(11, 13)) + 1) % 24).padStart(2, '0') + ':00',
 })));
 const totals = computed(() => Object.fromEntries(categories.map(({ key }) => [
   key, buckets.value.reduce((sum, row) => sum + row[key], 0),
 ])));
 const total = computed(() => totals.value.success + totals.value.failed + totals.value.other);
-const labels = computed(() => buckets.value.flatMap(({ hour, current }, index) =>
-  index % 4 === 0 || current ? [{ index, current, text: hour.slice(11, 16) }] : []));
+const labels = computed(() => {
+  const step = days.value === 30 ? 6 : days.value ? 2 : 4;
+  return buckets.value.flatMap(({ hour, current }, index) =>
+    index % step === 0 || current ? [{ index, current, text: days.value ? hour.slice(5, 10).replace('-', '/') : hour.slice(11, 16) }] : []);
+});
+function rateLabel(row) {
+  const rate = successRate(row);
+  return rate == null ? '—' : rate.toFixed(1) + '%';
+}
+const ratePoints = computed(() => buckets.value.flatMap((row, index) => {
+  const rate = successRate(row);
+  return rate == null ? [] : [{ index, x: (index + .5) * 100 / buckets.value.length, y: 100 - rate }];
+}));
+const ratePath = computed(() => ratePoints.value.map(({ x, y, index }, i, points) =>
+  (points[i - 1]?.index === index - 1 ? 'L' : 'M') + x + ' ' + y).join(' '));
 
 const ticks = computed(() => {
   // Use up to four equal intervals, always in whole executions.
@@ -120,12 +185,12 @@ function inspect(bucket) {
 }
 function openLogs(bucket) {
   inspect(bucket);
-  if (bucket.total) emit('logs', bucket.hour);
+  if (bucket.total) emit('logs', days.value ? bucket.hour.slice(0, 10) : bucket.hour);
 }
 function hourDescription(bucket) {
-  const time = bucket.hour.slice(0, 16) + (bucket.current ? ' 至今，本小时未结束' : ' 至 ' + bucket.end);
+  const time = days.value ? bucket.hour.slice(0, 10) : bucket.hour.slice(0, 16) + (bucket.current ? ' 至今，本小时未结束' : ' 至 ' + bucket.end);
   const counts = categories.map(item => item.label + ' ' + format(bucket[item.key]));
-  return [time, ...counts, bucket.total ? '查看执行记录' : '暂无记录'].join('，');
+  return [time, ...counts, '成功率 ' + rateLabel(bucket), bucket.total ? '查看执行记录' : '暂无记录'].join('，');
 }
 function navigate(event, index) {
   const last = buckets.value.length - 1;
@@ -173,6 +238,7 @@ dd { font-size: 13px; }
   display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 136px auto;
   gap: 8px 10px; margin-top: 5px; font-size: 11px;
 }
+.rate-scale { display: flex; flex-direction: column; justify-content: space-between; grid-area: 1 / 3; line-height: 0; color: var(--brand-strong); }
 .trend-scale, .trend-guides {
   display: flex; flex-direction: column-reverse; justify-content: space-between;
 }
@@ -180,7 +246,7 @@ dd { font-size: 13px; }
 .trend-guides, .trend-bars { grid-area: 1 / 2; }
 .trend-guides span { border-top: 1px dashed var(--line); }
 .trend-guides span:first-child { border-top-style: solid; }
-.trend-bars, .trend-axis { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); }
+.trend-bars, .trend-axis { display: grid; grid-template-columns: repeat(var(--slots), minmax(0, 1fr)); }
 .trend-bars { grid-template-rows: minmax(0, 1fr); }
 .trend-axis { grid-area: 2 / 2; justify-items: center; white-space: nowrap; }
 .trend-axis span:first-child { justify-self: start; }
@@ -192,6 +258,22 @@ dd { font-size: 13px; }
 }
 .trend-hour[aria-disabled='true'] { cursor: default; }
 .trend-hour.selected { background: var(--brand-soft); }
+.trend-hour.selected::after { position: absolute; content: ''; top: 0; bottom: 0; left: 50%; border-left: 1px dashed var(--brand); opacity: .65; }
+.trend-head .range { gap: 2px; padding: 3px; border-radius: 8px; background: var(--panel-soft); }
+.range button, .rate-key { font: inherit; color: var(--muted-strong); padding: 5px 9px; border: 0; border-radius: 6px; background: none; }
+.range button[aria-pressed=true] { background: var(--panel); box-shadow: var(--control-shadow); color: var(--brand-strong); font-weight: 600; }
+.range button:hover, .rate-key:hover { color: var(--brand-strong); }
+.rate-key { display: flex; gap: 6px; align-items: center; padding-inline: 0; }
+.rate-key::before { content: ''; width: 15px; border-top: 2px solid var(--chart-gold); }
+.rate-key[aria-pressed=false]::before { border-top-style: dashed; border-color: var(--muted); }
+.rate-line { position: relative; grid-area: 1 / 2; pointer-events: none; color: var(--chart-gold); }
+.rate-line svg { position: absolute; inset: 0; width: 100%; height: 100%; stroke-width: 2px; overflow: visible; }
+.rate-line i { position: absolute; width: 6px; height: 6px; border-radius: 50%; background: currentColor; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px var(--panel); }
+.rate-line .inspected { width: 9px; height: 9px; box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  .trend-chart { animation: reveal-trend 360ms var(--ease-out); }
+  @keyframes reveal-trend { from { opacity: .25; clip-path: inset(-8px 100% -8px 0); } to { opacity: 1; clip-path: inset(-8px); } }
+}
 .trend-hour:focus-visible { z-index: 1; outline-offset: 0; }
 .trend-stack {
   display: flex; flex-direction: column-reverse; width: min(64%, 24px); min-height: 3px;
@@ -216,6 +298,7 @@ svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.6; fill: 
 .trend-empty { gap: 7px; padding-block: 3px; }
 .trend-empty svg { width: 18px; height: 18px; }
 @container trend (max-width: 460px) {
+  .rate-scale { display: none; }
   .trend-head > div { flex: 1 0 100%; justify-content: space-between; }
   .trend-legend { column-gap: 12px; }
   .trend-axis .minor { display: none; }

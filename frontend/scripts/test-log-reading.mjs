@@ -32,3 +32,23 @@ assert.deepEqual(verifiedLogLines(output, pageStart, end - 1, end, [range]), [])
 assert.deepEqual(verifiedLogLines(prefix + problem, pageStart, lineEnd, end, [range]), []);
 assert.deepEqual(verifiedLogLines('\ufffd', 0, 3, 3, [{ start: 0, end: 3 }]), []);
 console.log('Literal search, match limits, byte offsets and lossless highlights passed.');
+
+const { inspectLog, decorateLog, prettyLine, taskFrame } = await import('../src/logStructure.js');
+const traceText = '2026-12-17 12:30:00 INFO 开始\r\nTraceback (most recent call last):\r\n' +
+  '  File "/pkg/t/releases/abc/code/sub/job.py", line 42, in run\r\n' +
+  '    missing()\r\nNameError: missing\r\nWARNING 结束';
+const structure = inspectLog(traceText);
+assert.deepEqual(structure.rows.map(row => row.tone), ['info','trace','frame','','error','warning']);
+const [trace] = structure.traces;
+const version = {pid:'t', code_version:{task_release:'abc'}};
+assert.deepEqual(taskFrame(trace, version), {file:'sub/job.py',line:42});
+assert.equal(taskFrame(trace, {...version, pid:'other'}), null);
+assert.equal(taskFrame({...trace,frames:[{path:'/pkg/t/releases/abc/code/../private.py',line:1}]}, version), null);
+assert.equal(inspectLog('x\n'.repeat(4097)), null);
+assert.equal(inspectLog('Traceback (most recent call last):\nValueError: incomplete').traces.length, 0);
+const split = decorateLog(structure.rows, logFragments(traceText, [], findLogMatches(traceText, '12:30').ranges));
+assert.equal(split.flatMap(r => r.parts).map(p => p.text).join(''), traceText);
+assert.equal(split[0].parts.find(p => p.match === 0).text, '12:30');
+assert.equal(prettyLine('{"large":999999999999999999,"t":"a, b"}'), '{\n  "large": 999999999999999999,\n  "t": "a, b"\n}');
+assert.equal(prettyLine('{"bad":}'), '');
+assert.equal(prettyLine('['.repeat(1000) + ']'.repeat(1000)), '');

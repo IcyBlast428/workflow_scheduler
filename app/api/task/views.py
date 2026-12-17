@@ -181,6 +181,8 @@ def _load_job_stats(last_status_only=False, pids=None, *, report_unavailable=Fal
     try:
         with GaussDB() as db:
             columns = 'pid,last_status' if last_status_only else 'pid,group_name,folder_name,last_status,failed_times,last_sms_alarm'
+            if last_status_only and report_unavailable:
+                columns += ',failed_times'
             query = f'SELECT {columns} FROM wfs_job_stats'
             if pids is not None:
                 query += ' WHERE pid IN (' + ','.join('?' for _ in pids) + ')'
@@ -411,6 +413,16 @@ class Events(Resource):
 class Dashboard(Resource):
 
     def get(self):
+        if 'trend_days' in request.args:
+            from app.bootstrap.dashboard_trend import daily_trend
+            days = request.args.get('trend_days')
+            if days not in ('7', '30'):
+                return error_msg('仅支持近 7 天或 30 天。'), 400
+            try:
+                return success_msg({'days': int(days), 'trend': daily_trend(business_now(), int(days))})
+            except Exception:
+                logging.getLogger(__name__).warning('Daily execution trend unavailable', exc_info=True)
+                return error_msg('暂时无法读取每日执行趋势。'), 503
         shared = _shared_runtime()
         if _scheduler_control_enabled() and shared is None:
             return _proxy_scheduler_resource('/api/taskinfo/dashboard')
@@ -421,6 +433,7 @@ class Dashboard(Resource):
         insights = DashboardInsights(business_now()) if compact and request.args.get('insights') == 'true' else None
         job_stats = _load_job_stats(last_status_only=True, report_unavailable=insights is not None)
         counters = {'total': len(specs), 'running': 0, 'pending': 0, 'paused': 0, 'stopped': 0, 'invalid': 0, 'failed_jobs': 0}
+        active_instances = 0
         for spec in specs:
             pid = spec.get('pid') or spec.get('folder_name')
             task_state = _task_runtime(spec, runtime, local=local)
@@ -436,6 +449,9 @@ class Dashboard(Resource):
             # instances and a failed previous result, just like the list filters.
             if task_state['pending']:
                 counters['pending'] += 1
+                instances = task_state.get('running_instances')
+                if active_instances is not None:
+                    active_instances = active_instances + instances if isinstance(instances, int) and instances > 0 else None
             failed = job_stats is not None and _last_run_failed(job_stats, pid)
             if failed:
                 counters['failed_jobs'] += 1
@@ -462,6 +478,11 @@ class Dashboard(Resource):
                 if job_stats is None:
                     counters['failed_jobs'] = None
                 data['insights'] = insights.payload(job_stats is not None)
+                if request.args.get('overview') == 'true':
+                    from app.bootstrap.dashboard_insights import dispatch_counts
+                    data['insights']['activity'] = dict(active=active_instances, **(dispatch_counts() or {}))
+                    for failure in data['insights']['failures'] or []:
+                        failure['failed_times'] = job_stats[failure['pid']].get('failed_times')
             return success_msg(data)
         recent = _load_recent_run_stats()
         cpu_metrics = cpu_monitor_snapshot(hours=CPU_TIMELINE_HOURS, after=request.args.get('after', '')[:19])
@@ -499,12 +520,17 @@ class State(Resource):
         task_tags = tags_all() if tag else {}
         selected_ids = set(request.args.getlist('ids[]'))
         status_filter = request.args.get('status')
-        filter_runtime = status_filter in ('active', 'enabled')
+        filter_runtime = status_filter in ('active', 'enabled', 'paused')
         local = _local_runtime_index() if filter_runtime and runtime is None else None
         start = (current_page - 1) * pagesize
         matched = 0
         page = []
         last_status = _load_job_stats(last_status_only=True) if status_filter == 'failed' else {}
+        if status_filter == 'streak':
+            # Use the same counter as the task list, before paginating the catalog.
+            with GaussDB() as db:
+                streaks = {row[0] for row in db.execute_query_sql(
+                    'SELECT pid FROM wfs_job_stats WHERE failed_times >= 2')}
         for spec in _view_specs(shared):
             if taskgroup and taskgroup != spec.get('group_name'):
                 continue
@@ -523,6 +549,8 @@ class State(Resource):
                 continue
             if status_filter == 'failed' and not _last_run_failed(last_status, display_pid):
                 continue
+            if status_filter == 'streak' and display_pid not in streaks:
+                continue
             config_error = spec.get('error') or spec.get('main_file_error')
             if status_filter == 'invalid':
                 snapshot = runtime.get(display_pid, {}) if runtime is not None else {}
@@ -532,6 +560,8 @@ class State(Resource):
             if status_filter == 'active' and not task_runtime['pending']:
                 continue
             if status_filter == 'enabled' and task_runtime['state'] != 'true':
+                continue
+            if status_filter == 'paused' and task_runtime['state'] != 'pause':
                 continue
             if start <= matched < start + pagesize:
                 page.append((spec, display_name, display_pid, task_runtime, config_error))

@@ -29,7 +29,7 @@ test('task row styling and daily paired times survive saving and reopening', asy
     );
   expect(new Set(headingColors).size).toBe(1);
   const nameBox = await row.locator('.task-name-link').boundingBox();
-  const idBox = await row.locator('.task-name-copy > .mono').boundingBox();
+  const idBox = await row.locator('.task-row-id').boundingBox();
   expect(Math.abs(nameBox.x - idBox.x)).toBeLessThan(1);
   expect(
     await row
@@ -105,9 +105,9 @@ test('task row styling and daily paired times survive saving and reopening', asy
     .locator('.toast.success')
     .filter({ hasText: '任务配置已保存' });
   await expect(toast).toBeVisible();
-  expect(
-    await toast.evaluate((el) => getComputedStyle(el).borderLeftColor),
-  ).toBe('rgb(212, 175, 101)');
+  // Success notifications share the semantic color of successful executions.
+  await expect(toast).toHaveCSS('border-left-color', 'rgb(85, 220, 177)');
+  await expect(toast.locator('svg')).toHaveCSS('stroke', 'rgb(85, 220, 177)');
   await row.getByRole('button', { name: '更多', exact: true }).click();
   await page
     .locator('.action-menu')

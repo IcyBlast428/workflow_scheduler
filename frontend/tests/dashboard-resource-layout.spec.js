@@ -17,8 +17,11 @@ test('resource plots break at missing samples and preserve a selected surge when
     summary: { total: 1, pending: 0, failed_jobs: 0, invalid: 0 },
     cpu_timeline: { current: 77, current_memory: 41, samples, surges, sample_interval_seconds: 5 },
   }) }));
-  await page.route('**/api/taskinfo/resource-peak?**', route =>
-    route.fulfill({ json: success({ items: [], truncated: false }) }));
+  let lookups = 0;
+  await page.route('**/api/taskinfo/resource-peak?**', route => {
+    lookups++;
+    return route.fulfill({ json: success({ items: [], truncated: false }) });
+  });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/#dashboard');
   await page.getByLabel('用户名', { exact: true }).fill('admin');
@@ -37,6 +40,15 @@ test('resource plots break at missing samples and preserve a selected surge when
   expect(plots).toHaveLength(2);
   expect(plots[0]).toMatchObject({ lines: 2, areas: 2 });
   expect(plots[1]).toEqual({ ...plots[0], lines: 3, areas: 3 });
+  await expect(panel.locator('.peak-flag')).toHaveCount(2);
+  await expect.poll(() => lookups).toBe(1);
+  await panel.getByRole('slider').first().hover({position:{x:20,y:50}});
+  await expect(panel.locator('.plot-value')).toHaveCount(2);
+  const times = await panel.locator('.plot-value').allTextContents();
+  expect(times[0].slice(0,8)).toBe(times[1].slice(0,8));
+  await panel.getByRole('heading', {name:'资源使用'}).hover();
+  await expect(panel.locator('.plot-value')).toHaveCount(0);
+  expect(lookups).toBe(1);
   const rowPositions = await choices.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top));
   expect(new Set(rowPositions).size).toBe(1);
 

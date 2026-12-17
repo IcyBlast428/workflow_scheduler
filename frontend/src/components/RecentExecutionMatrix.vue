@@ -3,7 +3,7 @@
     <div class="panel-head">
       <div>
         <h2>最近 {{ displayedLimit }} 次执行结果</h2>
-        <p>每列一个任务，序号 1 是最近完成的一次。点击色块查看执行详情。</p>
+        <p>{{ horizontal ? '每行一个任务，最右侧是最新结果。' : '每列一个任务，序号 1 是最近完成的一次。' }}点击色块查看执行详情。</p>
       </div>
       <div class="filter-actions recent-controls">
         <label>执行次数<select v-model.number="limit" class="select">
@@ -27,8 +27,19 @@
       <p v-if="loading && !data" class="hint" role="status">正在读取每个任务最近 {{ limit }} 次执行结果…</p>
       <template v-if="data">
         <div class="recent-tools">
+          <div role="group" class="matrix-direction" aria-label="矩阵方向">
+            <button v-for="item in directions" :key="item.name" type="button" :aria-pressed="horizontal === item.rows"
+              @click="horizontal = item.rows">{{ item.name }}</button>
+          </div>
+          <select v-model="order" class="select" aria-label="执行结果排序">
+            <option value="group">按分类排列</option>
+            <option value="failures">失败次数 ↓</option>
+            <option value="streak">连续失败 ↓</option>
+            <option value="rate">成功率 ↑</option>
+          </select>
           <input v-model="search" class="input" type="search" aria-label="搜索最近结果" placeholder="搜索任务名称或编号" />
           <label class="checkbox-row"><input type="checkbox" v-model="failuresOnly" />仅看有失败或超时的任务</label>
+          <label class="checkbox-row" v-if="!failuresOnly"><input type="checkbox" v-model="hideSuccess" />隐藏全部成功</label>
           <button v-if="filtered" class="clear-filter" @click="clearFilters">清空筛选</button>
           <div class="recent-total" role="status">
             <strong>{{ view.columns.length }}</strong> 个任务 · <strong>{{ total.toLocaleString() }}</strong> 次执行
@@ -47,29 +58,31 @@
 
         <div v-if="view.columns.length" class="recent-layout"
           :class="{ 'with-failures': view.failures.length, compact: compactGrid }">
-          <div ref="scroll" class="recent-scroll" tabindex="0" role="region" :aria-label="`每个任务最近 ${displayedLimit} 次执行结果`"
+          <div ref="scroll" class="recent-scroll" :class="{ horizontal }" :style="{ '--row-height': rowHeight + 'px', '--limit': displayedLimit }" tabindex="0" role="region" :aria-label="`每个任务最近 ${displayedLimit} 次执行结果`"
             @scroll="rememberScroll" @keydown="navigate" @pointerenter="hovering=true" @pointerleave="hovering=false;flushPending()"
             @focusin="focused=true" @focusout="focusOut">
             <div class="recent-groups">
               <div class="recent-ranks" aria-label="最近执行序号">
-                <div class="rank-spacer">序号</div>
-                <span v-for="slot in slots" :key="slot">{{ slot }}</span>
+                <div class="rank-spacer">{{ horizontal ? '任务名称' : '序号' }}</div>
+                <span v-for="slot in slots" :key="slot" :class="{ axis: axis === slot }">{{ horizontal && slot === 1 ? '最新' : slot }}</span>
               </div>
-              <section v-for="group in windows" :key="group.name" class="recent-group" :style="{ width: group.width + 'px' }">
-                <h3 :title="group.name"><span>{{ group.name }} <small>{{ group.total }} 项</small></span></h3>
-                <div class="recent-columns" :style="{ paddingLeft: Math.min(group.width, (group.first || 0) * stride) + 'px' }">
+              <section v-for="group in windows" :key="group.name" class="recent-group" :style="horizontal ? {height: group.total * rowHeight + 'px'} : { width: group.width + 'px' }">
+                <h3 v-if="!horizontal" :title="group.name"><span>{{ order === 'group' ? group.name : sortLabel }} <small>{{ group.total }} 项</small></span></h3>
+                <div class="recent-columns" :style="horizontal ? {paddingTop: group.first * rowHeight + 'px'} : { paddingLeft: Math.min(group.width, (group.first || 0) * stride) + 'px' }">
                   <div v-for="task in group.tasks" :key="task.pid" class="recent-task" :data-task="task.pid"
-                    v-memo="[task, displayedLimit, selected?.pid === task.pid && selected.key]">
-                    <button v-for="slot in slots" :key="slot" class="recent-cell" :class="resultTone(task.records[slot-1])"
+                    v-memo="[task, displayedLimit, axis, order, horizontal, selected?.pid === task.pid && selected.key]">
+                    <button v-for="slot in slots" :key="slot" class="recent-cell" :class="[resultTone(task.records[slot-1]), {axis: axis === slot}]"
                       :disabled="!task.records[slot-1]" :data-slot="slot"
                       :aria-pressed="Boolean(selected?.pid === task.pid && selected.key === task.records[slot-1]?.key)"
                       :aria-label="describe(task, slot-1)"
-                      @pointerenter="preview($event, task, slot-1)" @pointerleave="tooltip.hide()"
-                      @focus="preview($event, task, slot-1)" @blur="tooltip.hide()" @click="openRecord(task, slot-1)">
+                      @pointerenter="preview($event, task, slot-1)" @pointerleave="endPreview"
+                      @focus="preview($event, task, slot-1)" @blur="endPreview" @click="openRecord(task, slot-1)">
                       <span aria-hidden="true">{{ symbols[resultTone(task.records[slot-1])] }}</span>
                     </button>
                     <button class="recent-task-name" :title="task.name + ' · ' + task.pid" :aria-label="'查看任务：' + task.name"
-                      @click="emit('task', task.pid)"><span>{{ task.name }}</span></button>
+                      @click="emit('task', task.pid)"><span>{{ task.name }}</span>
+                      <small v-if="horizontal">{{ metric(task) }} · {{ task.group }}</small>
+                    </button>
                   </div>
                 </div>
               </section>
@@ -90,7 +103,7 @@
             <p>按次数排序，点击定位最近一次失败或超时</p>
             <button v-for="{ task, index, count } in failureRows" :key="task.pid" class="failure-row"
               :title="task.name + ' · ' + task.pid" :aria-label="`定位 ${task.name} 最近一次失败或超时，${count} 次，共 ${task.records.length} 次执行`"
-              @click="focusResult(task, index + 1)">
+              @click="focusResult(task, index + 1, true)">
               <span class="failure-name">{{ task.name }}</span>
               <span class="failure-count"><b>{{ count }}</b> / {{ task.records.length }}</span>
               <span class="failure-meter"><i :style="{ width: 100 * count / task.records.length + '%' }" /></span>
@@ -140,18 +153,29 @@ function savedLimit() {
   return limits.includes(value?.limit) ? value.limit : 10;
 }
 const limit = ref(savedLimit());
+const directions = [{ name: '纵向', rows: false }, { name: '横向', rows: true }];
+const savedRows = () => readPreference(preferenceKey(), {})?.horizontal === true;
+const horizontal = ref(savedRows()), axis = ref(0), hideSuccess = ref(false), order = ref('group');
+const sortLabel = computed(() => ({failures: '失败次数从多到少', streak: '连续失败从多到少', rate: '成功率从低到高'})[order.value]);
+function metric(task) {
+  const stats = view.value.metrics.get(task.pid);
+  if (stats.rate === null) return '暂无记录';
+  if (order.value === 'streak') return '连续失败 ' + stats.streak + ' 次';
+  if (order.value === 'failures') return '失败 ' + stats.failures + ' 次';
+  return '成功率 ' + Math.round(stats.rate * 100) + '%';
+}
 const displayedLimit = computed(() => data.value?.limit ?? limit.value);
 // Records arrive newest first. Reverse only the visual order, including empty slots.
 const slots = computed(() => Array.from({ length: displayedLimit.value }, (_, i) => displayedLimit.value - i));
 const allGroups = computed(() => [...new Set(data.value?.tasks.map(task => task.group))]);
-const filtered = computed(() => category.value || search.value || failuresOnly.value);
+const filtered = computed(() => category.value || search.value || failuresOnly.value || hideSuccess.value);
 const view = computed(() => recentView(data.value?.tasks || [], {
-  category: category.value, search: search.value, failuresOnly: failuresOnly.value,
+  category: category.value, search: search.value, failuresOnly: failuresOnly.value, hideSuccess: hideSuccess.value, order: order.value,
 }));
 const total = computed(() => view.value.counts.success + view.value.counts.failed + view.value.counts.other);
 const compactGrid = computed(() => {
   const last = view.value.groups.at(-1);
-  return last && view.value.columns.length <= 7 && last.offset + last.width <= 420;
+  return !horizontal.value && last && view.value.columns.length <= 7 && last.offset + last.width <= 420;
 });
 // AI evidence is scoped to category and depth. Local text filters do not change its request.
 const showAnalysis = computed(() => !search.value.trim() && view.value.counts.failed > 0);
@@ -165,31 +189,38 @@ watch(failurePages, pages => { failurePage.value = Math.min(failurePage.value, p
 function clearFilters() {
   category.value = '';
   search.value = '';
-  failuresOnly.value = false;
+  failuresOnly.value = hideSuccess.value = false;
 }
 function resetPosition() {
   failurePage.value = 1;
-  tooltip.value?.hide();
+  endPreview();
   const el = scroll.value;
   if (el) {
-    el.scrollTo(0, el.scrollHeight);
+    el.scrollTo(horizontal.value ? el.scrollWidth : 0, horizontal.value ? 0 : el.scrollHeight);
     rememberScroll();
   }
 }
-watch([category, search, failuresOnly], resetPosition, { flush: 'post' });
+watch([category, search, failuresOnly, hideSuccess, horizontal, order], resetPosition, { flush: 'post' });
 
 let scrollTop = 0, atBottom = true, atRight = false;
 const viewportLeft = ref(0), viewportWidth = ref(0);
-const windows = computed(() => view.value.columns.length > 32
-  ? visibleGroups(view.value.groups, viewportLeft.value, viewportWidth.value) : view.value.groups);
+const rowHeight = 50, viewportTop = ref(0), viewportHeight = ref(0);
+const windows = computed(() => {
+  const { columns, groups } = view.value;
+  if (!horizontal.value) return columns.length > 32 ? visibleGroups(groups, viewportLeft.value, viewportWidth.value) : groups;
+  const first = Math.max(0, Math.min(columns.length - 4, Math.floor(viewportTop.value / rowHeight) - 4));
+  const end = Math.ceil((viewportTop.value + viewportHeight.value) / rowHeight) + 4;
+  return [{name: 'rows', total: columns.length, first, tasks: columns.slice(first, end).map(item => item.task)}];
+});
 function rememberScroll() {
   const el = scroll.value;
   if (!props.active || !el) return;
-  scrollTop = el.scrollTop;
+  scrollTop = viewportTop.value = el.scrollTop;
+  viewportHeight.value = el.clientHeight;
   viewportLeft.value = el.scrollLeft;
   viewportWidth.value = el.clientWidth;
   atBottom = el.scrollHeight - el.clientHeight - scrollTop < 2;
-  atRight = el.scrollLeft > 0 && el.scrollWidth - el.clientWidth - el.scrollLeft < 2;
+  atRight = (horizontal.value || el.scrollLeft > 0) && el.scrollWidth - el.clientWidth - el.scrollLeft < 2;
 }
 watch(scroll, (element, previous, cleanup) => {
   if (!element) {
@@ -214,7 +245,7 @@ watch(() => props.active, async active => {
     scroll.value?.scrollTo(viewportLeft.value, scrollTop);
     rememberScroll();
   } else {
-    tooltip.value?.hide();
+    endPreview();
     hovering.value = focused.value = false;
   }
 });
@@ -224,11 +255,17 @@ function describe(task, index) {
   const record = task.records[index];
   return `${task.name} · 最近第 ${index + 1} 次 · ${record ? statusLabel(record.status) + ' · ' + record.time : '无记录'}`;
 }
+function endPreview() {
+  axis.value = 0;
+  tooltip.value?.hide();
+}
 function preview(event, task, index) {
   const record = task.records[index];
-  if (!record || event.pointerType === 'touch') return;
+  if (event.pointerType === 'touch') return;
+  axis.value = index + 1;
+  if (!record) return;
   tooltip.value.show(event.currentTarget, {
-    title: task.name, tone: resultTone(record),
+    title: task.name + ' · ' + metric(task), tone: resultTone(record),
     detail: `${statusLabel(record.status)} · 最近第 ${index + 1} 次`,
     meta: '结束 ' + record.time,
   });
@@ -240,11 +277,22 @@ function openRecord(task, index) {
 }
 
 // Render a distant virtual column before focusing it. Slot zero denotes the task name.
-async function focusResult(task, slot) {
+function flash(element) {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  element?.animate?.([{boxShadow: '0 0 0 4px var(--brand)'}, {boxShadow: '0 0 0 1px transparent'}], {duration: 1050});
+}
+async function focusResult(task, slot, highlight = false) {
   const el = scroll.value;
   const column = view.value.columns.find(item => item.task.pid === task.pid);
   if (!el || !column) return;
-  if (column.left < el.scrollLeft + 40 || column.left + stride > el.scrollLeft + el.clientWidth) {
+  if (horizontal.value) {
+    const top = view.value.columns.indexOf(column) * rowHeight;
+    if (top < el.scrollTop || top + rowHeight + 40 > el.scrollTop + el.clientHeight) {
+      el.scrollTop = top - el.clientHeight / 2 + rowHeight;
+      rememberScroll();
+      await nextTick();
+    }
+  } else if (column.left < el.scrollLeft + 40 || column.left + stride > el.scrollLeft + el.clientWidth) {
     el.scrollLeft = Math.max(0, column.left - el.clientWidth / 2);
     rememberScroll();
     await nextTick();
@@ -254,6 +302,7 @@ async function focusResult(task, slot) {
   if (!target) return;
   target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   target.focus({ preventScroll: true });
+  if (highlight) flash(target);
 }
 function navigate(event) {
   if (event.altKey || event.metaKey || event.ctrlKey) return;
@@ -265,16 +314,26 @@ function navigate(event) {
   const task = columns[index].task;
   const slot = Number(event.target.dataset.slot || 0);
   const count = task.records.length;
-  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+  let key = event.key;
+  if (horizontal.value) {
+    if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      event.preventDefault();
+      const destination = key === 'ArrowLeft' ? (slot >= count ? 0 : slot + 1) : (slot ? Math.max(1, slot - 1) : count);
+      focusResult(task, destination);
+      return;
+    }
+    key = ({ ArrowUp: 'ArrowLeft', ArrowDown: 'ArrowRight' })[key] || key;
+  }
+  if (key === 'ArrowUp' || key === 'ArrowDown') {
     event.preventDefault();
     focusResult(task, Math.max(0, Math.min(count, slot + (event.key === 'ArrowUp' ? 1 : -1))));
     return;
   }
-  const tab = event.key === 'Tab';
-  if (!tab && !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-  const back = event.key === 'ArrowLeft' || (tab && event.shiftKey);
-  if (tab && (columns.length <= 32 || slot !== (back ? count : 0))) return;
-  const dest = event.key === 'Home' ? 0 : event.key === 'End' ? columns.length - 1 : index + (back ? -1 : 1);
+  const tab = key === 'Tab';
+  if (!tab && !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
+  const back = key === 'ArrowLeft' || (tab && event.shiftKey);
+  if (tab && ((!horizontal.value && columns.length <= 32) || slot !== (back ? count : 0))) return;
+  const dest = key === 'Home' ? 0 : key === 'End' ? columns.length - 1 : index + (back ? -1 : 1);
   const next = columns[dest]?.task;
   if (!next) return;
   event.preventDefault();
@@ -283,9 +342,20 @@ function navigate(event) {
 }
 
 function display(value) {
-  tooltip.value?.hide();
+  endPreview();
   const changedLimit = data.value?.limit !== value.limit;
+  const previous = data.value;
   data.value = value;
+  if (!changedLimit && props.active) {
+    const newest = new Map(previous.tasks.map(task => [task.pid, task.records[0]?.key]));
+    const changed = new Set(value.tasks.filter(task => task.records.length && newest.get(task.pid) !== task.records[0].key)
+      .map(task => task.pid));
+    nextTick(() => {
+      for (const node of scroll.value?.querySelectorAll('.recent-task') || []) {
+        if (changed.has(node.dataset.task)) flash(node.querySelector('[data-slot="1"]'));
+      }
+    });
+  }
   if (selected.value) {
     const task = value.tasks.find(item => item.pid === selected.value.pid);
     if (!task || (changedLimit && !task.records.some(record => record.key === selected.value.key))) selected.value = null;
@@ -341,8 +411,10 @@ async function load(silent = true, replace = false) {
     if (alive && id === requestId) inFlight = loading.value = false;
   }
 }
+watch([limit, horizontal], () => {
+  writePreference(preferenceKey(), { limit: limit.value, horizontal: horizontal.value });
+});
 watch(limit, () => {
-  writePreference(preferenceKey(), { limit: limit.value });
   pending.value = null;
   load(false, true);
 }, { flush: 'sync' });
@@ -352,6 +424,8 @@ watch(() => props.userKey, () => {
   data.value = pending.value = selected.value = null;
   error.value = '';
   clearFilters();
+  order.value = 'group';
+  horizontal.value = savedRows();
   if (limit.value !== savedLimit()) limit.value = savedLimit();
   else if (props.active) load(false, true);
 }, { flush: 'sync' });
@@ -490,6 +564,32 @@ onBeforeUnmount(() => {
 .recent-selection { min-height: 64px; gap: 12px; }
 .recent-selection > div { margin-right: auto; overflow-wrap: anywhere; min-width: 0; }
 .recent-selection p { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+.matrix-direction { display: flex; background: var(--panel-soft); border: 1px solid var(--line); padding: 3px; border-radius: var(--radius); }
+.matrix-direction button { color: var(--muted-strong); padding: 5px 12px; border: 0; background: transparent; border-radius: 5px; }
+.matrix-direction button[aria-pressed=true] { background: var(--accent-soft); color: var(--brand-strong); box-shadow: 0 1px 3px var(--line); }
+.recent-tools select { width: auto; font-size: 13px; }
+.recent-ranks .axis { color: var(--brand-strong); background: var(--brand-soft); font-weight: 700; }
+.recent-cell.axis { box-shadow: 0 0 0 3px var(--brand-soft); border-color: var(--brand); }
+.horizontal { --name: clamp(114px, 26cqi, 268px); scroll-padding: 42px 8px 4px var(--name); overflow-anchor: none; }
+.horizontal .recent-groups { display: block; padding: 0; width: calc(var(--name) + var(--limit) * 38px); }
+.horizontal .recent-ranks, .horizontal .recent-task {
+  width: 100%; grid-template: 1fr / var(--name) repeat(var(--limit), minmax(38px, 1fr));
+  gap: 0; align-items: center; justify-items: stretch;
+}
+.horizontal .recent-ranks { height: 40px; top: 0; left: auto; border: 0; font-family: var(--sans); }
+.horizontal .recent-ranks > * { height: 100%; }
+.horizontal .rank-spacer { left: 0; padding-left: 14px; justify-items: start; }
+.horizontal .recent-columns { display: block; }
+.horizontal .recent-task { height: var(--row-height); border-bottom: 1px solid var(--line); border-radius: 0; }
+.horizontal .recent-cell { justify-self: center; width: min(80%, 54px); }
+.horizontal .recent-task-name {
+  grid-column: 1; grid-row: 1; display: grid; width: 100%; height: 100%; min-width: 0;
+  grid-template-columns: minmax(0,1fr); left: 0; padding: 5px 12px; text-align: left; border-radius: 0;
+}
+.horizontal .recent-task-name span, .horizontal .recent-task-name small { writing-mode: horizontal-tb; letter-spacing: normal; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.horizontal .recent-task:is(:hover, :focus-within) .recent-task-name { background: var(--panel-soft); }
+.horizontal .recent-task-name span { color: var(--ink); font-size: 13px; font-weight: 600; }
+.horizontal .recent-task-name small { font-size: 11px; color: var(--muted); }
 @container (max-width: 735px) {
   .with-failures { grid-template-columns: minmax(0, 1fr); }
   .recent-legend .key-hint { display: none; }

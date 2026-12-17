@@ -31,6 +31,8 @@ async function mockTasks(page, rows = tasks) {
     const matched = rows.filter(row => (!ids.length || ids.includes(row.id))
       && (!query.get('tag') || row.tags?.includes(query.get('tag')))
       && (!query.get('taskname') || row.name.includes(query.get('taskname')))
+      && (query.get('status') !== 'paused' || row.state === 'pause')
+      && (query.get('status') !== 'streak' || row.failed_times >= 2)
       && (query.get('status') !== 'enabled' || row.state === 'true'));
     return route.fulfill(reply({ items: matched.slice(offset, offset + size), total: matched.length }));
   });
@@ -39,6 +41,87 @@ async function mockTasks(page, rows = tasks) {
 const view = (page, label) => page.getByRole('group', { name: '任务视图' }).getByRole('button', { name: label, exact: true });
 const status = page => page.getByLabel('任务状态', { exact: true });
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+
+test('quick filters preserve drafts and named filters restore the applied query', async ({ page }) => {
+  const queries = await mockTasks(page, [...tasks, sample('job-6', { failed_times: 3, last_status: 1 })]);
+  await login(page);
+  const quick = page.getByRole('group', { name: '快捷筛选' });
+  const search = page.locator('#taskname');
+  await search.fill('结算');
+  await quick.getByText('连续失败').click();
+  await expect(page.locator('.task-table .latest .streak')).toHaveText('连败 3 次');
+  await expect(search).toHaveValue('结算');
+  await quick.getByText('已暂停').click();
+  await search.press('Enter');
+  await expect(page.locator('.task-row-id')).toHaveText('job-3');
+  await page.getByRole('button', { name: '常用筛选' }).click();
+  await page.getByLabel('筛选名称').fill('暂停的结算任务');
+  await page.getByRole('button', { name: '保存当前筛选' }).click();
+  await quick.getByText('全部任务').click();
+  await expect(page.locator('.task-row-id')).toHaveCount(6);
+  await page.reload();
+  await page.getByRole('button', { name: /常用筛选/ }).click();
+  await page.getByRole('button', { name: '暂停的结算任务', exact: true }).click();
+  await expect(page.locator('.task-row-id')).toHaveText('job-3');
+  expect(Object.fromEntries(queries.at(-1))).toMatchObject({ status: 'paused', taskname: '结算', currentPage: '1' });
+  await page.getByRole('button', { name: '删除筛选 暂停的结算任务' }).click();
+  await expect(page.locator('.saved-list')).toHaveCount(0);
+});
+
+test('visible run strips open exact archive records and can be turned off', async ({ page }) => {
+  await mockTasks(page);
+  const requests = [];
+  const end = '2026-12-16 09:00:02.234567';
+  await page.route('**/api/taskinfo/matrix-recent?**', route => {
+    const ids = new URL(route.request().url()).searchParams.getAll('ids[]');
+    requests.push(ids);
+    return route.fulfill(reply({ tasks: ids.map(pid => ({ pid, records: pid !== tasks[0].id ? [] :
+      ['failed', 'timed_out', 'success'].map((status, i) => ({
+        pid, run_id: 'archived-' + i, status, start_time: '2026-12-16 09:00:00',
+        end_time: '2026-12-16 09:00:02', query_end: end,
+      })) })) }));
+  });
+  await page.route('**/api/taskinfo/taskLogDetail?**', route => route.fulfill(reply('归档正文')));
+  await login(page);
+  const strip = page.locator('.run-strip').first();
+  const cells = strip.getByRole('button');
+  await expect(cells).toHaveCount(3);
+  expect(requests).toEqual([tasks.map(row => row.id)]);
+  await expect(cells.last()).toHaveClass('danger');
+  await cells.last().hover();
+  const tip = page.getByRole('tooltip');
+  await expect(tip).toContainText('脚本失败');
+  await expect(tip).toContainText('耗时 2.0 秒');
+  await cells.last().focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(tip).toContainText('超时或资源终止');
+  const log = page.waitForRequest('**/api/taskinfo/taskLogDetail?**');
+  await page.keyboard.press('Enter');
+  expect(Object.fromEntries(new URL((await log).url()).searchParams)).toMatchObject({
+    pid: tasks[0].id, id: 'archived-1', end_time: end,
+  });
+  await expect(page.getByRole('dialog').getByLabel('执行日志', { exact: true })).toHaveText('归档正文');
+  await page.keyboard.press('Escape');
+  await expect(cells.nth(1)).toBeFocused();
+  await page.getByText('显示列', { exact: true }).click();
+  await page.getByLabel('最近 10 次执行', { exact: true }).uncheck();
+  await page.reload();
+  await expect(page.locator('.task-row-id')).toHaveCount(5);
+  await expect(page.locator('.run-strip')).toHaveCount(0);
+  expect(requests).toHaveLength(1);
+});
+
+test('a failed history read leaves the latest result and task controls usable', async ({ page }) => {
+  await mockTasks(page);
+  await page.route('**/api/taskinfo/matrix-recent?**', route => route.abort());
+  await login(page);
+  const row = page.locator('.task-table tbody tr').first();
+  await expect(row.locator('.run-strip')).toHaveText('历史暂不可用');
+  await expect(row.locator('.latest')).toHaveText('成功');
+  await expect(row.getByRole('button', { name: '手动执行' })).toBeEnabled();
+  await row.locator('.task-name-link').click();
+  await expect(page.locator('.task-workbench')).toBeVisible();
+});
 
 test('instant filters and removable conditions leave unsubmitted text alone', async ({ page }) => {
   const queries = await mockTasks(page);

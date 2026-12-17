@@ -30,15 +30,32 @@
 .task-table .task-actions { display: flex; gap: 6px; justify-content: flex-start; flex-wrap: nowrap; }
 .task-table .task-actions > .btn { min-width: 0; min-height: 34px; padding: 6px 10px; white-space: nowrap; font-size: 13px; }
 .task-table tbody td { vertical-align: middle; }
-.task-table .task-identity .filter-actions { gap: 4px; }
-.task-table .task-identity .filter-actions .tag { min-height: 20px; padding: 1px 6px; font-weight: 400; font-size: 11px; }
 .task-table tbody tr:has(.task-identity > input:checked) { background: var(--accent-soft); }
 .task-table tbody tr { background: var(--panel); }
 .task-table tbody tr > td, .task-table tbody tr > .task-name-cell, .task-table tbody tr > .action-cell { background: inherit; transition: background-color .15s ease; }
 .task-table tbody tr:hover, .task-table tbody tr:focus-within { background: var(--row-hover); }
+.task-table tbody tr[data-selected=true] { background: color-mix(in srgb, var(--brand) 10%, var(--panel)); }
+.task-table .task-name-link:is(:hover, :focus-visible) { color: var(--brand-strong); }
+.task-table tbody .task-row-id { letter-spacing: .01em; }
+.task-actions > .btn.view-execution {
+  color: var(--active);
+  background: var(--active-soft);
+  border-color: transparent;
+  font-weight: 600;
+}
+.task-actions > .btn.view-execution:hover:not(:disabled) { border-color: var(--active); }
+.task-table .task-actions > .btn:not(.run-once, .view-execution) {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--muted-strong);
+}
+.task-table .task-actions > .btn:not(.run-once, .view-execution):enabled:is(:hover, :focus-visible) {
+  color: var(--brand-strong);
+  background: var(--panel);
+  border-color: var(--brand);
+}
 .task-table thead th, .task-table thead th:first-child, .task-table thead th:last-child { background: var(--table-head); color: var(--muted-strong); font-size: 13px; font-weight: 600; padding-block: 13px; }
 .task-name-copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
-.task-name-copy > .mono { font-size: 11px; }
 .task-table .task-name-link { font-size: 16px; line-height: 24px; }
 .task-table .task-identity { align-items: flex-start; min-height: 0; }
 .task-table .task-identity > input { flex: none; margin: 5px 0 0; }
@@ -49,8 +66,39 @@
 .task-identity { align-items: center; gap: 7px; }
 .action-menu { position: fixed; z-index: 90; display: grid; gap: 4px; width: 180px; max-height: calc(100dvh - 16px); overflow-y: auto; background-color: var(--panel); padding: 8px; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--menu-shadow); }
 .action-menu > button { text-align: left; justify-content: flex-start; border-color: transparent; }
+.action-menu > .btn:not(.danger, .warning, .primary):enabled:hover {
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+  border-color: transparent;
+  box-shadow: none;
+}
 .action-menu > button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 .nav-tooltip { position: fixed; z-index: 600; pointer-events: none; transform: translateY(-50%); padding: 9px 12px; border-radius: 9px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); box-shadow: var(--tooltip-shadow); font-size: 12px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Only animate the incoming view. Refreshing data leaves its root mounted. */
+  .content > :is(.panel, .dashboard-overview, .execution-matrix-workspace) {
+    animation: workspace-enter 160ms var(--ease-out);
+  }
+  @keyframes workspace-enter { from { opacity: .55; } }
+  .action-menu, .user-dropdown { animation: menu-enter 140ms var(--ease-out); }
+  @keyframes menu-enter { from { opacity: 0; transform: translateY(-4px); } }
+  .tag:is(.running, .queued, .success, .danger, .warning, .info) {
+    transition: color 240ms, background-color 240ms, box-shadow 240ms;
+  }
+  /* Keep looping animations off of task lists and historical records. */
+  .workbench-summary .tag.running::before { animation: run-pulse 2s ease-in-out infinite; }
+  @keyframes run-pulse {
+    50% { opacity: .55; box-shadow: 0 0 0 4px var(--active-soft); }
+  }
+}
+@media (min-width: 981px) and (prefers-reduced-motion: no-preference) {
+  .app-shell { transition: grid-template-columns 200ms var(--ease-out); }
+  .nav-expanded :is(.brand-copy, .nav-label, .user-name) {
+    animation: label-enter 120ms 80ms backwards;
+  }
+  @keyframes label-enter { from { opacity: 0; } }
+}
 .storage-keep { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
 .storage-keep .input { width: 90px; }
 .storage-table { max-height: 400px; margin-top: 18px; }

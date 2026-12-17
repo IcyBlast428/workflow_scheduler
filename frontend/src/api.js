@@ -212,8 +212,8 @@ export const api = {
   taskState(params) {
     return request('/api/taskinfo/state', { params });
   },
-  dashboard(params = {}) {
-    return request('/api/taskinfo/dashboard', { params });
+  dashboard(params = {}, signal) {
+    return request('/api/taskinfo/dashboard', { params, signal });
   },
   resourcePeak(at, from, signal) {
     return request('/api/taskinfo/resource-peak', { params: { at, from }, signal });
@@ -264,6 +264,9 @@ export const api = {
   saveTaskDescription(body) { return request('/api/taskinfo/description', { method: 'POST', body }); },
   executionMatrix(params = {}) { return request('/api/taskinfo/matrix', { params, timeout: 30000 }); },
   recentExecutionMatrix(limit, cursor) { return request('/api/taskinfo/matrix-recent', {params:cursor ? {limit,cursor} : {limit},timeout:30000}); },
+  taskRecentResults(ids, signal) {
+    return request('/api/taskinfo/matrix-recent', { params: { limit: 10, ids }, signal, timeout: 8000 });
+  },
   taskSources(pid, dir = '', offset = 0) { return request('/api/taskinfo/source', { params: { pid, dir, offset } }); },
   taskSource(pid, file) { return request('/api/taskinfo/source', { params: { pid, file } }); },
   runs(pid) { return request('/api/taskinfo/runs', { params: { pid } }); },

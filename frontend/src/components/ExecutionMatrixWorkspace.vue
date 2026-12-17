@@ -32,7 +32,11 @@ watch(tab,value=>visited.add(value),{immediate:true});
   color: var(--muted-strong); background: transparent;
 }
 .matrix-workspace-tabs .btn:hover { background: var(--panel-soft); box-shadow: none; }
-.matrix-workspace-tabs .btn.primary { background: var(--brand-soft); color: var(--brand-strong); }
+.matrix-workspace-tabs .btn.primary,
+.matrix-workspace-tabs .btn.primary:hover:not(:disabled) {
+  background: var(--brand-soft); color: var(--brand-strong);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 22%, transparent);
+}
 @media (max-width: 560px) {
   .matrix-workspace-tabs { gap: 2px; }
   .matrix-workspace-tabs .btn { flex: 1; font-size: 13px; padding-inline: 3px; }

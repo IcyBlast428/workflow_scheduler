@@ -39,10 +39,12 @@ def _latest_rows(db, batch, limit):
             yield from db.execute_query_sql(' UNION ALL '.join([branch] * len(pids)), params=params)
 
 
-def snapshot(limit=25):
+def snapshot(limit=25, *, specs=None):
+    if specs is None:
+        specs = discover_task_specs()
     tasks = [{'pid':spec['pid'], 'name':spec.get('task_name') or spec.get('folder_name') or spec['pid'],
               'group':spec.get('group_name') or '未分组', 'records':[]}
-             for spec in sorted(discover_task_specs(),key=lambda spec:(spec.get('group_name',''),spec['pid']))]
+             for spec in sorted(specs,key=lambda spec:(spec.get('group_name',''),spec['pid']))]
     if len(tasks)>1000:
         raise ValueError('最近执行结果支持最多 1000 个任务。')
     with GaussDB() as db:

@@ -24,10 +24,6 @@
           更多筛选{{ advancedCount ? ' · ' + advancedCount : '' }}
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg>
         </button>
-        <label class="checkbox-row" :class="{ active: onlyFavorites }">
-          <input :checked="onlyFavorites" type="checkbox" @change="$emit('favorites-only', $event.target.checked)">
-          仅看收藏
-        </label>
       </div>
     </div>
     <div v-show="advancedOpen" id="task-advanced-filters" class="task-search-advanced">
@@ -56,17 +52,27 @@
       <span v-if="hasDraft" class="unsaved" role="status">有未应用的输入，按回车搜索</span>
     </div>
   </form>
+  <TaskQuickFilters :tasks="tasks" :user-key="userKey" :only-favorites="onlyFavorites"
+    :statuses="statuses" :fields="fields" :has-draft="hasDraft"
+    @status="$emit('filter', 'status', $event)" @reset="$emit('reset')" @preset="$emit('preset', $event)">
+    <label class="checkbox-row" :class="{ active: onlyFavorites }">
+      <input :checked="onlyFavorites" type="checkbox" @change="$emit('favorites-only', $event.target.checked)">
+      仅看收藏
+    </label>
+  </TaskQuickFilters>
 </template>
 <script setup>
 import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue';
+import TaskQuickFilters from './TaskQuickFilters.vue';
 
 const props = defineProps({
   tasks: { type: Object, required: true },
+  userKey: String,
   onlyFavorites: Boolean,
   narrow: Boolean,
 });
-const emit = defineEmits(['filter', 'search', 'reset', 'restore-list', 'favorites-only']);
-const statuses = { '': '全部状态', active: '有活动实例', failed: '最近结果异常', invalid: '配置异常', enabled: '调度已启用' };
+const emit = defineEmits(['filter', 'search', 'reset', 'restore-list', 'favorites-only', 'preset']);
+const statuses = { '': '全部状态', active: '有活动实例', failed: '最近结果异常', streak: '连续失败', paused: '已暂停', invalid: '配置异常', enabled: '调度已启用' };
 const fields = { taskname: '名称', tag: '标签', status: '状态', taskid: 'ID', taskgroup: '分组', owner: '负责人' };
 const nameInput = ref(null);
 const advancedOpen = ref(false);
@@ -110,8 +116,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', focusSearch));
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
-  padding: 18px var(--panel-padding);
-  border-bottom: 1px solid var(--line);
+  padding: 12px var(--panel-padding) 8px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--panel-soft) 45%, transparent), transparent);
 }
 .task-search-basic, .task-search-advanced {
   display: grid;
@@ -129,13 +135,14 @@ svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.7; stroke
 .search-field svg { left: 12px; width: 17px; height: 17px; }
 kbd { right: 10px; padding: 2px 6px; font: 12px var(--mono); border-radius: 4px; border: 1px solid var(--line-strong); }
 .search-field:focus-within kbd { visibility: hidden; }
+.search-field:focus-within svg { color: var(--brand); }
 .search-field input::-webkit-search-cancel-button { cursor: pointer; }
 .filter-actions { gap: 8px; }
 .filter-actions .btn { padding-inline: 13px; }
 .filter-actions .primary { padding-inline: 20px; }
 .advanced[aria-expanded=true] { border-color: var(--brand); color: var(--brand-strong); }
 .advanced[aria-expanded=true] svg { transform: rotate(180deg); }
-.checkbox-row { display: flex; align-items: center; min-height: var(--control-height); cursor: pointer; margin-left: 6px; }
+.checkbox-row { display: flex; align-items: center; min-height: 30px; cursor: pointer; white-space: nowrap; }
 .checkbox-row.active { color: var(--brand-strong); }
 .conditions, .conditions button { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .conditions { flex-wrap: wrap; min-width: 0; color: var(--muted); gap: 6px 8px; }

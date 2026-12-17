@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import test_local_integration  # Disposable PostgreSQL schema.
 from app.bootstrap import run_summary, snapshot_cache
-from app.bootstrap.dashboard_trend import execution_trend
+from app.bootstrap.dashboard_trend import daily_trend, execution_trend
 from app.bootstrap.database import GaussDB
 from app.bootstrap.execution_state import MISSED, SKIPPED
 
@@ -27,6 +27,28 @@ class DashboardTrendTests(unittest.TestCase):
         expected = [dict(hour=str(self.start + dt.timedelta(hours=i)), success=0, failed=0, other=0)
                     for i in range(24)]
         self.assertEqual(execution_trend(self.now), expected)
+
+    def test_daily_windows_roll_over_midnight_and_cache_separately(self):
+        now = dt.datetime(2034, 1, 1, 10)
+        with GaussDB() as db:
+            self.insert(db, 'daily-outside-week', 1, now - dt.timedelta(days=7))
+            self.insert(db, 'daily-first', 0, now - dt.timedelta(days=6, hours=10))
+            self.insert(db, 'daily-a', 0, now - dt.timedelta(hours=9))
+            self.insert(db, 'daily-b', -9, now)
+            self.insert(db, 'daily-c', SKIPPED, now)
+        with patch.object(GaussDB, 'execute_query_sql', autospec=True,
+                          side_effect=GaussDB.execute_query_sql) as read:
+            week = daily_trend(now, 7)
+            self.assertEqual(week, daily_trend(now, 7))
+            month = daily_trend(now, 30)
+            self.assertEqual(read.call_count, 2)
+        self.assertEqual(len(month), 30)
+        self.assertEqual(week, month[-7:])
+        self.assertEqual(week[0]['success'], 1)
+        self.assertEqual(week[-1], dict(hour='2034-01-01 00:00:00', success=1, failed=1, other=1))
+        self.assertEqual(month[-8]['failed'], 1)
+        with self.assertRaises(ValueError):
+            daily_trend(now, 365)
 
     def test_single_windowed_read_includes_pending_and_summarized_outcomes_once(self):
         for source in ('summarized', 'pending'):

@@ -34,3 +34,17 @@ export function displayDateTime(value, fallback = '—') {
   const date = Object.fromEntries(parts.map(part => [part.type, part.value]));
   return `${date.year}-${date.month}-${date.day} ${date.hour}:${date.minute}:${date.second}`;
 }
+
+export function nextRunLabel(value, now) {
+  const time = timestamp(value);
+  if (!Number.isFinite(time)) return value || '未安排';
+  const delta = time - now;
+  if (delta > 0 && delta < 3600000) {
+    return delta < 60000 ? '1 分钟内' : Math.ceil(delta / 60000) + ' 分钟后';
+  }
+  const exact = displayDateTime(value);
+  const day = exact.slice(0, 10);
+  const diff = (timestamp(day + ' 00:00') - timestamp(businessDate(new Date(now)) + ' 00:00')) / 86400000;
+  const label = ({ '-1': '昨天', 0: '今天', 1: '明天' })[diff];
+  return label ? label + ' ' + exact.slice(11, 16) : exact;
+}

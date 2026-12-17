@@ -27,7 +27,7 @@
     </div>
 
     <div class="insight-column">
-      <section class="surface-card alerts" aria-labelledby="dashboard-failures">
+      <section class="surface-card alerts" :class="{ urgent: summary.failed_jobs || summary.invalid }" aria-labelledby="dashboard-failures">
         <header>
           <h2 id="dashboard-failures">异常任务</h2>
           <button v-if="summary.failed_jobs" type="button" class="more" @click="$emit('tasks', 'failed')">
@@ -35,20 +35,25 @@
           </button>
         </header>
         <ul v-if="insights.failures?.length">
-          <li v-for="task in insights.failures" :key="task.pid">
+          <li v-for="task in insights.failures" :key="task.pid" class="failure-row">
             <button type="button" class="entry failure" @click="inspect(task)">
               <span class="identity">
                 <span class="name" :title="task.name">{{ task.name }}</span>
                 <span class="description">
-                  <span class="danger">{{ exitLabel(task.last_status) }}</span>
+                  <span :class="exitClass(task.last_status)">{{ exitLabel(task.last_status) }}</span>
+                  <b v-if="task.failed_times >= 2" class="streak">连败 {{ task.failed_times }} 次</b>
                   <time v-if="task.end_time" :title="displayDateTime(task.end_time)">{{ when(task.end_time) }}</time>
                 </span>
               </span>
               <span class="action">{{ hasRecord(task) ? '查看日志' : '查看任务' }}</span>
             </button>
+            <div v-if="hasRecord(task)" class="failure-actions">
+              <button type="button" @click="$emit('detail', task.pid)">查看任务</button>
+              <button v-if="canManage" type="button" :disabled="pendingActions?.[task.pid]" @click="$emit('rerun', task)">重新执行</button>
+            </div>
           </li>
         </ul>
-        <p v-else class="empty">{{ insights.failures ? '暂无执行异常的任务' : '暂时无法读取异常任务' }}</p>
+        <p v-else class="empty quiet">{{ insights.failures ? '暂无执行异常的任务' : '暂时无法读取异常任务' }}</p>
         <button v-if="summary.invalid" type="button" class="config" @click="$emit('tasks', 'invalid')">
           <span>{{ summary.invalid }} 个任务配置异常</span>查看列表 →
         </button>
@@ -93,8 +98,9 @@ import { displayDateTime, timestamp } from '../timebase.js';
 const props = defineProps({
   insights: { type: Object, required: true },
   summary: { type: Object, required: true },
+  canManage: Boolean, pendingActions: Object,
 });
-const emit = defineEmits(['record', 'detail', 'tasks', 'logs']);
+const emit = defineEmits(['record', 'detail', 'tasks', 'logs', 'rerun']);
 
 function when(value) {
   const time = displayDateTime(value);
@@ -126,6 +132,19 @@ function inspect(task) {
   grid-template-columns: minmax(0, 1fr);
 }
 .dashboard-insights { grid-template-columns: minmax(0, 3fr) minmax(340px, 2fr); }
+.insight-column { align-content: start; }
+.alerts.urgent {
+  border-color: color-mix(in srgb, var(--danger) 33%, var(--line));
+  background-image: linear-gradient(135deg, color-mix(in srgb, var(--danger) 6%, transparent), transparent 75%);
+}
+.urgent h2::before { content: ''; display: inline-block; width: 7px; height: 7px; background: var(--danger); border-radius: 50%; margin: 0 8px 2px 0; }
+.alerts .quiet { padding-block: 10px 0; justify-content: start; }
+.streak { padding: 1px 6px; background: var(--danger-soft); color: var(--danger); border-radius: 5px; }
+.failure-row { display: flex; align-items: center; column-gap: 14px; }
+.failure-row .entry { flex: 1; min-width: 0; }
+.failure-actions { display: flex; gap: 12px; flex: none; }
+.failure-actions button { color: var(--muted-strong); font-size: 12px; min-height: 34px; }
+.failure-actions button:enabled:hover { text-decoration: underline; color: var(--brand-strong); }
 section:not(.execution-trend) {
   container-type: inline-size;
   display: flex;
@@ -153,6 +172,8 @@ time { white-space: nowrap; color: var(--muted); font-size: 12px; font-variant-n
 .result { padding: 3px 9px; border-radius: 6px; background: var(--panel-soft); color: var(--muted-strong); font-size: 12px; }
 .result.success { color: var(--success); background: var(--success-soft); }
 .result.danger { background: var(--danger-soft); }
+.result.warning { background: var(--warning-soft); }
+.warning { color: var(--warning); }
 .danger { color: var(--danger); }
 .identity { min-width: 0; display: grid; gap: 6px; }
 .description { flex-wrap: wrap; justify-content: start; font-size: 12px; gap: 2px 10px; }
@@ -163,6 +184,8 @@ time { white-space: nowrap; color: var(--muted); font-size: 12px; font-variant-n
 .no-plans { flex-direction: column; gap: 12px; }
 .no-plans svg { width: 30px; height: 30px; stroke-width: 1.4; }
 @container (max-width: 460px) {
+  .failure-row { display: block; }
+  .failure-actions { justify-content: end; margin-top: -6px; }
   .run { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px 8px; }
   .run time { grid-column: 1; grid-row: 2; text-align: left; }
   .run .result, .run svg { grid-row: span 2; }
@@ -172,6 +195,6 @@ time { white-space: nowrap; color: var(--muted); font-size: 12px; font-variant-n
 @media (max-width: 1040px) {
   .dashboard-insights { grid-template-columns: minmax(0, 1fr); }
   .insight-column { display: contents; }
-  .alerts { order: -1; }
+  .alerts.urgent { order: -1; }
 }
 </style>

@@ -142,3 +142,33 @@ test('all 1000 tasks contribute to counts and failure navigation while offscreen
   expect(box.y).toBeGreaterThanOrEqual(header.y + header.height);
   expect(await chart.locator('.recent-cell').count()).toBeLessThan(400);
 });
+
+test('horizontal results keep virtual rows, sort across groups and remember orientation', async ({page}) => {
+  const tasks = Array.from({length:500}, (_, i) => task(i, ['success']));
+  tasks[20] = task(20, ['success','failed','failed']);
+  tasks[499] = task(499, ['timed_out','success']);
+  tasks[100] = task(100, []);
+  const chart = await openRecent(page, tasks);
+  await chart.getByRole('button', { name:'横向' }).click();
+  expect(await chart.locator('.recent-task').count()).toBeLessThan(35);
+  await chart.locator('.failure-row').last().click();
+  const failed = chart.locator('[data-task="sync-499"] [data-slot="1"]');
+  await expect(failed).toBeFocused();
+  await expect(failed).toBeInViewport();
+  await page.keyboard.press('ArrowLeft');
+  await expect(chart.locator('[data-task="sync-499"] [data-slot="2"]')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(chart.locator('[data-task="sync-498"] [data-slot="1"]')).toBeFocused();
+  await chart.getByLabel('隐藏全部成功').check();
+  await expect(chart.locator('.recent-task')).toHaveCount(3);
+  const sort = chart.getByLabel('执行结果排序');
+  await sort.selectOption('streak');
+  await expect(chart.locator('.recent-task').first()).toHaveAttribute('data-task', 'sync-499');
+  await sort.selectOption('rate');
+  await expect(chart.locator('.recent-task').first()).toHaveAttribute('data-task', 'sync-20');
+  await expect(chart.locator('.recent-task').last()).toHaveAttribute('data-task', 'sync-100');
+  await page.setViewportSize({width: 390,height:844});
+  await page.reload();
+  await expect(chart.locator('.recent-scroll.horizontal')).toBeVisible();
+  await expect(chart.locator('[data-task="sync-0"] [data-slot="1"]')).toBeInViewport();
+});

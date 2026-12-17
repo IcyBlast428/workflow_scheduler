@@ -1,6 +1,7 @@
 <template>
   <section class="panel">
-    <TaskFilters :tasks="tasks" :narrow="narrow" :only-favorites="onlyFavorites"
+    <TaskFilters :key="userKey" :user-key="userKey" :tasks="tasks" :narrow="narrow" :only-favorites="onlyFavorites"
+      @preset="$emit('preset', $event)"
       @search="$emit('search')" @reset="$emit('reset')" @restore-list="$emit('restore-list')"
       @filter="(key, value) => $emit('filter', key, value)" @favorites-only="$emit('favorites-only', $event)" />
     <details v-if="batchFailures.length" class="batch-failures" open>
@@ -73,7 +74,7 @@
       <button type="button" class="btn" @click="$emit('retry')">重新加载任务</button>
     </div>
     <div v-if="!tasks.items.length && !tasks.error" class="empty-state">
-      <strong v-if="tasks.loading || !tasks.loaded">正在读取任务</strong>
+      <strong v-if="tasks.loading || !tasks.loaded" role="status">正在读取任务</strong>
       <template v-else-if="onlyFavorites && !favorites.length">
         <strong>还没有收藏任务</strong>
         <span>点击卡片上的星标，或在任务的更多操作中收藏。</span>
@@ -90,8 +91,9 @@
       </template>
       <strong v-else>暂无任务</strong>
     </div>
-    <TaskTable
+    <TaskTable :key="userKey"
       v-else-if="tasks.items.length"
+      @record="$emit('record', $event)"
       :rows="tasks.items" :columns="columns" :density="density" :view="view"
       :busy="batchBusy"
       :pending-actions="pendingActions"
@@ -145,6 +147,8 @@ const props = defineProps({
   canOperate: Boolean,
 });
 const emit = defineEmits([
+  'preset',
+  'record',
   'starter',
   'search',
   'reset',
@@ -167,6 +171,7 @@ const emit = defineEmits([
   'favorites-only',
 ]);
 const optionalColumns = [
+  { key: 'recent', label: '最近 10 次执行' },
   { key: 'group', label: '组名' },
   { key: 'pending', label: '活动实例 / 上限' },
   { key: 'failed', label: '连续 / 累计失败' },
@@ -178,15 +183,14 @@ watch(preferenceKey, key => {
   tablePreferences.value = {
     density: saved.density === 'compact' ? 'compact' : 'standard',
     view: ['grid', 'cards'].includes(saved.view) ? saved.view : 'list',
-    columns: Array.isArray(saved.columns)
-      ? optionalColumns.filter(option => saved.columns.includes(option.key)).map(option => option.key)
-      : [],
+    columns: optionalColumns.filter(({ key }) => key === 'recent' && !saved.recentConfigured ||
+      Array.isArray(saved.columns) && saved.columns.includes(key)).map(option => option.key),
   };
 }, { immediate: true });
 
 function updateTablePreferences(values) {
   tablePreferences.value = { ...tablePreferences.value, ...values };
-  writePreference(preferenceKey.value, tablePreferences.value);
+  writePreference(preferenceKey.value, { ...tablePreferences.value, recentConfigured: true });
 }
 const density = computed({
   get: () => tablePreferences.value.density,
@@ -304,7 +308,13 @@ const hasFilters = computed(() => props.onlyFavorites ||
   font-size: 13px;
 }
 .task-view-switch > button:not([aria-pressed="true"]):hover { color: var(--ink); background: var(--button-bg); }
-.task-view-switch > button[aria-pressed="true"] { color: var(--brand-strong); background: var(--brand-soft); font-weight: 600; }
+.task-view-switch > button[aria-pressed="true"] {
+  color: var(--brand-strong); background: var(--panel); font-weight: 600;
+  box-shadow: var(--control-shadow), inset 0 0 0 1px var(--line);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .task-view-switch > button { transition: color var(--feedback), background-color var(--feedback); }
+}
 .task-view-switch svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.3; }
 .density-switch {
   display: inline-flex;

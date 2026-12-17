@@ -1,6 +1,6 @@
 <template>
   <div class="row-actions task-actions">
-    <button v-if="row.pending" class="btn primary" type="button" @click="$emit('execution', row)">
+    <button v-if="row.pending" class="btn view-execution" type="button" @click="$emit('execution', row)">
       查看执行
     </button>
     <button v-else-if="canRun" class="btn run-once" type="button" :disabled="disabled" :title="callTaskTitle(row)" @click="$emit('call', row)">

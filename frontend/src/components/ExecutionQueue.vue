@@ -10,29 +10,36 @@
           <span>更新于 {{ updatedAt }}</span>
         </div>
       </header>
-      <div class="queue-summary" aria-label="队列概况">
-        <button v-for="key in quickFilters" :key="key" type="button" class="mini-stat"
-          :data-status="key" :aria-label="'筛选' + statuses[key]" :aria-pressed="applied.status === key"
-          :aria-description="state.counts ? (state.counts[key] || 0) + ' 条' : undefined"
-          :class="{ attention: state.counts?.[key] > 0 }" :disabled="locked" @click="quickSearch(key)">
-          <span>{{ statuses[key] }}<small v-if="key === 'expired' || key === 'rejected'"> · 24h</small></span>
-          <strong>{{ state.counts ? state.counts[key] || 0 : '—' }}</strong>
-        </button>
-        <div class="mini-stat">
-          <span>占用名额 / 上限</span>
-          <strong>{{ state.active ?? '—' }} <small>/ {{ state.max_active ?? '—' }}</small></strong>
+      <section class="queue-overview" aria-label="积压趋势">
+        <div class="queue-summary" aria-label="队列概况">
+          <button v-for="key in quickFilters" :key="key" type="button" class="mini-stat"
+            :data-status="key" :aria-label="'筛选' + statuses[key]" :aria-pressed="applied.status === key"
+            :aria-description="state.counts ? (state.counts[key] || 0) + ' 条' : undefined"
+            :class="{ attention: state.counts?.[key] > 0 }" :disabled="locked" @click="quickSearch(key)">
+            <span>{{ statuses[key] }}<small v-if="key === 'expired' || key === 'rejected'"> · 24h</small></span>
+            <strong>{{ state.counts ? state.counts[key] || 0 : '—' }}</strong>
+          </button>
+          <div class="mini-stat"><span>近 5 分钟净增</span><strong>{{ growth }}</strong></div>
+          <div class="mini-stat"><span>当前最长等待</span><strong>{{ waiting(state.oldest_wait_seconds) }}</strong></div>
         </div>
-        <div class="mini-stat"><span>当前最长等待</span><strong>{{ waiting(state.oldest_wait_seconds) }}</strong></div>
-      </div>
-      <div v-if="state.backlog" class="queue-stats" aria-label="积压趋势">
-        <span>排队容量 <b>{{ state.backlog.occupied }} / {{ state.backlog.maximum }}</b></span>
-        <span>近 5 分钟净增 <b>{{ growth }}</b></span>
-        <span>近 15 分钟峰值 <b>{{ state.backlog.peak ?? '—' }}</b></span>
-        <span>长任务名额 <b>{{ state.long_active ?? 0 }} / {{ state.max_long_active || '随全局' }}</b></span>
-        <button v-if="state.counts?.merged" type="button" class="btn" :disabled="locked" @click="quickSearch('merged')">24 小时已合并 {{ state.counts.merged }} 次</button>
-        <small v-if="!state.backlog.live">等待积压采样</small>
-        <small v-else-if="state.backlog.observed_seconds < 900">已采样 {{ waiting(state.backlog.observed_seconds) }}</small>
-      </div>
+        <div class="capacity-bars" role="group" aria-label="名额与容量">
+          <div v-for="bar in capacityBars" :key="bar.name" class="capacity-item" :class="{ full: bar.ratio === 1 }">
+            <span>{{ bar.name }}<small v-if="bar.shared"> · 随全局</small></span>
+            <b>{{ bar.used ?? '—' }} / {{ bar.max || '—' }}</b>
+            <div class="capacity-track" :role="bar.ratio == null ? undefined : 'meter'" :aria-label="bar.name"
+              aria-valuemin="0" :aria-valuemax="bar.max" :aria-valuenow="bar.ratio == null ? undefined : Math.min(bar.used, bar.max)"
+              :aria-valuetext="bar.ratio == null ? undefined : bar.used + ' / ' + bar.max">
+              <i v-if="bar.ratio != null" :style="{ width: 100 * bar.ratio + '%' }" />
+            </div>
+          </div>
+        </div>
+        <div v-if="state.backlog" class="queue-stats">
+          <span>近 15 分钟峰值 <b>{{ state.backlog.peak ?? '—' }}</b></span>
+          <button v-if="state.counts?.merged" type="button" class="btn" :disabled="locked" @click="quickSearch('merged')">24 小时已合并 {{ state.counts.merged }} 次</button>
+          <small v-if="!state.backlog.live">等待积压采样</small>
+          <small v-else-if="state.backlog.observed_seconds < 900">已采样 {{ waiting(state.backlog.observed_seconds) }}</small>
+        </div>
+      </section>
       <p v-if="state.backlog?.warning" class="inline-alert warning" role="alert">积压预警 · {{ state.backlog.warning }}</p>
       <p class="hint">以上统计不受筛选影响。等待超时与未接收按近 24 小时创建的请求统计，点击数字可筛选保留期内的记录。</p>
 
@@ -98,7 +105,7 @@
                 <small class="cell-subtitle" v-else-if="item.kind === 'missed'"><b>原计划</b>{{ displayDateTime(item.due_at) }}</small>
                 <small class="cell-subtitle" v-else><b>最晚</b>{{ displayDateTime(item.expires_at, '旧请求未设期限') }}</small>
               </td>
-              <td role="cell" class="queue-reason"><span>{{ requestMessage(item) }}</span></td>
+              <td role="cell" class="queue-reason"><span :class="{ waiting: item.status === 'pending' }">{{ requestMessage(item) }}</span></td>
               <td role="cell" class="queue-actions">
                 <div class="filter-actions">
                   <button v-if="item.status === 'pending'" type="button" class="btn cancel-request"
@@ -157,7 +164,7 @@ const statuses = {
 };
 const quickFilters = ['pending', 'unknown', 'expired', 'rejected'];
 const kinds = { missed:'停机漏调', direct:'手动执行', scheduled:'自动计划', manual:'参数化执行', trial:'试运行', retry:'重试', backfill:'补跑', replay:'历史重跑' };
-const tone = status => ({ pending:'warning', dispatching:'active', expired:'danger', rejected:'danger', unknown:'warning' })[status] || 'info';
+const tone = status => ({ pending:'queued', dispatching:'active', expired:'warning', rejected:'danger', unknown:'warning' })[status] || 'info';
 const growth = computed(() => {
   const count = state.value.backlog?.growth_5m;
   return count == null ? '—' : count > 0 ? '+' + count : String(count);
@@ -174,14 +181,30 @@ function waiting(value) {
   return Math.floor(value / 3600) + ' 时 ' + Math.floor(value / 60) % 60 + ' 分';
 }
 function requestMessage(item) {
-  if (item.status === 'pending' && item.message && item.message === state.value.reason) return '同全局等待原因';
-  return item.message || '—';
+  if (item.status !== 'pending') return item.message || '—';
+  if (item.message) return item.message;
+  const s = state.value;
+  if (s.reason || s.resource_reason) return '全局 · ' + (s.reason || s.resource_reason);
+  if (s.max_active && s.active >= s.max_active) return '全局执行名额已满';
+  return '等待派发检查';
 }
 
 const state = ref({}), loaded = ref(false), loading = ref(false), updatedAt = ref('');
 const feedback = ref(''), feedbackError = ref(false), error = ref('');
 const reviewing = ref(null), busy = ref(false), expanded = ref(''), scrollArea = ref(null);
 const locked = computed(() => loading.value || busy.value || Boolean(reviewing.value));
+const capacityBars = computed(() => {
+  const s = state.value;
+  const bar = (name, used, max, shared = false) => ({
+    name, used, max, shared,
+    ratio: max > 0 && Number.isFinite(used) ? Math.min(1, Math.max(0, used / max)) : null,
+  });
+  return [
+    bar('当前执行名额', s.active, s.max_active),
+    bar('长任务名额', s.long_active, s.max_long_active === 0 ? s.max_active : s.max_long_active, s.max_long_active === 0),
+    bar('排队容量', s.backlog?.occupied, s.backlog?.maximum),
+  ];
+});
 const items = computed(() => state.value.items || []);
 const pages = computed(() => Math.max(1, Math.ceil((state.value.total || 0) / (state.value.page_size || 25))));
 
@@ -349,6 +372,16 @@ h3 small { font-size: 12px; font-weight: 400; color: var(--muted); }
 .queue-heading, .queue-pagination { justify-content: space-between; }
 .queue-health, .queue-context, .queue-pagination { font-size: 13px; color: var(--muted-strong); }
 .queue-health .tag { white-space: normal; overflow-wrap: anywhere; }
+.queue-overview { display: grid; min-width: 0; gap: 12px; grid-template-columns: minmax(0,1fr); }
+.capacity-bars { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px 30px; padding: 4px 0; }
+.capacity-item { display: grid; grid-template-columns: 1fr auto; gap: 8px; font-size: 13px; color: var(--muted-strong); }
+.capacity-item b { color: var(--ink); }
+.capacity-track { grid-column: 1 / -1; border-radius: 6px; height: 6px; background: var(--line); }
+.capacity-track i { display: block; height: 100%; border-radius: inherit; background: var(--success); }
+.full .capacity-track i { background: var(--warning-ink); }
+.full b, .queue-reason .waiting { color: var(--warning-ink); }
+@container queue (max-width: 660px) { .capacity-bars { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: no-preference) { .capacity-track i { transition: width .24s ease-out; } }
 .queue-summary { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 10px; }
 .mini-stat {
   position: relative; background: var(--panel-soft); text-align: left; font-weight: 400;
@@ -365,7 +398,8 @@ button.mini-stat::after { position: absolute; bottom: 20px; right: 14px; color: 
 button.mini-stat strong { padding-right: 12px; }
 button.mini-stat:is(:hover, [aria-pressed='true']) { border-color: var(--brand); background: var(--accent-soft); }
 .mini-stat.attention strong { color: var(--warning-ink); }
-.mini-stat.attention:is([data-status='expired'],[data-status='rejected']) strong { color: var(--danger); }
+.mini-stat.attention[data-status='pending'] strong { color: var(--queued); }
+.mini-stat.attention[data-status='rejected'] strong { color: var(--danger); }
 .queue-filters {
   display: grid; grid-template-columns: minmax(180px, 1fr) minmax(144px, .55fr) auto;
   gap: 12px; align-items: end; border-top: 1px solid var(--line); padding-top: 14px;

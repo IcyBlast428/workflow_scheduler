@@ -34,6 +34,43 @@ async function login(page, data) {
   expect(requests[0].get('compact')).toBe('true');
 }
 
+test('health overview separates task counts from instance counts and limits reruns to confirmation', async ({page}) => {
+  const data = fixture();
+  data.insights.activity = { active: 3, maximum: 8, waiting: 6 };
+  data.insights.failures = [{ ...failure, failed_times: 4 }];
+  data.insights.trend.forEach(row => Object.assign(row, { success: 3, failed: 1, other: 1 }));
+  const calls = [];
+  let pending = true;
+  await page.route('**/api/taskinfo/state?**', route => route.fulfill(reply({
+    items: [{id:pid, state:'true', pending, last_status:failure.last_status}],
+  })));
+  await page.route('**/api/taskinfo/call_task?**', route => {
+    calls.push(new URL(route.request().url()).searchParams.get('pid'));
+    return route.fulfill(reply({ message:'模拟排队' }));
+  });
+  await login(page, data);
+  const band = page.getByRole('region', {name:'运行概况'});
+  await expect(band).toContainText('3 / 8');
+  await expect(band.getByRole('button', {name:/今日执行/})).toContainText('110');
+  await expect(band).toContainText('75.00%');
+  const alerts = page.getByRole('region', {name:'异常任务'});
+  await expect(alerts).toContainText('连败 4 次');
+  const again = alerts.getByRole('button', {name:'重新执行'});
+  await again.click();
+  await page.getByRole('dialog').getByRole('button', {name:'取消'}).click();
+  expect(calls).toEqual([]);
+  await again.click();
+  await page.getByRole('dialog').getByRole('button', {name:'确认执行'}).click();
+  await expect(page.getByText('未提交执行', {exact:true})).toBeVisible();
+  expect(calls).toEqual([]);
+  pending = false;
+  await again.click();
+  await page.getByRole('dialog').getByRole('button', {name:'确认执行'}).click();
+  await expect.poll(() => calls).toEqual([pid]);
+  await band.getByRole('button', {name:/等待派发/}).click();
+  await expect(page).toHaveURL(/tab=queue.*status=pending/);
+});
+
 test('dashboard opens the verified failure and preserves the archived execution timestamp', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 970 });
   const calls = [];

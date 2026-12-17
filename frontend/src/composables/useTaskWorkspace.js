@@ -18,6 +18,8 @@ const overviewFilters = new Map([
   ['active', 'active'],
   ['enabled', 'enabled'],
   ['failed', 'failed'],
+  ['streak', 'streak'],
+  ['paused', 'paused'],
   ['invalid', 'invalid'],
 ]);
 

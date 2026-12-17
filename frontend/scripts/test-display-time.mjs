@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
-import {displayDateTime} from '../src/timebase.js';
+import {displayDateTime, nextRunLabel} from '../src/timebase.js';
 assert.equal(displayDateTime('2026-11-05 08:52:29.546499'), '2026-11-05 08:52:29');
 assert.equal(displayDateTime('2026-11-05T23:52:29.546499Z'), '2026-11-06 07:52:29');
 assert.equal(displayDateTime('2026-11-05T08:52:29-05:00'), '2026-11-05 21:52:29');
 assert.equal(displayDateTime(null, '未安排'), '未安排');
 assert.equal(displayDateTime('待调度'), '待调度');
+const now = Date.parse('2026-12-31T13:30:00Z');
+assert.equal(nextRunLabel('2026-12-31 21:33:00', now), '3 分钟后');
+assert.equal(nextRunLabel('2026-12-31 21:30:10', now), '1 分钟内');
+assert.equal(nextRunLabel('2026-12-31 18:30:00', now), '今天 18:30');
+assert.equal(nextRunLabel('2027-01-01 00:00:00', now), '明天 00:00');
+assert.equal(nextRunLabel('2026-12-29T17:00:00Z', now), '昨天 01:00');
+assert.equal(nextRunLabel('待调度', now), '待调度');
 console.log('Business timezone and second-precision display passed');

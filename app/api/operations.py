@@ -28,6 +28,17 @@ _TASK_HISTORY_QUERIES = {
 
 @blueprint.get('/api/taskinfo/matrix-recent')
 def recent_execution_matrix():
+    # The task list only needs completed history for one visible page. Keep
+    # these indexed reads on the Web worker, outside the scheduler and its cache.
+    if 'ids[]' in request.args:
+        from app.api.task.views import MAX_PAGE_SIZE, _shared_runtime, _view_specs
+        from app.bootstrap.recent_execution_matrix import snapshot
+        ids = request.args.getlist('ids[]')
+        if len(ids) > MAX_PAGE_SIZE or not all(ids):
+            return error_msg('任务编号为空或超过单页上限。'), 400
+        requested = set(ids)
+        specs = [spec for spec in _view_specs(_shared_runtime()) if spec.get('pid') in requested]
+        return success_msg(snapshot(10, specs=specs))
     forwarded = _forward()
     if forwarded is not None:
         return forwarded

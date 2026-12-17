@@ -90,6 +90,50 @@ test('a quiet day uses a compact empty state without a blank plot', async ({ pag
   const hours = fixture().map(({ hour }) => ({ hour, success: 0, failed: 0, other: 0 }));
   const panel = await openTrend(page, hours);
   await expect(panel).toContainText('暂无已结束的执行记录');
-  await expect(panel.getByRole('button')).toHaveCount(0);
+  await expect(panel.getByRole('group', {name: '趋势范围'}).getByRole('button')).toHaveCount(3);
+  await expect(panel.getByRole('button', {name:'查看记录'})).toHaveCount(0);
   await expect(panel.locator('.trend-chart')).toHaveCount(0);
+});
+
+test('daily trends keep gaps, expose the success rate and open a full business day', async ({ page }) => {
+  const panel = await openTrend(page, fixture());
+  const requested = [];
+  await page.route('**/api/taskinfo/dashboard?trend_days=*', route => {
+    const days = Number(new URL(route.request().url()).searchParams.get('trend_days'));
+    requested.push(days);
+    const trend = Array.from({length:days}, (_, i) => ({
+      hour: new Date(Date.UTC(2026, 11, 33 - days + i)).toISOString().slice(0, 10) + ' 00:00:00',
+      success: i === 2 ? 0 : 3, failed: i === 2 ? 0 : 1, other: 2,
+    }));
+    return route.fulfill({json:{code:20000, data: { days, trend }}});
+  });
+  const bars = panel.locator('.trend-hour');
+  await panel.getByText('7 天', {exact:true}).click();
+  await expect(bars).toHaveCount(7);
+  await expect(panel.locator('.rate-key')).toContainText('75.0%');
+  await expect(panel.locator('.rate-line i')).toHaveCount(6);
+  await expect(panel.locator('.rate-line path')).toHaveAttribute('d', /M.*M/);
+  await bars.nth(2).hover();
+  await expect(panel.locator('.trend-detail')).toContainText('成功率 —');
+  await panel.locator('.rate-key').click();
+  await expect(panel.locator('.rate-line')).toHaveCount(0);
+  await page.setViewportSize({width:360, height:780});
+  await panel.getByText('30 天', {exact:true}).click();
+  await expect(bars).toHaveCount(30);
+  expect(requested).toEqual([7, 30]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const request = page.waitForRequest('**/api/taskinfo/taskLogs?**');
+  await bars.nth(28).click();
+  expect(new URL((await request).url()).searchParams.getAll('datetimeval[]')).toEqual([
+    '2026-12-31 00:00:00', '2026-12-31 23:59:59.999999',
+  ]);
+});
+
+test('a failed daily read leaves hourly history available', async ({page}) => {
+  const panel = await openTrend(page, fixture());
+  await page.route('**/api/taskinfo/dashboard?trend_days=*', route => route.abort());
+  await panel.getByText('30 天', {exact:true}).click();
+  await expect(panel.getByRole('alert')).toContainText('暂不可用');
+  await panel.getByText('24 小时', {exact:true}).click();
+  await expect(panel.locator('.trend-hour')).toHaveCount(24);
 });

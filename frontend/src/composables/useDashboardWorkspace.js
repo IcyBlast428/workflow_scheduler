@@ -36,7 +36,7 @@ export function useDashboardWorkspace({
     const current = ++serial;
     dashboard.error = '';
     try {
-      const data = await api.dashboard({compact: true, resource_history: true, insights: true});
+      const data = await api.dashboard({compact: true, resource_history: true, insights: true, overview: true});
       if (current !== serial) return;
       dashboard.loaded = true;
       dashboard.updatedAt = displayDateTime(data.insights?.as_of || new Date().toISOString());

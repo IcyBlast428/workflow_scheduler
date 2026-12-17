@@ -44,6 +44,27 @@ class DashboardInsightsTests(unittest.TestCase):
         read.assert_called_once()
         self.assertIn('wfs_job_stats', read.call_args.args[1])
 
+    def test_overview_distinguishes_tasks_instances_and_queued_requests(self):
+        self.task('overview-instance', running_instances=3)
+        with self.app.test_request_context('/?compact=true&insights=true&overview=true'):
+            data = views.Dashboard().get()['data']
+        self.assertEqual(data['summary']['pending'], 1)
+        activity = data['insights']['activity']
+        self.assertEqual(activity['active'], 3)
+        self.assertGreater(activity['maximum'], 0)
+        self.assertGreaterEqual(activity['waiting'], 0)
+        with patch('app.bootstrap.dashboard_insights.dispatch_counts', return_value=None), \
+                self.app.test_request_context('/?compact=true&insights=true&overview=true'):
+            partial = views.Dashboard().get()['data']
+        self.assertEqual(partial['insights']['activity'], {'active': 3})
+
+    def test_daily_request_does_not_read_the_scheduler(self):
+        with self.app.test_request_context('/?trend_days=7'):
+            self.assertEqual(len(views.Dashboard().get()['data']['trend']), 7)
+        with self.app.test_request_context('/?trend_days=8'):
+            self.assertEqual(views.Dashboard().get()[1], 400)
+        self.runtime.assert_not_called()
+
     def test_counters_and_next_four_use_one_snapshot_and_business_time(self):
         self.task('late', '2030-01-02 10:00:00')
         self.task('c', '2030-01-02 09:03:00')

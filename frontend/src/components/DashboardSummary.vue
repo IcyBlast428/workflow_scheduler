@@ -7,7 +7,7 @@
         <path :d="item.icon" />
       </svg>
       <span>{{ item.label }}</span>
-      <strong>{{ loaded ? summary[item.key] ?? '—' : '—' }}</strong>
+      <strong :class="{ placeholder: !loaded }">{{ loaded ? summary[item.key] ?? '—' : '—' }}</strong>
       <svg class="metric-arrow" viewBox="0 0 24 24" aria-hidden="true">
         <path d="m9 6 6 6-6 6" />
       </svg>
@@ -56,17 +56,25 @@ const cards = [
   align-items: center;
   column-gap: 16px;
   row-gap: 3px;
-  padding-block: 22px;
+  padding-block: 14px;
   text-align: left;
   color: var(--ink-strong);
   font-variant-numeric: tabular-nums;
+  background-image: linear-gradient(115deg, color-mix(in srgb, var(--icon-color) 5%, transparent), transparent 66%);
 }
 .pending { --icon-color: var(--active); --icon-bg: var(--active-soft); }
 .failed_jobs { --icon-color: var(--danger); --icon-bg: var(--danger-soft); }
 .invalid { --icon-color: var(--warning); --icon-bg: var(--warning-soft); }
 .attention:not(.total) strong { color: var(--icon-color); }
+.attention:is(.failed_jobs, .invalid) {
+  border-color: color-mix(in srgb, var(--icon-color) 38%, var(--line));
+}
 .metric-card span { font-size: 13px; color: var(--muted-strong); }
-.metric-card strong { font-size: 30px; line-height: 1.15; font-weight: 650; overflow-wrap: anywhere; }
+.metric-card strong { font-size: 25px; line-height: 1.15; font-weight: 650; overflow-wrap: anywhere; }
+.metric-card .placeholder {
+  width: 46%; max-width: 72px; border-radius: 6px;
+  background: var(--line-strong); color: transparent;
+}
 .metric-card svg {
   grid-row: 1 / 3;
   fill: none;
@@ -83,6 +91,7 @@ const cards = [
   height: 44px;
   padding: 10px;
   border-radius: 13px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent);
 }
 .metric-arrow { grid-column: 3; width: 17px; height: 17px; color: var(--muted); }
 .metric-card:enabled:is(:hover, :focus-visible) {
@@ -91,7 +100,10 @@ const cards = [
 }
 .metric-card:enabled:is(:hover, :focus-visible) .metric-arrow { color: var(--icon-color); transform: translateX(2px); }
 @media (prefers-reduced-motion: no-preference) {
-  .metric-card, .metric-arrow { transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease; }
+  .metric-card, .metric-arrow { transition: border-color var(--feedback), box-shadow var(--feedback), transform var(--feedback); }
+  .metric-card strong { transition: color 250ms; }
+  .metric-card .placeholder { animation: shimmer 1.4s ease-in-out infinite alternate; }
+  @keyframes shimmer { to { opacity: .35; } }
 }
 @media (max-width: 1150px) {
   .metric-card { padding: 16px 12px; column-gap: 9px; }

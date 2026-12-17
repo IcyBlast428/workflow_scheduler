@@ -38,7 +38,7 @@
         <div>
           <dt>下次执行</dt>
           <dd class="task-card-next">
-            <time v-if="row.next_run_time">{{ row.next_run_time }}</time>
+            <time v-if="row.next_run_time" :title="row.next_run_time" :aria-label="row.next_run_time">{{ nextRunLabel(row.next_run_time, now) }}</time>
             <span v-else>未安排</span>
           </dd>
         </div>
@@ -68,11 +68,13 @@
 
 <script setup>
 import { computed } from 'vue';
+import { nextRunLabel } from '../timebase.js';
 import TaskOutcome from './TaskOutcome.vue';
 import { exitClass } from '../executionLabels.js';
 import TaskRowActions from './TaskRowActions.vue';
 
 const props = defineProps({
+  now: Number,
   rows: { type: Array, required: true },
   actionProps: { type: Function, required: true },
   actionListeners: { type: Object, required: true },
@@ -114,7 +116,11 @@ const cards = computed(() => props.rows.map(row => {
   box-shadow: var(--panel-shadow);
   font-variant-numeric: tabular-nums;
 }
-.task-card:is(:hover, :focus-within) { border-color: var(--line-strong); }
+.task-card:is(:hover, :focus-within) { border-color: var(--brand); box-shadow: var(--menu-shadow); }
+.task-card[data-result='warning'] { border-color: color-mix(in srgb, var(--warning) 42%, var(--line)); }
+@media (prefers-reduced-motion: no-preference) {
+  .task-card { transition: border-color var(--feedback), box-shadow var(--feedback); }
+}
 .task-card[data-result='danger'], .task-card[data-schedule-tone='danger'] { border-color: var(--danger-edge); }
 .task-card svg {
   flex: none; width: 16px; height: 16px; fill: none;

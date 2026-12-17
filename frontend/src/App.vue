@@ -234,6 +234,8 @@
 
         <template v-if="view === 'dashboard'">
           <DashboardView :dashboard="dashboard" @tasks="showFilteredTasks" @execution="openExecution"
+            :status="backendStatus" :can-manage="canManage" :pending-actions="pendingActions"
+            @queue="openWaitingQueue" @rerun="rerunFromDashboard"
             @record="openHistoryRecord" @detail="detailPid = $event" @logs="openDashboardLogs" />
         </template>
 
@@ -277,6 +279,8 @@
             :can-operate="canOperate"
             @starter="switchView('packages')"
             @search="searchTasks()"
+            @preset="searchTasks($event)"
+            @record="openHistoryRecord"
             @filter="applyTaskFilter"
             @reset="resetTaskFilters"
             @restore-list="switchView('tasks')"
@@ -974,12 +978,48 @@ function selectExecutionTab(tab) {
 function openHistoryRecord(record) {
   openTaskLog({id:record.pid,name:record.name,logid:record.run_id,datetime:record.query_end || record.end_time});
 }
+function openWaitingQueue() {
+  if (canManage.value) window.location.hash = routeHash('matrix', { tab: 'queue', status: 'pending' });
+}
+async function rerunFromDashboard(task) {
+  const session = token.value;
+  if (!canManage.value || pendingActions[task.pid]) return;
+  const confirmed = await requestConfirm({
+    title: '重新执行任务？', message: task.name, eyebrow: '手动执行',
+    details: [task.pid, '将按当前配置手动执行一次，可能重复处理业务数据。不会重放历史参数。'],
+    confirmText: '确认执行',
+  });
+  if (!confirmed || session !== token.value || view.value !== 'dashboard' || pendingActions[task.pid]) return;
+  pendingActions[task.pid] = true;
+  let row;
+  try {
+    const data = await api.taskState({ ids: [task.pid], pagesize: 1 });
+    if (session !== token.value || !canManage.value || view.value !== 'dashboard') return;
+    row = data.items?.find(item => item.id === task.pid);
+    if (!row || row.last_status !== task.last_status || row.pending) {
+      pushToast('error', '未提交执行', '任务状态已变化或已有活动实例，请刷新总览后查看。');
+      return;
+    }
+  } catch (error) {
+    await handleRequestFailure(error, { toastTitle: '无法核对任务状态' });
+    return;
+  } finally {
+    delete pendingActions[task.pid];
+  }
+  await handleCallTask(row);
+}
 function openDashboardLogs(hour) {
   if (!hour) {
     window.location.hash = routeHash('taskLogs', { ...recentDates(), scope: 'all' });
     return;
   }
   const day = hour.slice(0, 10);
+  if (hour.length === 10) {
+    window.location.hash = routeHash('taskLogs', {
+      scope: 'all', start: day, end: day, from: day + ' 00:00:00', to: day + ' 23:59:59.999999',
+    });
+    return;
+  }
   // The history endpoint accepts inclusive end times, down to microseconds.
   window.location.hash = routeHash('taskLogs', {
     scope: 'all', start: day, end: day, from: hour, to: hour.slice(0, 13) + ':59:59.999999',
