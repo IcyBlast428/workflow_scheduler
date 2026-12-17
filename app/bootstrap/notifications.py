@@ -39,12 +39,16 @@ def enqueue_result(db, record, output):
         db.execute_query_sql('SELECT pg_advisory_xact_lock(CAST(? AS BIGINT))', params=(key,))
     else:
         db.execute_sql('LOCK TABLE wfs_alert_incidents IN EXCLUSIVE MODE')
-    previous = db.execute_query_sql('SELECT incident,last_alert_at FROM wfs_alert_incidents WHERE pid=?', params=(pid,))
+    previous = db.execute_query_sql('SELECT incident,last_alert_at,failures FROM wfs_alert_incidents WHERE pid=?', params=(pid,))
+    critical = False
     if is_failure(record.get('state')):
         kind = 'failure'
         incident = previous[0][0] if previous else uuid.uuid4().hex
         cooldown = max(60, int(os.environ.get('WFS_ALERT_COOLDOWN_SECONDS', '1800')))
-        if previous and (ended - dt.datetime.fromisoformat(str(previous[0][1]))).total_seconds() < cooldown:
+        thresholds = record.get('failure_thresholds')
+        failures = previous[0][2] + 1 if previous else 1
+        critical = bool(thresholds and failures >= thresholds[1])
+        if previous and failures not in (thresholds or ()) and (ended - dt.datetime.fromisoformat(str(previous[0][1]))).total_seconds() < cooldown:
             db.execute_sql('UPDATE wfs_alert_incidents SET failures=failures+1 WHERE pid=?', params=(pid,))
             return
         if previous:
@@ -62,7 +66,7 @@ def enqueue_result(db, record, output):
     for channel, receiver in zip(('sms', 'email'), rows[0]):
         if not receiver:
             continue
-        payload = json.dumps({'receiver': receiver, 'task_name': record['task_name'],
+        payload = json.dumps({'receiver': receiver, 'task_name': record['task_name'], 'critical': critical,
                               'output': _alert_output(output, kind, 64000)}, ensure_ascii=False)
         identifier = record['run_id'] + ':' + channel + ':' + kind
         if not db.execute_query_sql('SELECT 1 FROM wfs_notifications WHERE id=?', params=(identifier,)):
@@ -74,6 +78,10 @@ def _resolve(db, receiver, channel):
 
 def _send(channel, recipients, pid, payload, kind):
     label = '执行恢复' if kind == 'recovery' else '执行失败'
+    if kind in ('backlog', 'backlog_recovery'):
+        label = '积压预警' if kind == 'backlog' else '积压恢复'
+    if payload.get('critical'):
+        label = '严重连续失败'
     if channel == 'sms':
         from app.common.sms import send_sms
         if not send_sms(recipients, f"WFS任务 {pid} {label}。\n{_alert_output(payload['output'], kind, 200)}"):

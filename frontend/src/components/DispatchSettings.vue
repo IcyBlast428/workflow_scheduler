@@ -3,19 +3,30 @@
 <summary>任务排队与负载保护</summary>
 <div class="disclosure-body">
 <p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p><p v-if="message" role="status">{{ message }}</p>
-<p class="hint">自动计划持久排队，按原定时间先后尝试派发。达到并发名额会等待；等待超时或队列已满会明确提示，不会无限积压。</p>
+<p class="hint">请求到期后按任务优先级派发，同级按到期时间排序。等待派发超过 60 秒的到期请求优先处理。</p>
 <form @submit.prevent="save"><fieldset :disabled="busy || !loaded">
 <div class="filter-grid">
 <label>全局并发名额<input v-model.number="form.max_active" class="input" type="number" min="1" max="20"></label>
+<label>长任务并发上限<input v-model.number="form.max_long_active" class="input" type="number" min="0" max="20"></label>
 <label>相邻进程启动间隔（毫秒）<input v-model.number="form.start_interval_ms" class="input" type="number" min="100" max="60000"></label>
 <label>队列最多等待请求<input v-model.number="form.max_pending" class="input" type="number" min="1" max="10000"></label>
 <label>单任务最多等待请求<input v-model.number="form.max_pending_per_task" class="input" type="number" min="1" max="1000"></label>
 <label>最长等待（秒）<input v-model.number="form.max_wait_seconds" class="input" type="number" min="1" max="86400"></label>
 </div>
 <p class="hint">自动计划还受自身允许迟到时间约束，取较短值；错峰时间计入等待期限。修改等待期限只影响新请求。环境中的并发上限仍有效；已有运行不会被中止。</p>
+<p class="hint">长任务并发上限为 0 时不额外限制。设置为小于全局名额的值，可给其他任务留出名额。请在任务运行策略中标记长任务。</p>
+<h4>启动保护</h4>
 <label class="checkbox-row"><input v-model="form.load_protection" type="checkbox">主机持续高负载时暂缓启动</label>
 <div v-if="form.load_protection" class="filter-grid"><label>CPU 暂缓阈值（%）<input v-model.number="form.cpu_high" class="input" type="number" min="20" max="99"></label><label>内存暂缓阈值（%）<input v-model.number="form.memory_high" class="input" type="number" min="20" max="99"></label></div>
 <p class="hint">连续 3 次高负载采样后暂停启动；CPU 低于阈值 10 个百分点、内存低于阈值 5 个百分点，连续 3 次后恢复。采样异常时等待。此保护不能限制已运行任务的 CPU，重任务可另设 systemd 资源配额。</p>
+<label>数据盘最低剩余空间（MiB）<input v-model.number="form.disk_min_mb" class="input" type="number" min="0" max="10485760"></label>
+<p class="hint">设为 0 时只保留平台原有磁盘检查。开启后，空间不足或采样失效时暂缓新启动，空间不足后连续 3 次达标再恢复。</p>
+<h4>队列积压预警</h4>
+<div class="filter-grid">
+<label>排队容量使用率（%）<input v-model.number="form.backlog_percent" class="input" type="number" min="0" max="100"></label>
+<label>最长等待预警（秒）<input v-model.number="form.backlog_wait_seconds" class="input" type="number" min="0" max="86400"></label>
+</div>
+<p class="hint">任一指标达到阈值即在页面提醒，0 表示关闭该项。最长等待从入队算起，包含错峰和重试延迟。生产环境可配置通知接收人，连续 3 次采样超限后告警，恢复后再通知一次。</p>
 <button class="btn primary" style="justify-self:start" type="submit">保存排队策略</button>
 </fieldset></form>
 </div></details>

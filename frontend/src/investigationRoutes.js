@@ -2,7 +2,7 @@ import { routeHash } from './routeLocation.js';
 import { businessDate, recentDates, timestamp } from './timebase.js';
 
 const statuses = {
-  queue: ['pending', 'dispatching', 'accepted', 'expired', 'rejected', 'unknown', 'reviewed', 'cancelled'],
+  queue: ['pending', 'dispatching', 'accepted', 'expired', 'rejected', 'unknown', 'reviewed', 'merged', 'cancelled'],
   alerts: ['pending', 'sending', 'unknown', 'failed', 'resolved', 'resolved_sent', 'resolved_not_sent', 'resolved_manual'],
 };
 export const eventKinds = { missed: '错过调度', concurrency: '并发跳过', error: '执行错误', other: '其他事件' };

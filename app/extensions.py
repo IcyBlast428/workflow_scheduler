@@ -3,10 +3,20 @@ from flask_apscheduler import APScheduler
 
 from app.settings import WFS_ENABLE_SCHEDULER
 from app.bootstrap.scheduled_executor import ScheduledExecutor
+from app.bootstrap.scheduler_health import monitor
 from app.bootstrap.timebase import TIMEZONE_NAME
 
 
-scheduler = APScheduler(BackgroundScheduler(timezone=TIMEZONE_NAME))
+class MonitoredScheduler(BackgroundScheduler):
+    def _process_jobs(self):
+        # Even an empty job store must periodically demonstrate progress. Do not
+        # add a watchdog job to the user job store or occupy an execution slot.
+        wait = super()._process_jobs()
+        monitor.pulse('trigger')
+        return min(wait, 10) if wait is not None else 10
+
+
+scheduler = APScheduler(MonitoredScheduler(timezone=TIMEZONE_NAME))
 
 
 def ext_init(app):

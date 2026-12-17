@@ -39,7 +39,7 @@ class DispatchSoakTests(unittest.TestCase):
         for key in row:
             self.assertFalse(soak._drained({**row, key: row[key] + 1}, 1))
         result = dict(planned=3, committed=3, started=3, expired=0, rejected=0,
-                      audit=dict(expected=3, verified=True), soak=dict(verified=False),
+                      concurrency=4, audit=dict(expected=3, verified=True, peak_active=2, timed_executions=3), soak=dict(verified=False),
                       pool=dict(timeouts=0, in_use=0, waiting=0))
         with self.assertRaises(SystemExit):
             benchmark.check_result(result, True)

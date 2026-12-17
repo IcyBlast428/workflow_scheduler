@@ -72,6 +72,11 @@ def execution_requests():
         audit('cancel_request', form.get('id', ''))
         return success_msg({})
     pid, record = _active_task()
+    if form.get('action') == 'confirm_missed':
+        from app.bootstrap.downtime import confirm
+        identifier = confirm(pid, form.get('id', ''), g.identity['username'])
+        audit('confirm_missed', pid, identifier)
+        return success_msg({'id': identifier})
     kind = form.get('kind')
     context = dict(form.get('context') or {})
     if kind == 'trial':
@@ -88,7 +93,7 @@ def execution_requests():
     else:
         raise ValueError('请选择试运行、手动执行或按业务日期补跑。')
     # New requests cannot inject fields from older durable replay receipts.
-    for field in ('replay_of', 'entry', 'entry_sha256', 'test_connections', 'original_source'):
+    for field in ('replay_of', 'entry', 'entry_sha256', 'test_connections', 'original_source', 'downtime'):
         context.pop(field, None)
     identifier = requests.enqueue(pid, kind, context, g.identity['username'], form.get('request_id'))
     audit('request_' + kind, pid, identifier)

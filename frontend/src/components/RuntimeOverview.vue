@@ -37,7 +37,7 @@
                   <button type="button" class="btn" @click="navigate('investigate', {target:'queue', status:'rejected'})">查看未接收</button>
                 </template>
                 <button v-else-if="canManage && item.key.startsWith('queue-')" type="button" class="btn"
-                  @click="navigate('investigate', { target:'queue', status:item.key.slice(6) })">查看队列</button>
+                  @click="navigate('investigate', { target:'queue', status:item.key.startsWith('queue-backlog-') || item.key === 'queue-resource' ? 'pending' : item.key.slice(6) })">查看队列</button>
                 <button v-else-if="canManage && item.key.startsWith('alerts-')" type="button" class="btn"
                   @click="navigate('investigate', { target:'alerts', status:item.key.slice(7) })">查看通知</button>
                 <button v-else-if="canManage" type="button" class="btn" @click="navigate('admin')">平台设置</button>

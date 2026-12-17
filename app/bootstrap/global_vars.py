@@ -63,8 +63,23 @@ class RunningState:
     def __init__(self):
         self._reservations = []
         self._groups = {}
+        self._long = set()
         self._lock = threading.Lock()
         self._cancelled = set()
+        self._shutdown = set()
+        self._cleanup = {}
+
+    def block_cleanup(self, pid, run_id):
+        with self._lock:
+            self._cleanup[run_id] = pid
+
+    def confirm_cleanup(self, run_id):
+        with self._lock:
+            self._cleanup.pop(run_id, None)
+
+    def cleanup_tasks(self):
+        with self._lock:
+            return self._cleanup.copy()
 
     def is_running(self, pid):
         with self._lock:
@@ -78,12 +93,21 @@ class RunningState:
         with self._lock:
             return Counter(pid for reservation in self._reservations for pid in reservation)
 
-    def _capacity_limit_reason(self, pid, limit, group_name):
+    def long_count(self):
+        with self._lock:
+            return len(self._long)
+
+    def _capacity_limit_reason(self, pid, limit, group_name, long_task):
         from app.bootstrap.dispatch_control import effective_max
         from app.bootstrap.operational_policy import load, quota
 
-        if len(self._reservations) >= effective_max(load('dispatch')):
+        if pid in self._cleanup.values():
+            return '上次进程清理未确认，暂停再次启动。'
+        policy = load('dispatch')
+        if len(self._reservations) >= effective_max(policy):
             return '全局执行名额已满，本次调度跳过。'
+        if long_task and policy.get('max_long_active') and len(self._long) >= policy['max_long_active']:
+            return '长任务并发名额已满。'
         if sum(pid in item for item in self._reservations) >= limit:
             return '此任务的并发名额已满，本次调度跳过。'
         if group_name:
@@ -92,18 +116,20 @@ class RunningState:
                 return f'任务分组 {group_name} 的并发名额已满，本次计划跳过。'
         return ''
 
-    def claim(self, pid, limit=1, group_name=''):
+    def claim(self, pid, limit=1, group_name='', *, long_task=False):
         with self._lock:
-            if self._capacity_limit_reason(pid, limit, group_name):
+            if self._capacity_limit_reason(pid, limit, group_name, long_task):
                 return None
             reservation = {pid: None}
             self._groups[id(reservation)] = group_name
+            if long_task:
+                self._long.add(id(reservation))
             self._reservations.append(reservation)
             return reservation
 
-    def capacity_reason(self, pid, limit=1, group_name=''):
+    def capacity_reason(self, pid, limit=1, group_name='', *, long_task=False):
         with self._lock:
-            return self._capacity_limit_reason(pid, int(limit), group_name) or '执行名额申请失败，本次调度跳过。'
+            return self._capacity_limit_reason(pid, int(limit), group_name, long_task) or '执行名额申请失败，本次调度跳过。'
 
     def set_process(self, reservation, pid, process_id):
         with self._lock:
@@ -114,6 +140,10 @@ class RunningState:
         with self._lock:
             return id(reservation) in self._cancelled
 
+    def shutting_down(self, reservation):
+        with self._lock:
+            return id(reservation) in self._shutdown
+
     def cancel(self, pid):
         with self._lock:
             selected = [item for item in self._reservations if pid in item]
@@ -122,6 +152,7 @@ class RunningState:
 
     def cancel_all(self):
         with self._lock:
+            self._shutdown.update(id(item) for item in self._reservations if id(item) not in self._cancelled)
             self._cancelled.update(id(item) for item in self._reservations)
             return [value for item in self._reservations for value in item.values() if value]
 
@@ -129,7 +160,9 @@ class RunningState:
         with self._lock:
             self._reservations = [item for item in self._reservations if item is not obj]
             self._cancelled.discard(id(obj))
+            self._shutdown.discard(id(obj))
             self._groups.pop(id(obj), None)
+            self._long.discard(id(obj))
 
 
 class IgnoredTask:

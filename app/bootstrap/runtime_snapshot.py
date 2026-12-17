@@ -82,3 +82,5 @@ def start():
                 logger.exception('runtime read model update unavailable')
             time.sleep(2)
     threading.Thread(target=loop, name='wfs-runtime-snapshot', daemon=True).start()
+    from app.bootstrap import downtime
+    downtime.start(business_now())

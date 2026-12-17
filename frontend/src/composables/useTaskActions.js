@@ -9,6 +9,14 @@ export function shortRequestId(id) {
   return id.length > 12 ? '…' + id.slice(-12) : id;
 }
 
+export function missedRequestPrompt(item) {
+  return {
+    title: '确认停机补跑', message: `仅补跑任务 ${item.pid} 最近一次错过的计划？`,
+    details: [item.message, '使用已保存的参数和原计划日期，请先核对业务数据。'],
+    confirmText: '提交补跑', danger: true,
+  };
+}
+
 export function cancelRequestPrompt(item, kind) {
   return {
     title: '取消待派发请求',

@@ -248,3 +248,20 @@ test('paused output ignores a pending response and resumes from the last accepte
   await page.clock.fastForward(5000);
   expect(requests).toEqual(['tail', String(start), String(start)]);
 });
+
+test('独立调度健康提示与外部信号终止详情', async({page})=>{
+  await page.route('**/api/user/ready', route=>route.fulfill({json:{code:20000,data:{ready:true,
+    components:{api:{status:'ready'},database:{status:'ready'},scheduler:{status:'degraded',message:'队列派发进度延迟'}}}}}));
+  await page.route('**/api/taskinfo/run?**',route=>route.fulfill({json:{code:20000,data:{
+    record:{pid:'acceptance__slow',task_name:'信号测试',status:'failed',exit_cause:'signal',exit_signal:9,exit_code:-9,
+      reason:'进程被信号 SIGKILL 终止',source:'manual'},
+    content:'',start_offset:0,next_offset:0,log_size:0,log_unavailable:true,has_more:false,
+  }}}));
+  await login(page,`matrix?tab=logs&run=${runId}`);
+  const dialog=page.locator('.execution-modal');
+  await expect(dialog.locator('.workbench-summary')).toContainText('信号终止');
+  await dialog.getByText('执行与版本信息',{exact:true}).click();
+  await expect(dialog.getByText('进程返回码：-9',{exact:true})).toBeVisible();
+  await expect(dialog.getByText('终止信号：9',{exact:true})).toBeVisible();
+  await expect(page.locator('.service-indicator[data-status="degraded"]').first()).toHaveAttribute('title', /队列派发进度延迟/);
+});

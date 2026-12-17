@@ -6,7 +6,7 @@
         <LoadingStatus compact :active="initialLoading" label="正在读取执行详情与日志…" />
         <div v-if="error" class="inline-alert danger">{{ error }} <button class="btn" @click="refresh(true)">重试</button></div>
         <section v-if="record.status" class="workbench-summary" aria-label="执行摘要">
-          <div><small>执行结果</small><strong><span class="tag" :class="statusClass(record.status)">{{ statusLabel(record.status) }}</span></strong></div>
+          <div><small>执行结果</small><strong><span class="tag" :class="statusClass(record.status)">{{ executionResult(record) }}</span></strong></div>
           <div><small>{{ record.status === 'running' && record.heartbeat ? '执行耗时 · 截至心跳' : '执行耗时' }}</small><strong>{{ elapsed }}</strong></div>
           <div><small>开始时间 · 北京时间</small><strong>{{ displayDateTime(record.start_time, record.status === 'queued' ? '尚未开始' : '未记录') }}</strong></div>
           <div><small>触发来源</small><strong>{{ record.source || record.replay_of ? executionSource(record) : '未记录' }}</strong></div>
@@ -47,6 +47,12 @@
               <span v-if="record.replay_of">原执行：{{ record.replay_of }}</span>
               <span>开始：{{ displayDateTime(record.start_time, '尚未开始') }}</span>
               <span>结束：{{ displayDateTime(record.end_time, '尚未结束') }}</span>
+              <span v-if="record.exit_code != null">进程返回码：{{ record.exit_code }}</span>
+              <span v-if="record.exit_signal != null">终止信号：{{ record.exit_signal }}</span>
+              <span v-if="record.cleanup_pending" class="tag warning">进程清理待确认，暂缓再次启动</span>
+              <span v-if="record.cleanup_confirmed_at">已确认清理：{{ displayDateTime(record.cleanup_confirmed_at) }}</span>
+              <span v-if="record.downtime">停机补跑</span>
+              <span v-if="record.retry_pending">自动重试等待入队确认</span>
               <span v-if="record.heartbeat && ['queued', 'running'].includes(record.status)">最近心跳：{{ displayDateTime(record.heartbeat) }}</span>
               <span v-if="record.scheduled_time">计划：{{ displayDateTime(record.scheduled_time) }}</span>
               <span v-else-if="record.created_at">请求时间：{{ displayDateTime(record.created_at) }}</span>
@@ -97,7 +103,7 @@ import { routeHash } from '../routeLocation';
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
 import { api } from '../api';
 import LoadingStatus from './LoadingStatus.vue';
-import { canCompareExecution, statusLabel, statusClass, executionSource } from '../executionLabels';
+import { canCompareExecution, executionResult, statusClass, executionSource } from '../executionLabels';
 const props = defineProps({ embedded: Boolean, runId: { type: String, default: '' }, historyRecord: Object, runs: Array });
 const emit = defineEmits(['close', 'run-loaded', 'history-loaded', 'history-error']);
 const record = ref({}), content = ref(''), error = ref(''), viewer = ref(null);

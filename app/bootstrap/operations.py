@@ -205,6 +205,28 @@ def _history_output(record, failure_tail=None):
     return output
 
 
+def complete_run(record, *, failure_tail=None):
+    """History/notifications and retry admission have independent completion markers."""
+    from app.bootstrap.execution_requests import retry_result
+    run_id = record['run_id']
+    # A legacy pending failure predates the separate marker. Save its intent before
+    # completing history so a restart between the two steps cannot lose the retry.
+    if ('retry_pending' not in record and record['status'] == 'failed' and not record.get('history_saved')
+            and (record.get('code_version') or {}).get('task_release')):
+        record = update_run(run_id, retry_pending=True)
+    if not record.get('history_saved'):
+        save_history(record, failure_tail=failure_tail)
+    if record.get('retry_pending'):
+        try:
+            retry_result(record)
+            # Re-read under the run lock to preserve any completed history checkpoint.
+            update_run(run_id, retry_pending=False)
+        except Exception:
+            logger.warning('Automatic retry admission deferred: %s', run_id, exc_info=True)
+            return False
+    return True
+
+
 def save_history(record, *, failure_tail=None):
     """Idempotent completion: inserts and statistics update share a transaction."""
     if record.get('history_saved') or record['status'] not in TERMINAL:
@@ -294,7 +316,8 @@ def mark_ready(error=''):
 
 
 def service_state():
-    return dict(_service_state)
+    from app.bootstrap.scheduler_health import monitor
+    return dict(_service_state, progress=monitor.snapshot())
 
 
 def _recover_record(record):
@@ -313,7 +336,8 @@ def _recover_record(record):
                 os.killpg(process_id, signal.SIGKILL)
         except (ProcessLookupError, OSError):
             logger.warning('orphan process cleanup unavailable: %s', process_id)
-    result = update_run(record['run_id'], status='interrupted', state=-1, end_time=now(), reason='调度服务重启，执行未正常完成；请确认业务数据后再补跑。')
+    result = update_run(record['run_id'], status='interrupted', state=-1, exit_cause='scheduler_restart',
+                        end_time=now(), reason='调度服务重启，执行未正常完成；请确认业务数据后再补跑。')
     save_history(result)
 
 
@@ -343,6 +367,10 @@ def _recover_active():
     """Before accepting new work, reconcile both indexes and every local recovery file."""
     with GaussDB() as db:
         rows = db.execute_query_sql("SELECT run_id FROM wfs_executions WHERE status IN ('running','queued')")
+    from app.bootstrap.global_vars import runnings
+    for record in journal.cleanup_pending(_directory):
+        if record.get('cleanup_pending'):
+            runnings.block_cleanup(record['pid'], record['run_id'])
     run_ids = dict.fromkeys(run_id for (run_id,) in rows)
     active = journal.active(_directory, spool_limit=None, strict=True)
     run_ids.update(dict.fromkeys(record['run_id'] for record in active))
@@ -386,13 +414,17 @@ def maintenance(recover=False):
                     journal.defer(_directory, record['run_id'], seconds=300)
                     continue
                 record = read_run(record['run_id'])
+                if record.get('cleanup_pending'):
+                    from app.bootstrap import process_guard
+                    from app.bootstrap.global_vars import runnings
+                    if process_guard.stopped(record):
+                        record = update_run(record['run_id'], cleanup_pending=False, cleanup_confirmed_at=now(),
+                                            reason=record['reason'].removesuffix(' 进程清理尚未确认，该任务暂缓再次启动。'))
+                        runnings.confirm_cleanup(record['run_id'])
                 if not record.get('db_synced') and not _persist_record(record):
                     journal.defer(_directory, record['run_id'])
                     continue
-                from app.bootstrap.execution_requests import retry_result
-                retry_result(record)
-                save_history(record)
-                if record['status'] in TERMINAL and not read_run(record['run_id']).get('history_saved'):
+                if not complete_run(record) or (record['status'] in TERMINAL and not read_run(record['run_id']).get('history_saved')):
                     journal.defer(_directory, record['run_id'])
             processed += 1
         except Exception:
@@ -469,6 +501,8 @@ def start_operations():
         _lease = lease
         _started = True
     def loop():
+        from app.bootstrap.scheduler_health import monitor
+        monitor.watch('maintenance')
         # aps_start marks readiness only after registering the initial schedules.
         while not _service_state.get('ready'):
             time.sleep(1)
@@ -477,7 +511,10 @@ def start_operations():
             try:
                 maintenance()
             except Exception:
+                monitor.pulse('maintenance', success=False)
                 logger.exception('operations maintenance unavailable')
+            else:
+                monitor.pulse('maintenance')
             _service_state['heartbeat'] = now()
             time.sleep(60)
     threading.Thread(target=loop, name='wfs-journal', daemon=True).start()

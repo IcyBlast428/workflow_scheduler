@@ -145,7 +145,9 @@ def _write_execution(db, record, payload):
 
 def _write_index(directory, record, terminal, *, sync_execution=False):
     synced = sync_execution or record.get('db_synced')
-    pending = not synced or (record['status'] in terminal and not record.get('history_saved'))
+    pending = not synced or (record['status'] in terminal and
+                             (not record.get('history_saved') or record.get('retry_pending', False)
+                              or record.get('cleanup_pending', False)))
     run_id = record['run_id']
     path = _log_path(record)
     record['log_path'] = path
@@ -180,6 +182,10 @@ def pending(directory, limit, *, include_spooled=True):
 def defer(directory, run_id, seconds=60):
     with connection(directory) as db:
         db.execute('UPDATE journal SET retry_at=? WHERE run_id=?', (time.time() + seconds, run_id))
+
+def cleanup_pending(directory):
+    return _records(directory, "SELECT payload FROM journal WHERE pending=1 AND payload LIKE '%cleanup_pending%true%'",
+                    spool_limit=None, strict=True)
 
 def active(directory, *, spool_limit=1000, strict=False):
     """Startup requires both sources. Operator views can still show partial data."""

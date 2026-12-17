@@ -67,11 +67,14 @@ class DispatchReplayTests(unittest.TestCase):
 
     def test_strict_requires_full_delivery_reconciliation_and_pool_return(self):
         clean = dict(planned=100, started=100, committed=100, expired=0, rejected=0,
-                     audit=dict(expected=100, verified=True), pool=dict(in_use=0, waiting=0, timeouts=0))
+                     concurrency=4, audit=dict(expected=100, verified=True, peak_active=4, timed_executions=100),
+                     pool=dict(in_use=0, waiting=0, timeouts=0))
         benchmark.check_result(clean, True)
         expired = dict(clean, started=99, committed=99, expired=1, audit=dict(expected=100, verified=False))
         benchmark.check_result(expired, False)
         for result in [expired, dict(clean, audit=dict(expected=100, verified=False)),
+                       dict(clean, concurrency=3),
+                       dict(clean, audit=dict(clean['audit'], timed_executions=99)),
                        *(dict(clean, pool={**clean['pool'], key: 1}) for key in clean['pool'])]:
             with self.subTest(result=result), self.assertRaises(SystemExit):
                 benchmark.check_result(result, True)

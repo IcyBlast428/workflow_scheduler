@@ -33,7 +33,7 @@ def replay(options, spread, root):
     from scripts.dispatch_replay_metrics import ReplayMetrics
     from scripts.dispatch_replay_pool import PoolProbe
     from app.bootstrap import core, execution_requests as queue, operational_policy as policy
-    from app.bootstrap import execution, runtime_metrics, operations
+    from app.bootstrap import runtime_metrics, operations
     from app.bootstrap.database import GaussDB
     from app.bootstrap.timebase import business_now
     from app.extensions import scheduler
@@ -55,9 +55,11 @@ def replay(options, spread, root):
     # Fresh per-scenario collector keeps the previous wave's samples out of P95.
     collector = ReplayMetrics(root / prefix, bounded=options.rounds > 1)
 
+    save_history = operations.save_history
+
     def complete(record, **kwargs):
         before = time.perf_counter()
-        operations.save_history(record, **kwargs)
+        save_history(record, **kwargs)
         collector.record('task:history_save', (time.perf_counter() - before) * 1000)
 
     registration = []
@@ -104,7 +106,7 @@ def replay(options, spread, root):
     soak = None
     with (PoolProbe() as pool, synthetic_catalog(specs),
           patch.object(runtime_metrics, '_current', new=lambda: collector),
-          patch.object(execution, 'save_history', new=complete),
+          patch.object(operations, 'save_history', new=complete),
           patch('app.bootstrap.notifications.get_runtime_env', new=lambda: 'production'),
           ThreadPoolExecutor(max_workers=options.concurrency) as workers,
           ThreadPoolExecutor(max_workers=1) as producer):
@@ -146,6 +148,8 @@ def check_result(result, strict):
         raise SystemExit('Replay counts did not reconcile. See replay metrics above.')
     pool = result['pool']
     if strict and (not result['audit']['verified'] or result['committed'] != expected
+                   or result['audit']['timed_executions'] != expected
+                   or result['audit']['peak_active'] > result['concurrency']
                    or not result.get('soak', {}).get('verified', True)
                    or pool['timeouts'] or pool['in_use'] or pool['waiting']):
         raise SystemExit('Not all plans completed cleanly. See replay metrics above.')

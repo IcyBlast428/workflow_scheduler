@@ -11,12 +11,13 @@ import sys
 import threading
 import time
 
-from app.bootstrap.execution_state import SKIPPED, MISSED
+from app.bootstrap.execution_state import SKIPPED, MISSED, SIGNALLED, RESOURCE_LIMIT, state_status
 from app.bootstrap.dispatch_control import LaunchExpired, LaunchCancelled
 from app.bootstrap.code_version import execution_version
+from app.bootstrap import process_guard
 from app.bootstrap.global_vars import BASE_DIR, runnings
 from app.bootstrap.system_metrics import record_task_end, record_task_start
-from app.bootstrap.operations import OUTPUT_LIMIT, create_run, update_run, run_path, read_run, save_history, now
+from app.bootstrap.operations import OUTPUT_LIMIT, complete_run, create_run, update_run, run_path, read_run
 
 logger = logging.getLogger(__name__)
 _LOG_DRAIN_TIMEOUT = 5
@@ -47,6 +48,25 @@ def stop_all_tasks():
             kill_process(pid, force=True)
         except Exception:
             logger.exception('failed to stop child process %s', pid)
+
+
+def _exit_result(code, cancelled, shutdown):
+    """Separate OS return codes from the platform's reserved negative states."""
+    if shutdown:
+        return -1, 'scheduler_shutdown', '调度服务停止，执行中断。'
+    if cancelled:
+        return -15, 'cancelled', 'Task stopped by administrator.'
+    if code < 0 and os.name != 'nt':
+        try:
+            name = signal.Signals(-code).name
+        except ValueError:
+            name = str(-code)
+        if name in ('SIGXCPU', 'SIGXFSZ'):
+            return RESOURCE_LIMIT, 'resource_limit', f'进程收到资源限制信号 {name}，请核对 CPU 时间或文件大小限制。'
+        return SIGNALLED, 'signal', f'进程被信号 {name} 终止，请核对系统及资源记录。'
+    if code == 0:
+        return 0, 'success', ''
+    return code if code > 0 else 1, 'script_error', f'Process exited with code {code}.'
 
 
 def _pipe_chunks(pipe, stop):
@@ -118,16 +138,23 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
     start = None
     output = ''
     state = 1
-    process = reader = None
+    cause = ''
+    process = reader = guard = None
+    cleanup_pending = False
+    protected = False
     output_tail = bytearray()
     flags = {'truncated': False, 'error': False}
     limits = limits or {}
+    from app.bootstrap.operational_policy import load as operational_policy
+    runtime_policy = None
     try:
         # 手动和队列派发进入此函数前已经预留名额，首次读策略也必须在清理范围内。
         with admission.lock:
             draining = admission.maintenance()['enabled']
             if reservation is None and not draining:
-                reservation = runnings.claim(PID, max(1, int(max_instances or 1)), group_name)
+                runtime_policy = operational_policy('task', PID)
+                reservation = runnings.claim(PID, max(1, int(max_instances or 1)), group_name,
+                                             long_task=runtime_policy.get('long_task', False))
         if not run_id:
             current = create_run(PID, task_name, dir_name=dir_name, group_name=group_name,
                                  folder_name=folder_name, scheduled_time=scheduled_time, return_record=True)
@@ -137,7 +164,7 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
         if draining or reservation is None:
             state = SKIPPED
             output = ('维护模式：本次计划未启动，恢复后不会自动补跑。' if draining
-                      else runnings.capacity_reason(PID, max_instances, group_name))
+                      else runnings.capacity_reason(PID, max_instances, group_name, long_task=runtime_policy.get('long_task', False)))
             return
         start = business_now()
         provenance = execution_version(path, python_executable)
@@ -155,8 +182,9 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
                 relative_entry = entry.relative_to(storage_root().resolve())
                 task_root = storage_root().resolve().joinpath(*relative_entry.parts[:4])
             child_env = os.environ.copy()
-            from app.bootstrap.operational_policy import load as operational_policy
-            runtime_policy=operational_policy('task',PID)
+            runtime_policy = runtime_policy or operational_policy('task', PID)
+            protected = runtime_policy.get('failure_pause', False)
+            current['failure_thresholds'] = [runtime_policy.get('failure_warn', 3), runtime_policy.get('failure_high', 5)]
             import json
             parameters = current.get('parameters', runtime_policy['parameters'])
             business_date = current.get('business_date') or ''
@@ -235,40 +263,61 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
             current = update_run(run_id, active_record=current)
             from app.bootstrap.dispatch_control import wait_for_launch
             def launch():
+                nonlocal launched
+                if PID in runnings.cleanup_tasks().values():
+                    raise LaunchCancelled('此前进程清理未确认，暂缓再次启动。')
                 child = subprocess.Popen(command, cwd=str(task_root), stdin=subprocess.DEVNULL,
                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, shell=False, env=child_env, **kwargs)
+                launched = time.monotonic()
                 runnings.set_process(reservation, PID, child.pid)
                 return child
             # The spacing reservation and Popen are atomic with maintenance and other starts.
-            process = wait_for_launch(reservation,current.get('queue_expires_at',''),launch)
+            launched = None
+            launch_by = current.get('queue_expires_at', '')
+            if runtime_policy.get('launch_timeout_seconds'):
+                cutoff = datetime.datetime.fromisoformat(current['created_at']) + datetime.timedelta(
+                    seconds=runtime_policy['launch_timeout_seconds'])
+                launch_by = min(launch_by, str(cutoff)) if launch_by else str(cutoff)
+            process = wait_for_launch(reservation, launch_by, launch)
             start = business_now()
             # Keep launch evidence even if the running checkpoint fails and cleanup
             # has to write the terminal record from memory.
             current.update(process_id=process.pid, start_time=str(start),
                            start_delay_seconds=max(0, (start - planned).total_seconds()))
-            if current.get('source') == 'scheduled':
-                from app.bootstrap.runtime_metrics import capacity_event
-                capacity_event('started', business_at=start, planned=current.get('scheduled_time'))
             if isolated_unit:
                 from app.bootstrap.task_isolation import register
                 register(process.pid, isolated_unit)
-            current['process_identity'] = Path(f'/proc/{process.pid}/stat').read_text().split()[21] if os.name != 'nt' else ''
+            if timeout_seconds:
+                guard = process_guard.Deadline(process, launched + timeout_seconds, kill_process,
+                                               lambda: runnings.is_cancelled(reservation))
+            try:
+                current['process_identity'] = Path(f'/proc/{process.pid}/stat').read_text().split()[21] if os.name != 'nt' else ''
+            except FileNotFoundError:
+                if process.poll() is None:
+                    raise
+            # Drain before blocking on telemetry so a full pipe cannot consume the deadline.
+            stop_reader = threading.Event()
+            reader = threading.Thread(target=_drain_output, args=(process.stdout, output_tail, run_id, flags, stop_reader), daemon=True)
+            reader.start()
+            if current.get('source') == 'scheduled':
+                from app.bootstrap.runtime_metrics import capacity_event
+                capacity_event('started', business_at=start, planned=current.get('scheduled_time'))
             current = update_run(run_id, active_record=current, status='running')
             if current.get('source') != 'trial':
                 record_task_start(PID, task_name, group_name, folder_name, start)
                 from app.bootstrap.runtime_metrics import record_delay
                 record_delay('task:start_delay', current.get('scheduled_time') or current['created_at'], start)
-            stop_reader = threading.Event()
-            reader = threading.Thread(target=_drain_output, args=(process.stdout, output_tail, run_id, flags, stop_reader), daemon=True)
-            reader.start()
-            deadline = time.monotonic() + timeout_seconds if timeout_seconds else None
             heartbeat = time.monotonic()
             while True:
                 cancelled = runnings.is_cancelled(reservation)
-                timed_out = deadline is not None and time.monotonic() >= deadline
-                if cancelled or timed_out:
-                    state = -15 if cancelled else -9
-                    output = 'Task stopped by administrator.' if cancelled else f'Task exceeded TIMEOUT_SECONDS={timeout_seconds}.'
+                if guard and guard.expired.is_set():
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass  # The final cleanup below always escalates to SIGKILL.
+                    break
+                if cancelled:
+                    state, cause, output = _exit_result(None, True, runnings.shutting_down(reservation))
                     kill_process(process.pid)
                     try:
                         process.wait(timeout=5)
@@ -280,12 +329,16 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
                     touch_run(run_id)
                     heartbeat = time.monotonic()
                 try:
-                    state = process.wait(timeout=0.2)
+                    code = process.wait(timeout=0.2)
+                    # A cancellation may have sent SIGTERM while wait() was blocked.
+                    state, cause, output = _exit_result(code, runnings.is_cancelled(reservation),
+                                                        runnings.shutting_down(reservation))
                     break
                 except subprocess.TimeoutExpired:
                     continue
     except LaunchExpired as exc:
-        state, output = MISSED, str(exc)
+        state, cause, output = MISSED, 'launch_timeout', str(exc)
+        start = None
         if current.get('source') == 'scheduled':
             from app.bootstrap.runtime_metrics import capacity_event
             capacity_event('expired')
@@ -294,13 +347,19 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
     except admission.MaintenanceClosed:
         state, output = SKIPPED, '维护模式：本次计划未启动，恢复后不会自动补跑。'
     except Exception as exc:
-        state = 1
+        if cause not in ('timeout', 'cancelled', 'scheduler_shutdown'):
+            state = 1
+            cause = 'launch_error' if process is None else 'executor_error'
+            output = str(exc)
         if start is None:
             output = '启动前检查失败，业务进程未启动。'
             raise
-        output = str(exc)
         logger.exception('task execution failed: %s', PID)
     finally:
+        if guard:
+            guard.close()
+            if guard.expired.is_set():
+                state, cause, output = -9, 'timeout', f'Task exceeded TIMEOUT_SECONDS={timeout_seconds}.'
         if process is not None:
             try:
                 if process.poll() is None or os.name != 'nt':
@@ -308,6 +367,12 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
                 process.wait(timeout=5)
             except Exception:
                 logger.exception('process cleanup failed: %s', PID)
+                cleanup_pending = True
+            if cleanup_pending or cause in ('timeout', 'cancelled', 'scheduler_shutdown', 'executor_error'):
+                cleanup_pending = not process_guard.stopped(current)
+                if cleanup_pending:
+                    runnings.block_cleanup(PID, run_id)
+                    output += ' 进程清理尚未确认，该任务暂缓再次启动。'
             try:
                 if reader is not None and reader.ident is not None:
                     reader.join(timeout=_LOG_DRAIN_TIMEOUT)
@@ -323,7 +388,14 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
                 flags['error'] = True
                 logger.exception('log reader cleanup failed: %s', PID)
         if reservation is not None:
-            release_reservation(reservation)
+            if state == -15 and runnings.shutting_down(reservation):
+                state, cause, output = _exit_result(None, True, True)
+            if protected:
+                # Hold only the slot until failure statistics commit. The OS may
+                # already reuse the PID, so cancellation must no longer signal it.
+                runnings.set_process(reservation, PID, None)
+            else:
+                release_reservation(reservation)
         if run_id:
             end = business_now()
             try:
@@ -331,21 +403,24 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
                     record_task_end(PID, start, end)
             except Exception:
                 logger.exception('timeline completion failed')
-            status = {0: 'success', -9: 'timed_out', -15: 'cancelled', SKIPPED:'skipped', MISSED:'missed'}.get(state, 'failed')
+            status = state_status(state)
             if not output and state:
                 output = f'Process exited with code {state}.'
             try:
+                raw_code = process.returncode if process is not None else None
+                retry_pending = (not cleanup_pending and cause == 'script_error' and current.get('source') != 'trial'
+                                 and not current.get('replay_of') and bool((current.get('code_version') or {}).get('task_release')))
                 record = update_run(run_id, active_record=current, status=status, state=state,
+                                    exit_cause=cause or status, exit_code=raw_code, retry_pending=retry_pending,
+                                    cleanup_pending=cleanup_pending,
+                                    exit_signal=-raw_code if os.name != 'nt' and raw_code is not None and raw_code < 0 else None,
                                     start_time=str(start) if start else '', end_time=str(end), reason=output,
                                     log_truncated=flags['truncated'], log_error=flags['error'])
-                from app.bootstrap.execution_requests import retry_result
-                retry_result(record)
-                if status in ('failed', 'timed_out') and output_tail:
-                    save_history(record, failure_tail=bytes(output_tail))
-                else:
-                    save_history(record)
+                complete_run(record, failure_tail=bytes(output_tail) if status in ('failed', 'timed_out') and output_tail else None)
             except Exception:
                 logger.exception('execution completion journal failed: %s', run_id)
             finally:
                 forget_run_heartbeat(run_id)
+        if protected and reservation is not None:
+            release_reservation(reservation)
     return state

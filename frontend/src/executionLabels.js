@@ -9,6 +9,11 @@ export function canCompareExecution(record, id = record?.run_id) {
     && record.source !== 'trial' && record.original_source !== 'trial';
 }
 export function statusLabel(status) { return statusLabels[status] || status || '未知'; }
+export function executionResult(record) {
+  return ({launch_timeout:'启动超时',timeout:'执行超时', signal:'信号终止', resource_limit:'资源限制信号',
+    launch_error:'启动失败', executor_error:'执行器异常', scheduler_shutdown:'服务停止中断',
+  })[record.exit_cause] || statusLabel(record.status);
+}
 export function executionSource(record) {
   if (record.replay_of) return record.source === 'trial' ? '历史试运行重跑' : '历史重跑';
   return ({manual:'手动',trial:'试运行',retry:'自动重试',backfill:'业务日期补跑'})[record.source] || '自动调度';
@@ -30,6 +35,8 @@ export function exitClass(state) {
 }
 export function exitLabel(state) {
   if (state === null || state === undefined || state === '') return '暂无';
+  if (Number(state) === -10003) return '信号终止';
+  if (Number(state) === -10004) return '资源限制信号';
   return ({ 0: '成功', '-9': '超时或资源终止', '-15': '已取消', '-1': '重启中断', '-10001':'已跳过','-10002':'错过调度' })[state] || `失败（${state}）`;
 }
 export function canTrigger(row) {

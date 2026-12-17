@@ -18,6 +18,7 @@ import { computed } from 'vue';
 const props = defineProps({ status: { type: Object, required: true } });
 const labels = {
   ready: '正常',
+  degraded: '降级',
   unavailable: '异常',
   disabled: '未启用',
   unknown: '待检查',
@@ -67,6 +68,7 @@ const items = computed(() =>
 .service-indicator[data-status='unavailable'] i {
   background: var(--danger);
 }
+.service-indicator[data-status='degraded'] i,
 .service-indicator[data-status='unknown'] i {
   background: var(--warning);
 }
@@ -75,7 +77,7 @@ const items = computed(() =>
   color: var(--muted);
 }
 .service-indicator[data-status='unavailable'] { color:var(--danger); }
-.service-indicator[data-status='unknown'] { color:var(--warning); }
+.service-indicator[data-status='degraded'],.service-indicator[data-status='unknown'] { color:var(--warning); }
 .service-indicator { flex-wrap:wrap; white-space:normal; }
 :global(.nav-expanded .sidebar-account .service-status) { grid-template-columns:repeat(3,auto); justify-content:space-between; gap:8px 5px; }
 :global(.nav-expanded .sidebar-account .service-indicator) { gap:4px; align-content:start; }

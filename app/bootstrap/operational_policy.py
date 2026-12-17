@@ -4,8 +4,12 @@ import re
 from app.bootstrap import admission
 from app.bootstrap.timebase import business_now
 TASK_DEFAULT = dict(revision=0, idempotent=False, retry_enabled=False, retry_limit=0, retry_delay=60, stagger_seconds=0, expected_by='', slow_minutes=60, parameters={}, declared_connections=[], test_connections={}, isolation='process', resources={'memory_mb': 512, 'processes': 64, 'cpu_percent': 100})
+TASK_DEFAULT.update(missed_policy='record', missed_limit=3, launch_timeout_seconds=0,
+                    queue_priority=0, long_task=False, merge_pending=False,
+                    failure_warn=3, failure_high=5, failure_pause=False, failure_limit=10, cooldown_minutes=15)
 RELEASE_DEFAULT = dict(revision=0, branches=['*'], window_start='', window_end='', require_trial=False, environment='development')
 DISPATCH_DEFAULT = dict(revision=0, max_active=4, start_interval_ms=1000, max_pending=1000, max_pending_per_task=10, max_wait_seconds=600, load_protection=False, cpu_high=85, memory_high=90)
+DISPATCH_DEFAULT.update(max_long_active=0, disk_min_mb=0, backlog_percent=80, backlog_wait_seconds=0)
 
 def load(kind, identifier=''):
     default = TASK_DEFAULT if kind == 'task' else RELEASE_DEFAULT if kind == 'release' else DISPATCH_DEFAULT if kind == 'dispatch' else {'revision': 0, 'quotas': {}}
@@ -45,6 +49,17 @@ def save(kind, identifier, form, actor):
             if revision != previous['revision']:
                 raise RuntimeError('策略已被修改，请刷新。')
             db.replace('settings', ('key', 'payload'), (kind + ':' + identifier, json.dumps(value, ensure_ascii=False)))
+            if kind == 'task':
+                # Small, transactional lookup keys for the dispatcher. Avoid decoding
+                # arbitrary task parameters or parsing JSON in dialect-specific SQL.
+                for field in ('queue_priority', 'long_task'):
+                    if value[field] == previous[field]:
+                        continue
+                    key = field + ':' + identifier
+                    if value[field]:
+                        db.replace('settings', ('key', 'payload'), (key, json.dumps(value[field])))
+                    else:
+                        db.execute('DELETE FROM settings WHERE key=?', (key,))
         admission.invalidate_policy_cache()
     return value
 
@@ -75,9 +90,25 @@ def validate_task(form):
     value = {k: form.get(k, v) for k, v in TASK_DEFAULT.items() if k != 'revision'}
     if type(value['idempotent']) is not bool or type(value['retry_enabled']) is not bool:
         raise ValueError('任务幂等与重试开关无效。')
-    for key, low, high in [('stagger_seconds', 0, 300), ('retry_limit', 0, 3), ('retry_delay', 10, 86400), ('slow_minutes', 1, 10080)]:
+    if value['missed_policy'] not in ('record', 'latest', 'daily', 'confirm'):
+        raise ValueError('停机漏调处理方式无效。')
+    if value['missed_policy'] != 'record' and not value['idempotent']:
+        raise ValueError('停机补跑需要先声明任务可安全重复执行。')
+    if type(value['failure_pause']) is not bool:
+        raise ValueError('连续失败保护开关无效。')
+    if type(value['queue_priority']) is not int or value['queue_priority'] not in (-1, 0, 1):
+        raise ValueError('请选择有效的排队优先级。')
+    if type(value['long_task']) is not bool or type(value['merge_pending']) is not bool:
+        raise ValueError('长任务或合并计划选项无效。')
+    for key, low, high in [('stagger_seconds', 0, 300), ('retry_limit', 0, 3), ('retry_delay', 10, 86400), ('slow_minutes', 1, 10080),
+                           ('missed_limit', 1, 7), ('launch_timeout_seconds', 0, 86400),
+                           ('failure_warn', 1, 999), ('failure_high', 2, 1000), ('failure_limit', 2, 1000),
+                           ('cooldown_minutes', 1, 1440)]:
         if type(value[key]) is not int or not low <= value[key] <= high:
             raise ValueError(key + ' 超出范围。')
+    if (value['failure_warn'] >= value['failure_high']
+            or value['failure_pause'] and value['failure_high'] > value['failure_limit']):
+        raise ValueError('提醒次数须小于升级次数，暂停次数不能小于升级次数。')
     if value['retry_enabled'] and (not value['idempotent'] or not value['retry_limit']):
         raise ValueError('启用自动重试前须声明可安全重复执行，并设置重试次数。')
     value['expected_by'] = time_text(value['expected_by'])
@@ -130,6 +161,10 @@ def all_tasks():
 
 def validate_dispatch(form):
     value = {k: form.get(k, v) for k, v in DISPATCH_DEFAULT.items() if k != 'revision'}
+    for key, maximum in [('max_long_active', 20), ('disk_min_mb', 10485760),
+                         ('backlog_percent', 100), ('backlog_wait_seconds', 86400)]:
+        if type(value[key]) is not int or not 0 <= value[key] <= maximum:
+            raise ValueError(key + ' 超出允许范围。')
     for key, low, high in [('max_active', 1, 20), ('start_interval_ms', 100, 60000), ('max_pending', 1, 10000), ('max_pending_per_task', 1, 1000), ('max_wait_seconds', 1, 86400), ('cpu_high', 20, 99), ('memory_high', 20, 99)]:
         if type(value[key]) is not int or not low <= value[key] <= high:
             raise ValueError(key + ' 超出允许范围。')

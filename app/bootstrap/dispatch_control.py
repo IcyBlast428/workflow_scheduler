@@ -1,6 +1,7 @@
 """Single scheduler process: admission smoothing plus a final process-start gate."""
 import threading
 import time
+import shutil
 from app.bootstrap.operational_policy import load
 
 _lock=threading.Lock()
@@ -14,6 +15,11 @@ _cpu=None
 _memory=None
 _error=''
 _last_times=None
+_disk_free_mb = None
+_disk_at = 0
+_disk_blocked = False
+_disk_good = 0
+_disk_limit = 0
 
 class LaunchExpired(RuntimeError):
     pass
@@ -57,12 +63,45 @@ def sample():
             _high_samples=_low_samples=0
 
 
+def sample_disk(limit):
+    """Sample the data volume off the dispatcher. Never perform I/O under the gate lock."""
+    global _disk_free_mb, _disk_at, _disk_blocked, _disk_good, _disk_limit
+    from app.bootstrap.global_vars import DATA_DIR
+    try:
+        free = shutil.disk_usage(DATA_DIR).free // (1024 * 1024)
+    except OSError:
+        free = None
+    with _lock:
+        _disk_free_mb, _disk_at = free, time.monotonic()
+        if limit != _disk_limit:
+            _disk_limit, _disk_blocked, _disk_good = limit, False, 0
+        if limit and (free is None or free < limit):
+            _disk_blocked, _disk_good = True, 0
+        elif _disk_blocked:
+            _disk_good += 1
+            if _disk_good >= 3:
+                _disk_blocked = False
+
+
+def _resource_reason(policy):
+    if policy.get('disk_min_mb'):
+        if _disk_free_mb is None or time.monotonic() - _disk_at > 10:
+            return '等待有效的数据盘空间采样。'
+        if _disk_free_mb < policy['disk_min_mb']:
+            return '数据盘剩余空间低于保护阈值，暂缓启动。'
+        if _disk_blocked and _disk_limit == policy['disk_min_mb']:
+            return '等待数据盘剩余空间连续 3 次达标。'
+    if policy['load_protection']:
+        if _error or time.monotonic()-_sample_at>5: return '等待有效的主机负载采样。'
+        if _blocked: return '主机负载持续偏高，暂缓启动；恢复后继续派发。'
+    return ''
+
+
 def reason(policy=None,include_interval=True):
     policy=policy or load('dispatch')
     with _lock:
-        if policy['load_protection']:
-            if _error or time.monotonic()-_sample_at>5: return '等待有效的主机负载采样。'
-            if _blocked: return '主机负载持续偏高，暂缓启动；恢复后继续派发。'
+        blocked = _resource_reason(policy)
+        if blocked: return blocked
         if include_interval and time.monotonic()<_next_start: return '等待启动间隔。'
     return ''
 
@@ -72,7 +111,7 @@ def reserve_launch():
     global _next_start
     policy=load('dispatch')
     with _lock:
-        if policy['load_protection'] and (_error or time.monotonic()-_sample_at>5 or _blocked): return False
+        if _resource_reason(policy): return False
         now=time.monotonic()
         if now<_next_start: return False
         _next_start=now+policy['start_interval_ms']/1000
@@ -94,9 +133,12 @@ def snapshot():
     policy=load('dispatch')
     from app.bootstrap.global_vars import runnings
     with _lock:
-        value=dict(cpu_percent=_cpu,memory_percent=_memory,sample_error=_error)
+        value=dict(cpu_percent=_cpu,memory_percent=_memory,sample_error=_error,
+                   disk_free_mb=_disk_free_mb if time.monotonic()-_disk_at <= 10 else None,
+                   disk_min_mb=policy.get('disk_min_mb', 0), resource_reason=_resource_reason(policy))
     return dict(value,reason=reason(policy),active=runnings.count(),
-                max_active=effective_max(policy))
+                max_active=effective_max(policy), long_active=runnings.long_count(),
+                max_long_active=policy.get('max_long_active', 0))
 
 
 def _interval_wait():

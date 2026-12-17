@@ -38,20 +38,27 @@ def snapshot():
             healthy = bool(scheduler.running and state['ready'] and 0 <= age <= 120)
         except (ValueError, KeyError, TypeError):
             healthy = False
-        components['scheduler'] = {'status': 'ready' if healthy else 'unavailable',
-                                   'message': '调度器正常' if healthy else '调度器未就绪或心跳过期'}
+        progress = state.get('progress', {})
+        components['scheduler'] = progress if (healthy or progress.get('status') == 'unavailable') else {
+            'status': 'unavailable', 'message': '调度器未就绪或心跳过期'}
     elif WFS_SCHEDULER_CONTROL_URL:
         import requests
+        from app.bootstrap.scheduler_health import public_progress
+        progress = None
         try:
             response = requests.get(WFS_SCHEDULER_CONTROL_URL.rstrip('/')+'/api/user/ready', timeout=5)
-            healthy = response.status_code == 200 and response.json().get('data', {}).get('ready') is True
-        except (requests.RequestException, ValueError):
+            data = response.json().get('data', {})
+            healthy = response.status_code == 200 and data.get('ready') is True
+            progress = public_progress(data.get('components', {}).get('scheduler'))
+        except (requests.RequestException, ValueError, AttributeError):
             healthy = False
         components['scheduler'] = {'status': 'ready' if healthy else 'unavailable',
                                    'message': '调度器正常' if healthy else '调度服务不可用'}
+        if progress and (healthy or progress['status'] == 'unavailable'):
+            components['scheduler'] = progress
     else:
         components['scheduler'] = {'status': 'disabled', 'message': '未启用调度器'}
     return {'ready': all(item['status'] != 'unavailable' for item in components.values()),
             'database': components['database']['status'] == 'ready',
-            'scheduler': components['scheduler']['status'] == 'ready',
+            'scheduler': components['scheduler']['status'] in ('ready', 'degraded'),
             'timezone': 'Asia/Shanghai', 'components': components}

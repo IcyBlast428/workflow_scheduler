@@ -1,6 +1,8 @@
 """One status vocabulary for history, counters, diagnostics and the matrix."""
 SKIPPED = -10001
 MISSED = -10002
+SIGNALLED = -10003
+RESOURCE_LIMIT = -10004
 NON_FAILURE = (0, -15, -1, SKIPPED, MISSED)
 FAILURE_SQL = 'state IS NOT NULL AND state NOT IN (0,-15,-1,-10001,-10002)'
 

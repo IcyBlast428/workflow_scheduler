@@ -100,7 +100,7 @@ def my_listener(event):
         reservation, queued = pending
         release_reservation(reservation)
         result = update_run(queued['run_id'], active_record=queued, status='missed', state=MISSED,
-                            end_time=now(), reason='手动执行错过调度窗口，未启动。')
+                            exit_cause='launch_timeout', end_time=now(), reason='派发后错过启动窗口，未启动。')
         save_history(result)
     # 报警信息
     warning_log = ""
@@ -239,6 +239,9 @@ def call_task_once(pid, actor='admin', context=None):
             raise ValueError('task entry file is invalid for {}: {}'.format(pid, spec.get('main_file_error')))
         from app.bootstrap.operational_policy import load as operational_policy
         policy=operational_policy('task',pid)
+        if context.get('downtime'):
+            from app.bootstrap.downtime import verify
+            verify(spec, context, policy)
         if context.get('source')=='scheduled':
             from app.bootstrap.admission import PlanCancelled
             if pid in ignores or not spec.get('schedule_enabled'):
@@ -259,16 +262,23 @@ def call_task_once(pid, actor='admin', context=None):
                       python_executable=str(release_dir(pid,data['version'])/data['python']))
         manual_job_id = 'manual_{}_{}'.format(pid, uuidhex())
         history = {}
+        if context.get('downtime'):
+            history.update(downtime=context['downtime'])
         if replay:
             history.update(replay_of=replay, expected_entry_sha256=context['entry_sha256'],
                            original_source=context['original_source'])
             if 'test_connections' in context:
                 history['test_connections'] = context['test_connections']
         # claim 必须先于 create_run / add_job。交接后只有名额持有方负责清理。
-        reservation = runnings.claim(pid, spec.get('max_instances') or 1, spec.get('group_name',''))
+        limit = spec.get('max_instances') or 1
+        if context.get('source') in ('scheduled', 'retry') or context.get('downtime'):
+            from app.bootstrap.failure_guard import automatic_limit
+            limit = automatic_limit(pid, policy, limit)
+        long_task = policy.get('long_task', False)
+        reservation = runnings.claim(pid, limit, spec.get('group_name',''), long_task=long_task)
         if reservation is None:
             from app.bootstrap.admission import CapacityUnavailable
-            raise CapacityUnavailable(runnings.capacity_reason(pid,spec.get('max_instances') or 1,spec.get('group_name','')))
+            raise CapacityUnavailable(runnings.capacity_reason(pid,limit,spec.get('group_name',''),long_task=long_task))
         try:
             queued = create_run(pid, spec.get('task_name') or spec.get('folder_name'), source=context.get('source','manual'), actor=actor,
                                 parameters=context.get('parameters',policy['parameters']),business_date=context.get('business_date',''),

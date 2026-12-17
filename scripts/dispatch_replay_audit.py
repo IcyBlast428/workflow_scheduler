@@ -48,7 +48,7 @@ def audit_replay(db, prefix, expected):
 
     # The rolling telemetry sample can truncate large waves. Use all persisted
     # process launches, including children that started and subsequently failed.
-    delays, firings = [], set()
+    delays, firings, events = [], set(), []
     duplicate_firings = 0
     started = succeeded = matched = 0
     for run, pid, status, raw in runs:
@@ -58,6 +58,13 @@ def audit_replay(db, prefix, expected):
         if type(process) is not int or process <= 0:
             continue
         started += 1
+        try:
+            start = datetime.fromisoformat(record['start_time'])
+            end = datetime.fromisoformat(record['end_time'])
+            if start < end:
+                events.extend(((start, 1), (end, -1)))
+        except (KeyError, TypeError, ValueError):
+            pass
         delay = record.get('start_delay_seconds')
         if type(delay) not in (int, float) or not 0 <= delay < math.inf:
             continue
@@ -85,7 +92,12 @@ def audit_replay(db, prefix, expected):
                      missing_delay=started - len(delays), duplicate_firings=duplicate_firings,
                      duplicate_history=len(history) - len({row[0] for row in history}),
                      pending_journal=sum(row[3] != 0 for row in journals))
+    active = peak = 0
+    for _, change in sorted(events):  # End before start at a shared boundary.
+        active += change
+        peak = max(active, peak)
     return dict(verified=verified, expected=expected, **sizes, accepted=len(accepted),
+                peak_active=peak, timed_executions=len(events) // 2,
                 rejected=sum(row[4] == 'rejected' for row in requests),
                 committed=sum(row[2] == 0 for row in history),
                 started=started, succeeded=succeeded, matched=matched, unique_firings=len(firings),

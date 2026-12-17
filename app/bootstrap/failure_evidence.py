@@ -14,6 +14,14 @@ _RECORDED = {
     'missed': ('错过调度窗口', '核对计划时间、排队时长和错过的业务日期。'),
     'cancelled': ('执行已取消', '核对取消操作及任务是否已写入部分结果。'),
 }
+_CAUSES = {
+    'launch_timeout': ('启动超时', '已派发但尚未启动业务进程，请核对启动间隔、负载与准备耗时。'),
+    'timeout': ('执行超时', '核对任务超时设置和终止前的最后一条日志。'),
+    'signal': ('进程被信号终止', '先核对系统日志、内存使用和外部终止操作。单凭信号无法判断是否内存不足。'),
+    'resource_limit': ('资源限制信号', '核对 CPU 时间和文件大小限制。'),
+    'launch_error': ('启动失败', '检查任务入口、运行环境和连接授权。'),
+    'executor_error': ('执行器异常', '检查调度服务日志，确认业务是否已有部分输出。'),
+}
 _LOG_RULES = (
     (re.compile(r'\b(?:ModuleNotFoundError|ImportError)\b|\bNo module named\b', re.I),
      '依赖错误线索', '核对当前任务版本的依赖清单和运行环境。'),
@@ -150,7 +158,7 @@ def failure_evidence(page, offset):
                 log = {'log_unavailable': True}
         clue, log_offset = _log_clue(log)
 
-    recorded = _RECORDED.get(status)
+    recorded = _CAUSES.get(record.get('exit_cause')) or _RECORDED.get(status)
     if recorded:
         category, next_check = recorded
     else:

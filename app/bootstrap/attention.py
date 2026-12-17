@@ -19,10 +19,30 @@ def snapshot(admin=False):
     issues = []
     def add(key, title, message, **extra):
         issues.append(dict(key=key, title=title, message=message, **extra))
+    scheduler_message = '正常' if healthy else '心跳异常或尚未就绪'
+    progress = state.get('progress', {})
+    if progress.get('status') in ('degraded', 'unavailable'):
+        healthy = False
+        scheduler_message = progress['message']
+        add('scheduler-progress', '调度线程异常', scheduler_message)
     specs = {spec['pid']:spec for spec in discover_task_specs()}
     from app.bootstrap.operational_policy import all_tasks,TASK_DEFAULT
     task_policies=all_tasks()
     with GaussDB() as db:
+        from app.bootstrap.global_vars import runnings
+        for run_id, pid in runnings.cleanup_tasks().items():
+            add('cleanup-'+run_id, pid+' · 进程清理待确认', '该任务暂缓再次启动，后台会复查进程。', pid=pid, run_id=run_id)
+        for pid, count in db.execute_query_sql('SELECT pid,failed_times FROM wfs_job_stats WHERE failed_times>0 ORDER BY failed_times DESC'):
+            policy = task_policies.get(pid, TASK_DEFAULT)
+            if pid not in specs or count < policy['failure_warn']:
+                continue
+            high = count >= policy['failure_high']
+            detail = f'已连续失败 {count} 次。'
+            if policy['failure_pause'] and count >= policy['failure_limit']:
+                detail += f"上次失败后暂停自动启动 {policy['cooldown_minutes']} 分钟，随后仅允许一次恢复验证。"
+            add(('critical-' if high else 'warning-') + pid,
+                (specs[pid].get('task_name') or pid) + (' · 严重连续失败' if high else ' · 连续失败提醒'),
+                detail, pid=pid, severity='critical' if high else 'warning')
         applications = db.execute_query_sql("SELECT pid,status,message FROM wfs_config_application WHERE status<>'applied' LIMIT 100")
         runs = db.execute_query_sql("SELECT run_id,pid,status,payload FROM wfs_executions WHERE (status IN ('running','queued') OR (status IN ('failed','timed_out','interrupted','skipped','missed') AND created_at>=?)) ORDER BY created_at DESC LIMIT 101", params=(now-dt.timedelta(hours=24),))
         dialect = db.dialect
@@ -44,15 +64,27 @@ def snapshot(admin=False):
             if alerts.get('pending'): add('alerts-pending','通知等待发送',f"{alerts['pending']} 条通知在等待发送。")
     if admin:
         from app.bootstrap.execution_requests import queue_status
+        from app.bootstrap import downtime, schedule_spool
+        if downtime.needs_review():
+            add('downtime', '停机漏调检查不完整', '请检查调度服务日志、计划快照和数据库，并核对停机期间的任务。')
+        if schedule_spool.has_backlog():
+            add('scheduled-recovery', '自动计划等待补交', '请核对数据库、恢复目录和加密密钥。超过启动期限的计划不会补跑。')
         queue=queue_status();counts=queue['counts']
-        if counts.get('pending'):
+        backlog=queue.get('backlog', {})
+        if backlog.get('warning'):
+            # Keep the current incident visible even when many individual tasks failed.
+            key = 'queue-backlog-' + (backlog.get('incident', {}).get('id') or 'initial')
+            issues.insert(0, dict(key=key, title='执行队列积压预警', message=backlog['warning'], severity='critical'))
+        elif counts.get('pending'):
             add('queue-pending','任务等待派发',f"{counts['pending']} 个请求等待执行。"+(queue['reason'] or '按名额与启动间隔依次派发。'))
+        if queue.get('resource_reason'):
+            issues.insert(0, dict(key='queue-resource', title='资源保护已暂缓新启动', message=queue['resource_reason']))
         if counts.get('expired') or counts.get('rejected'):
             add('queue-expired','计划未能启动',f"最近 24 小时 {counts.get('expired',0)} 个请求等待超时、{counts.get('rejected',0)} 个计划被拒绝。请在执行队列中核对。")
         if counts.get('unknown'):
             add('queue-unknown','执行请求需要核对',f"{counts['unknown']} 个请求派发结果不明，不会自动重放。")
         health = journal.health(operations._directory)
-        if health['pending_writes']: add('journal','执行记录等待补写',f"{health['pending_writes']} 条记录尚未完成数据库补写。")
+        if health['pending_writes']: add('journal','执行记录等待处理',f"{health['pending_writes']} 条记录尚未完成数据库补写或自动重试登记。")
         free = shutil.disk_usage(DATA_DIR).free // 1024**2
         if free < int(os.environ.get('WFS_MIN_FREE_MB','100'))*5: add('disk','数据空间不足',f'剩余空间 {free} MiB，请检查版本与日志占用。')
     for pid,spec in specs.items():
@@ -74,5 +106,5 @@ def snapshot(admin=False):
         handled={key[6:]:json.loads(raw) for key,raw in db.execute("SELECT key,payload FROM settings WHERE key LIKE 'issue:%'")}
     for item in issues:
         item['resolution']=handled.get(item['key'],{})
-    return {'scheduler':{'healthy':healthy,'message':'心跳异常或尚未就绪' if not healthy else '正常'},'database':dialect,
+    return {'scheduler':{'healthy':healthy,'message':scheduler_message},'database':dialect,
             'timezone':TIMEZONE_NAME,'issues':issues[:100],'truncated':len(runs)>100 or len(issues)>100}

@@ -5,7 +5,8 @@
         <h2>全局队列</h2>
         <div v-if="loaded" class="queue-health">
           <span v-if="state.reason" class="tag warning">{{ state.reason }}</span>
-          <span>CPU {{ percent(state.cpu_percent) }} · 内存 {{ percent(state.memory_percent) }}</span>
+          <span>CPU {{ percent(state.cpu_percent) }} · 内存 {{ percent(state.memory_percent) }}
+            · 数据盘可用 {{ diskSpace(state.disk_free_mb) }}</span>
           <span>更新于 {{ updatedAt }}</span>
         </div>
       </header>
@@ -23,6 +24,16 @@
         </div>
         <div class="mini-stat"><span>当前最长等待</span><strong>{{ waiting(state.oldest_wait_seconds) }}</strong></div>
       </div>
+      <div v-if="state.backlog" class="queue-stats" aria-label="积压趋势">
+        <span>排队容量 <b>{{ state.backlog.occupied }} / {{ state.backlog.maximum }}</b></span>
+        <span>近 5 分钟净增 <b>{{ growth }}</b></span>
+        <span>近 15 分钟峰值 <b>{{ state.backlog.peak ?? '—' }}</b></span>
+        <span>长任务名额 <b>{{ state.long_active ?? 0 }} / {{ state.max_long_active || '随全局' }}</b></span>
+        <button v-if="state.counts?.merged" type="button" class="btn" :disabled="locked" @click="quickSearch('merged')">24 小时已合并 {{ state.counts.merged }} 次</button>
+        <small v-if="!state.backlog.live">等待积压采样</small>
+        <small v-else-if="state.backlog.observed_seconds < 900">已采样 {{ waiting(state.backlog.observed_seconds) }}</small>
+      </div>
+      <p v-if="state.backlog?.warning" class="inline-alert warning" role="alert">积压预警 · {{ state.backlog.warning }}</p>
       <p class="hint">以上统计不受筛选影响。等待超时与未接收按近 24 小时创建的请求统计，点击数字可筛选保留期内的记录。</p>
 
       <form class="queue-filters" @submit.prevent="search">
@@ -77,19 +88,23 @@
                 <small class="cell-subtitle" :title="item.id">{{ kinds[item.kind] || item.kind }} · {{ expanded === item.id ? item.id : shortRequestId(item.id) }}</small>
               </td>
               <td role="cell" class="queue-state">
-                <span class="tag" :class="tone(item.status)">{{ statuses[item.status] || item.status }}</span>
+                <span class="tag" :class="tone(item.status)">{{ item.kind === 'missed' && item.status === 'expired' ? '已错过' : statuses[item.status] || item.status }}</span>
+                <small v-if="item.status === 'pending' && (item.queue_priority || item.long_task)" class="cell-subtitle">{{ [item.queue_priority === 1 ? '高优先级' : item.queue_priority === -1 ? '低优先级' : '', item.long_task ? '长任务' : ''].filter(Boolean).join(' · ') }}</small>
                 <small v-if="item.status === 'pending'" class="cell-subtitle">已等 {{ waiting(item.wait_seconds) }}</small>
               </td>
               <td role="cell" class="queue-time">
                 <span><b>创建</b>{{ displayDateTime(item.created_at) }}</span>
                 <small class="cell-subtitle" v-if="item.kind === 'direct'">即时提交</small>
+                <small class="cell-subtitle" v-else-if="item.kind === 'missed'"><b>原计划</b>{{ displayDateTime(item.due_at) }}</small>
                 <small class="cell-subtitle" v-else><b>最晚</b>{{ displayDateTime(item.expires_at, '旧请求未设期限') }}</small>
               </td>
               <td role="cell" class="queue-reason"><span>{{ requestMessage(item) }}</span></td>
               <td role="cell" class="queue-actions">
                 <div class="filter-actions">
                   <button v-if="item.status === 'pending'" type="button" class="btn cancel-request"
-                    :disabled="locked || !!error" @click="cancel(item)">取消请求</button>
+                    :disabled="locked || !!error" @click="updateRequest(item)">取消请求</button>
+                  <button v-if="item.confirmable" type="button" class="btn warning"
+                    :disabled="locked || !!error" @click="updateRequest(item)">确认补跑最近一次</button>
                   <button v-if="item.status === 'unknown'" type="button" class="btn warning"
                     :disabled="locked || !!error" @click="reviewing = item">核对执行</button>
                   <button v-if="item.run_id" type="button" class="btn" @click="$emit('execution', item.run_id)">查看执行</button>
@@ -125,7 +140,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRefreshLoop } from '../composables/useRefreshLoop.js';
-import { cancelRequestPrompt, shortRequestId } from '../composables/useTaskActions.js';
+import { cancelRequestPrompt, missedRequestPrompt, shortRequestId } from '../composables/useTaskActions.js';
 import DispatchReview from './DispatchReview.vue';
 import DispatchCapacity from './DispatchCapacity.vue';
 import { api } from '../api';
@@ -138,11 +153,19 @@ const props = defineProps({
 const emit = defineEmits(['execution', 'detail', 'investigate', 'filter-change']);
 const statuses = {
   pending:'等待派发', dispatching:'派发中', accepted:'已派发', expired:'等待超时',
-  rejected:'未接收', unknown:'待人工核对', reviewed:'已人工结案', cancelled:'已取消',
+  rejected:'未接收', unknown:'待人工核对', reviewed:'已人工结案', merged:'已合并', cancelled:'已取消',
 };
 const quickFilters = ['pending', 'unknown', 'expired', 'rejected'];
-const kinds = { direct:'手动执行', scheduled:'自动计划', manual:'参数化执行', trial:'试运行', retry:'重试', backfill:'补跑', replay:'历史重跑' };
+const kinds = { missed:'停机漏调', direct:'手动执行', scheduled:'自动计划', manual:'参数化执行', trial:'试运行', retry:'重试', backfill:'补跑', replay:'历史重跑' };
 const tone = status => ({ pending:'warning', dispatching:'active', expired:'danger', rejected:'danger', unknown:'warning' })[status] || 'info';
+const growth = computed(() => {
+  const count = state.value.backlog?.growth_5m;
+  return count == null ? '—' : count > 0 ? '+' + count : String(count);
+});
+function diskSpace(mb) {
+  if (mb == null) return '待采样';
+  return mb < 1024 ? mb + ' MiB' : (mb / 1024).toFixed(1) + ' GiB';
+}
 const percent = value => value == null ? '待采样' : value + '%';
 function waiting(value) {
   if (value == null) return '—';
@@ -271,17 +294,23 @@ watch(reviewing, item => {
     inFlight = false;
   } else load();
 });
-async function cancel(item) {
-  if (locked.value || confirming || item.status !== 'pending' || error.value) return;
+async function updateRequest(item) {
+  if (locked.value || confirming || (!item.confirmable && item.status !== 'pending') || error.value) return;
   confirming = true;
   generation++;
   inFlight = false;
   try {
-    if (!await props.confirm(cancelRequestPrompt(item, kinds[item.kind])) || !mounted || !props.active) return;
+    const prompt = item.confirmable ? missedRequestPrompt(item) : cancelRequestPrompt(item, kinds[item.kind]);
+    if (!await props.confirm(prompt) || !mounted || !props.active) return;
     busy.value = true;
-    await api.cancelExecutionRequest(item.id);
+    if (item.confirmable) {
+      const receipt = await api.submitExecutionRequest(item.pid, {action: 'confirm_missed', id: item.id});
+      feedback.value = '补跑请求 ' + shortRequestId(receipt.id) + ' 已保存。';
+    } else {
+      await api.cancelExecutionRequest(item.id);
+      feedback.value = '请求 ' + shortRequestId(item.id) + ' 已取消。';
+    }
     feedbackError.value = false;
-    feedback.value = '请求 ' + shortRequestId(item.id) + ' 已取消。';
   } catch (err) {
     feedbackError.value = true;
     feedback.value = err.message;
@@ -315,6 +344,8 @@ h3 small { font-size: 12px; font-weight: 400; color: var(--muted); }
 .queue-heading, .queue-health, .queue-context, .queue-pagination, .queue-pagination nav, .queue-related, .exact-filter {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0;
 }
+.queue-stats { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; color: var(--muted-strong); font-size: 13px; }
+.queue-stats b { color: var(--ink-strong); margin-left: 4px; }
 .queue-heading, .queue-pagination { justify-content: space-between; }
 .queue-health, .queue-context, .queue-pagination { font-size: 13px; color: var(--muted-strong); }
 .queue-health .tag { white-space: normal; overflow-wrap: anywhere; }

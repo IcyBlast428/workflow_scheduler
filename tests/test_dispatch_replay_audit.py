@@ -48,6 +48,12 @@ class ReplayAuditTests(unittest.TestCase):
             self.assertNotIn(identifier, public)
         self.assertTrue(audit_replay(self.db, 'stagger_', 1)['verified'])
 
+    def test_peak_uses_overlaps_but_not_touching_endpoints(self):
+        for index, delay in enumerate((0, 0.5, 1)):
+            self.firing(0, delay, pid=f'peak_{index}')
+        audit = audit_replay(self.db, 'peak_', 3)
+        self.assertEqual((audit['peak_active'], audit['timed_executions']), (2, 3))
+
     def test_unstarted_failure_does_not_count_but_started_failure_has_a_delay(self):
         self.firing(0, 1, status='failed', process_id=None)
         self.firing(1, 2, status='failed')

@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 import uuid
-from app.bootstrap import admission
+from app.bootstrap import admission, schedule_spool
 from app.bootstrap.operational_policy import load, parameters
 from app.bootstrap.timebase import business_now
 from app.bootstrap.runtime_metrics import capacity_event
@@ -28,7 +28,13 @@ def wake():
 def snapshot(pid=None):
     with admission.store() as db:
         rows = db.execute('SELECT id,pid,kind,status,payload,created_at,due_at,run_id,message,expires_at FROM work_requests ' + ('WHERE pid=? ' if pid else '') + 'ORDER BY created_at DESC LIMIT 100', (pid,) if pid else ()).fetchall()
-    return [dict(zip(('id', 'pid', 'kind', 'status', 'context', 'created_at', 'due_at', 'run_id', 'message', 'expires_at'), r)) for r in rows]
+    items = [dict(zip(('id', 'pid', 'kind', 'status', 'context', 'created_at', 'due_at', 'run_id', 'message', 'expires_at'), r)) for r in rows]
+    for item in items:
+        if item['status'] == 'expired':
+            item['exit_cause'] = 'downtime' if item['kind'] == 'missed' else 'queue_timeout'
+        if item['kind'] == 'missed' and item['status'] == 'expired':
+            item['confirmable'] = json.loads(item['context']).get('confirmable', False)
+    return items
 
 def enqueue(pid, kind, context, actor, identifier=None, delay=0):
     """先持久化请求及到期时间；入队成功不等同于业务进程已经启动。"""
@@ -96,7 +102,8 @@ def historical_invocation(pid, context):
 
 def retry_result(record):
     if (record['status'] != 'failed' or record.get('source') == 'trial' or record.get('replay_of')
-            or not record.get('code_version', {}).get('task_release')):
+            or record.get('exit_cause', 'script_error') != 'script_error'
+            or not (record.get('code_version') or {}).get('task_release')):
         return
     policy = load('task', record['pid'])
     attempt = int(record.get('retry_attempt', 0))
@@ -109,43 +116,100 @@ def retry_result(record):
             return
     enqueue(record['pid'], 'retry', dict(version=record['code_version']['task_release'], retry_of=record['run_id'], retry_attempt=attempt + 1, business_date=record.get('business_date', ''), parameters=record.get('parameters', policy['parameters'])), 'automatic-retry', identifier=key, delay=policy['retry_delay'] * 2 ** attempt)
 
-def _full(db, pid, policy):
+def _full(db, pid, policy, replacing=0):
     # A tracked synchronous submission occupies no waiting-queue slot.
     count, task_count = db.execute("""
         SELECT COUNT(*), COUNT(CASE WHEN pid=? THEN 1 END)
         FROM work_requests
         WHERE status IN ('pending','dispatching') AND kind<>'direct'
     """, (pid,)).fetchone()
-    return count >= policy['max_pending'] or task_count >= policy['max_pending_per_task']
+    return count - replacing >= policy['max_pending'] or task_count - replacing >= policy['max_pending_per_task']
+
+
+def _merge_candidates(db, pid, context, now):
+    """Caller holds the admission transaction. Compare original, not retry-adjusted, due times."""
+    row = db.execute('SELECT payload FROM settings WHERE key=?', ('task:' + pid,)).fetchone()
+    current = json.loads(row[0]) if row else {}
+    if not current.get('merge_pending') or current.get('revision') != context['merge_revision']:
+        return []
+    result = []
+    rows = db.execute("SELECT id,payload FROM work_requests WHERE pid=? AND kind='scheduled' "
+                      "AND status='pending' AND expires_at>?", (pid, str(now)))
+    for key, raw in rows:
+        other = json.loads(raw)
+        if other.get('merge_key') == context['merge_key'] and other['merge_after'] <= str(now):
+            result.append((other['scheduled_time'], key))
+    return result
+
+
+def _merge_notice(planned):
+    return '已合并到同一任务的较新计划 ' + planned + '，本次不再执行。'
+
+
+def _mark_merged(db, rows, planned):
+    # Keep the number of round trips small while holding the admission lock.
+    for offset in range(0, len(rows), 100):
+        keys = [key for _, key in rows[offset:offset+100]]
+        marks = ','.join('?' for _ in keys)
+        db.execute("UPDATE work_requests SET status='merged',message=? "
+                   f"WHERE status='pending' AND kind='scheduled' AND id IN ({marks})",
+                   (_merge_notice(planned), *keys))
+
+
+def _claim(db, identifier, pid, kind, context):
+    if kind == 'scheduled' and context.get('merge_key'):
+        # Staggered requests may only supersede earlier ones once eligible.
+        db.execute('BEGIN')
+        candidates = _merge_candidates(db, pid, context, business_now())
+        if len(candidates) > 1:
+            latest = max(candidates)
+            _mark_merged(db, [row for row in candidates if row != latest], latest[0])
+    return db.execute("UPDATE work_requests SET status='dispatching',message=NULL "
+                      "WHERE id=? AND status='pending'", (identifier,)).rowcount
 
 def enqueue_scheduled(job, planned):
     """Persist one automatic firing, with bounded backlog and deterministic identity."""
     from app.bootstrap.timebase import business_time
+    item = dict(args=list(job.args), limits=job.kwargs.get('limits') or {},
+                planned=str(business_time(planned)), grace=job.misfire_grace_time)
+    return schedule_spool.submit(item, _persist_scheduled)
+
+
+def _persist_scheduled(item, *, recovering):
     from app.bootstrap.task_packages import storage_root
     from pathlib import Path
-    pid = job.args[1]
-    planned = business_time(planned)
-    # 任务与计划时刻共同确定身份，重收同一次计划不会产生第二个请求。
-    identifier = 'schedule_' + hashlib.sha256((pid + '|' + str(planned)).encode()).hexdigest()
+    args, limits = item['args'], item['limits']
+    pid = args[1]
+    planned = dt.datetime.fromisoformat(item['planned'])
+    identifier = schedule_spool.identifier(item)
     policy = load('dispatch')
-    task_policy = load('task', pid)
-    window = policy['max_wait_seconds']
-    if job.misfire_grace_time is not None:
-        window = min(window, job.misfire_grace_time)
-    expiry = planned + dt.timedelta(seconds=window)
-    stagger = task_policy['stagger_seconds']
-    # 稳定偏移让任务跨重启保持错峰；不使用每次变化的随机数。
+    if 'window' not in item:
+        task_policy = load('task', pid)
+        window = policy['max_wait_seconds']
+        if item['grace'] is not None:
+            window = min(window, item['grace'])
+        item.update(window=window, stagger=task_policy['stagger_seconds'], parameters=task_policy['parameters'])
+        if task_policy.get('merge_pending'):
+            item['merge_revision'] = task_policy['revision']
+    expiry = planned + dt.timedelta(seconds=min(item['window'], policy['max_wait_seconds']))
+    stagger = item['stagger']
     offset = int(hashlib.sha256(pid.encode()).hexdigest(), 16) % (stagger + 1) if stagger else 0
     due = planned + dt.timedelta(seconds=offset)
-    now = business_now()
     version = ''
     try:
-        parts = Path(job.args[0]).resolve().relative_to(storage_root().resolve()).parts
+        parts = Path(args[0]).resolve().relative_to(storage_root().resolve()).parts
         if len(parts) >= 5 and parts[1] == 'releases' and (parts[3] == 'code'):
             version = parts[2]
     except ValueError:
         pass
-    context = dict(source='scheduled', actor='scheduler', scheduled_time=str(planned), version=version, schedule_revision=(job.kwargs.get('limits') or {}).get('_schedule_revision', 0), parameters=task_policy['parameters'], scheduled_args=list(job.args), scheduled_limits=job.kwargs.get('limits') or {})
+    context = dict(source='scheduled', actor='scheduler', scheduled_time=str(planned), version=version,
+                   schedule_revision=limits.get('_schedule_revision', 0), parameters=item['parameters'],
+                   scheduled_args=args, scheduled_limits=limits)
+    if 'merge_revision' in item:
+        # Different days, releases, arguments, limits or policy revisions never replace one another.
+        identity = dict(context, scheduled_time=str(planned.date()), merge_revision=item['merge_revision'])
+        context.update(merge_revision=item['merge_revision'], merge_after=str(due),
+                       merge_key=hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest())
     # APScheduler calls this while holding its job-store lock. Serialize with
     # set_maintenance in the same admission-store transaction, so this thread
     # never waits for a process lock held by a caller of scheduler.add_job().
@@ -159,19 +223,30 @@ def enqueue_scheduled(job, planned):
         """, (identifier,)).fetchone()
         if existing is not None:
             return identifier
+        now = business_now()
+        maintenance = json.loads(maintenance) if maintenance else {}
         status, message = ('pending', '等待错峰时间。' if offset else '等待执行名额。')
         if now >= expiry:
             status, message = ('expired', '错过允许启动的时间，未执行。')
         elif due >= expiry:
             status, message = ('rejected', '错峰偏移超过允许启动窗口，请调整任务错峰设置。')
-        elif maintenance is not None and json.loads(maintenance)['enabled']:
+        elif maintenance.get('enabled') or (recovering and (maintenance.get('updated_at') or '') >= item['planned']):
             status, message = ('cancelled', '维护期间的自动计划不补跑。')
-        elif _full(db, pid, policy):
-            status, message = ('rejected', '执行队列已满，此次计划未接收；请核对业务是否需要补跑。')
+        else:
+            candidates = _merge_candidates(db, pid, context, now) if context.get('merge_key') and due <= now else []
+            if candidates and max(candidates)[0] > str(planned):
+                status, message = 'merged', _merge_notice(max(candidates)[0])
+            elif _full(db, pid, policy, len(candidates)):
+                status, message = ('rejected', '执行队列已满，此次计划未接收；请核对业务是否需要补跑。')
+            elif candidates:
+                _mark_merged(db, candidates, str(planned))
+                message = f'已合并 {len(candidates)} 次较早计划，等待执行名额。'
         db.execute('INSERT INTO work_requests(id,pid,kind,status,payload,created_at,due_at,expires_at,message) VALUES(?,?,?,?,?,?,?,?,?)', (identifier, pid, 'scheduled', status, json.dumps(context, ensure_ascii=False), str(now), str(due), str(expiry), message))
     capacity_event('planned', business_at=planned)
     if status == 'expired':
         capacity_event('expired', business_at=now)
+    if status == 'merged':
+        return identifier
     if status != 'pending':
         logger.warning('scheduled request %s %s: %s', identifier, status, message)
     elif due <= now:
@@ -221,7 +296,7 @@ def _sweep(now, recover, recheck):
         if expiring:
             db.execute("UPDATE work_requests SET status='expired',message='已超过允许启动的时间，未派发；请核对业务是否需要补跑。'" + expiry_filter, (str(now),))
         if prune:
-            db.execute("DELETE FROM work_requests WHERE id IN (SELECT id FROM work_requests WHERE status IN ('accepted','expired','rejected','cancelled','reviewed') AND created_at<? LIMIT 1000)", (str(now - dt.timedelta(days=7)),))
+            db.execute("DELETE FROM work_requests WHERE id IN (SELECT id FROM work_requests WHERE status IN ('accepted','expired','rejected','cancelled','reviewed','merged') AND created_at<? LIMIT 1000)", (str(now - dt.timedelta(days=7)),))
     if prune:
         _next_queue_prune = time.monotonic() + 60
     if expiring.get('scheduled'):
@@ -240,8 +315,24 @@ def _dispatch(now):
     budget = dispatch_control.available_slots()
     if not budget:
         return
+    from app.bootstrap.global_vars import runnings
+    policy = load('dispatch')
+    long_limit = policy.get('max_long_active', 0)
+    exclude_long = bool(long_limit and runnings.long_count() >= long_limit)
+    # Rank before LIMIT so a critical job can pass a deep backlog. After a
+    # minute past due all classes use the original FIFO order to prevent starvation.
+    long_filter = (" AND NOT EXISTS (SELECT 1 FROM settings t WHERE t.key='long_task:' || q.pid)"
+                   if exclude_long else '')
     with admission.store() as db:
-        rows = db.execute("SELECT id,pid,kind,payload,expires_at,created_at FROM work_requests WHERE status='pending' AND due_at<=? ORDER BY due_at,created_at,id LIMIT 100", (str(now),)).fetchall()
+        rows = db.execute("""
+            SELECT q.id,q.pid,q.kind,q.payload,q.expires_at,q.created_at
+            FROM work_requests q LEFT JOIN settings p ON p.key='queue_priority:' || q.pid
+            WHERE q.status='pending' AND q.due_at<=?
+            """ + long_filter + """
+            ORDER BY CASE WHEN q.due_at<=? THEN 0 WHEN p.payload='1' THEN 1
+                          WHEN p.payload='-1' THEN 3 ELSE 2 END,
+                     q.due_at,q.created_at,q.id LIMIT 100
+        """, (str(now), str(now - dt.timedelta(seconds=60)))).fetchall()
     dispatched = 0
     # Keep bounded look-ahead for task/group fairness, but only dispatch the
     # available capacity. Global saturation must not rewrite every waiting row.
@@ -253,8 +344,7 @@ def _dispatch(now):
             continue
         with admission.store() as db:
             # 条件更新是领取请求的边界；状态已被取消或领取时跳过。
-            cursor = db.execute("UPDATE work_requests SET status='dispatching',message=NULL WHERE id=? AND status='pending'", (identifier,))
-            if not cursor.rowcount:
+            if not _claim(db, identifier, pid, kind, context):
                 continue
         try:
             if kind == 'retry':
@@ -282,8 +372,8 @@ def _dispatch(now):
             db.execute("UPDATE work_requests SET status=?,run_id=?,message=? WHERE id=? AND status='dispatching'", (status, run_id, message, identifier))
 
 def queue_status(status='', query='', page=1, include_names=False, pid=''):
-    from app.bootstrap import dispatch_control
-    valid = {'pending', 'dispatching', 'accepted', 'expired', 'rejected', 'unknown', 'reviewed', 'cancelled'}
+    from app.bootstrap import dispatch_control, queue_monitor
+    valid = {'pending', 'dispatching', 'accepted', 'expired', 'rejected', 'unknown', 'reviewed', 'cancelled', 'merged'}
     if status and status not in valid:
         raise ValueError('未知队列状态。')
     if not isinstance(query, str) or len(query) > 200 or not isinstance(pid, str) or len(pid) > 200:
@@ -311,15 +401,42 @@ def queue_status(status='', query='', page=1, include_names=False, pid=''):
     size = 25 if include_names else 100
     with admission.store() as db:
         counts = dict(db.execute("SELECT status,COUNT(*) FROM work_requests WHERE status IN ('pending','dispatching','unknown') OR created_at>=? GROUP BY status", (str(now - dt.timedelta(hours=24)),)))
-        oldest = db.execute("SELECT MIN(created_at) FROM work_requests WHERE status='pending'").fetchone()[0]
+        oldest, occupied = db.execute("SELECT MIN(CASE WHEN status='pending' THEN created_at END),COUNT(*) "
+                                      "FROM work_requests WHERE status IN ('pending','dispatching') AND kind<>'direct'").fetchone()
         total = db.execute('SELECT COUNT(*) FROM work_requests' + where, params).fetchone()[0]
         page = min(page, max(1, (total + size - 1) // size))
-        rows = db.execute('SELECT id,pid,kind,status,created_at,due_at,expires_at,message,run_id FROM work_requests' + where + " ORDER BY CASE WHEN status='pending' THEN 0 WHEN status IN ('expired','rejected','unknown') THEN 1 ELSE 2 END,created_at DESC,id LIMIT ? OFFSET ?", (*params, size, (page - 1) * size)).fetchall()
+        rows = db.execute("""
+            SELECT page_rows.*,priority.payload,workload.payload FROM (
+                SELECT id,pid,kind,status,created_at,due_at,expires_at,message,run_id,
+                       CASE WHEN kind='missed' AND status='expired' THEN payload ELSE NULL END AS missed
+                FROM work_requests """ + where + """
+                ORDER BY CASE WHEN status='pending' THEN 0 WHEN status IN ('expired','rejected','unknown') THEN 1 ELSE 2 END,
+                         created_at DESC,id LIMIT ? OFFSET ?
+            ) page_rows
+            LEFT JOIN settings priority ON priority.key='queue_priority:' || page_rows.pid
+            LEFT JOIN settings workload ON workload.key='long_task:' || page_rows.pid
+            ORDER BY CASE WHEN status='pending' THEN 0 WHEN status IN ('expired','rejected','unknown') THEN 1 ELSE 2 END,
+                     created_at DESC,id
+        """, (*params, size, (page - 1) * size)).fetchall()
+    policy = load('dispatch')
+    wait = max(0, int((now - dt.datetime.fromisoformat(oldest)).total_seconds())) if oldest else 0
+    backlog = dict(queue_monitor.monitor.snapshot(), occupied=occupied, maximum=policy['max_pending'],
+                   warning=queue_monitor.pressure(policy, occupied, wait))
+    state = dispatch_control.snapshot()
     items = [dict(zip(('id', 'pid', 'kind', 'status', 'created_at', 'due_at', 'expires_at', 'message', 'run_id'), row)) for row in rows]
-    for item in items:
+    for item, row in zip(items, rows):
+        if item['status'] == 'expired':
+            item['exit_cause'] = 'downtime' if item['kind'] == 'missed' else 'queue_timeout'
+        if item['kind'] == 'missed' and row[9]:
+            item['confirmable'] = json.loads(row[9]).get('confirmable', False)
+        item.update(queue_priority=int(row[10] or 0), long_task=bool(row[11]))
+        if (item['status'] == 'pending' and item['long_task'] and state['max_long_active']
+                and state['long_active'] >= state['max_long_active'] and item['due_at'] <= str(now)):
+            item['message'] = '等待长任务并发名额。'
         item['task_name'] = names.get(item['pid'], item['pid'])
         item['wait_seconds'] = max(0, int((now - dt.datetime.fromisoformat(item['created_at'])).total_seconds())) if item['status'] == 'pending' else None
-    return dict(dispatch_control.snapshot(), counts=counts, items=items, total=total, page=page, page_size=size, oldest_wait_seconds=max(0, int((now - dt.datetime.fromisoformat(oldest)).total_seconds())) if oldest else 0)
+    return dict(state, counts=counts, items=items, total=total, page=page, page_size=size,
+                oldest_wait_seconds=wait, backlog=backlog)
 
 def cancel(identifier):
     with admission.store() as db:
@@ -346,6 +463,8 @@ def dispatch_ticks():
 
 def _dispatch_loop():
     from app.bootstrap.dispatch_control import sample
+    from app.bootstrap.scheduler_health import monitor
+    monitor.watch('dispatch')
     recover = True
     for periodic in dispatch_ticks():
         try:
@@ -353,7 +472,11 @@ def _dispatch_loop():
                 sample()
             dispatch(recover, sweep=periodic)
             recover = False
+            if periodic:
+                schedule_spool.recover(_persist_scheduled)
+            monitor.pulse('dispatch')
         except Exception:
+            monitor.pulse('dispatch', success=False)
             logger.exception('execution request dispatch unavailable')
             time.sleep(1)
 
@@ -365,3 +488,5 @@ def start():
     _started = True
 
     threading.Thread(target=_dispatch_loop, name='wfs-execution-requests', daemon=True).start()
+    from app.bootstrap import queue_monitor
+    queue_monitor.start()

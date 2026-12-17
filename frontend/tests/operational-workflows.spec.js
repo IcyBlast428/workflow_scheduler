@@ -12,7 +12,22 @@ test('runtime retry requires explicit idempotence and persists parameters',async
  await detailTab(page, '版本历史');
  await policy.click();
  await expect(pane.getByLabel('脚本失败后自动重试',{exact:false})).toBeDisabled();
+ await pane.getByText('排队优先级与积压合并',{exact:true}).click();
+ await expect(pane.getByLabel('排队优先级')).toHaveValue('0');
+ await expect(pane.getByLabel('合并积压的自动计划')).not.toBeChecked();
+ await pane.getByLabel('标记为长任务').check();
+ await pane.getByLabel('排队优先级').selectOption('1');
+ await pane.getByLabel('合并积压的自动计划').check();
+ await pane.getByText('超时、停机漏调与连续失败保护').click();
+ await expect(pane.getByLabel('停机漏调处理')).toHaveValue('record');
+ await expect(pane.getByLabel('连续失败后暂停自动启动')).not.toBeChecked();
+ await expect(pane.getByLabel('派发后启动时限')).toHaveValue('0');
+ await expect(pane.getByLabel('停机漏调处理').locator('option[value="daily"]')).toHaveJSProperty('disabled', true);
  await pane.getByLabel('已核实此任务可安全重复执行').check();
+ await pane.getByLabel('停机漏调处理').selectOption('daily');
+ await pane.getByLabel('最多补跑日期数').fill('2');
+ await pane.getByLabel('连续失败后暂停自动启动').check();
+ await pane.getByLabel('冷却时间（分钟）').fill('12');
  await pane.getByLabel('脚本失败后自动重试',{exact:false}).check();
  await pane.getByLabel('最多重试次数').fill('1');
  await pane.getByLabel('默认运行参数（JSON 对象）').fill('{"region":"CN"}');
@@ -23,6 +38,12 @@ test('runtime retry requires explicit idempotence and persists parameters',async
  await policy.click();
  await expect(pane.getByLabel('已核实此任务可安全重复执行')).toBeChecked();
  await expect(pane.getByLabel('默认运行参数（JSON 对象）')).toHaveValue(/CN/);
+ await expect(pane.getByLabel('停机漏调处理')).toHaveValue('daily');
+ await expect(pane.getByLabel('最多补跑日期数')).toHaveValue('2');
+ await expect(pane.getByLabel('冷却时间（分钟）')).toHaveValue('12');
+ await expect(pane.getByLabel('排队优先级')).toHaveValue('1');
+ await expect(pane.getByLabel('标记为长任务')).toBeChecked();
+ await expect(pane.getByLabel('合并积压的自动计划')).toBeChecked();
 });
 test('connection edits survive cancelled navigation',async({page})=>{
  await login(page,'connections');await page.getByLabel('连接标识',{exact:true}).fill('unsaved_connection');await page.getByRole('button',{name:'任务列表',exact:true}).click();const confirm=page.locator('.confirm-modal');await expect(confirm).toContainText('未保存');await confirm.getByRole('button',{name:'继续编辑',exact:true}).click();await expect(page).toHaveURL(/#connections$/);await expect(page.getByLabel('连接标识',{exact:true})).toHaveValue('unsaved_connection');await page.getByRole('button',{name:'任务列表',exact:true}).click();await confirm.getByRole('button',{name:'放弃修改并离开',exact:true}).click();await expect(page).toHaveURL(/#tasks$/);
