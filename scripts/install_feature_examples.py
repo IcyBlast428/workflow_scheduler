@@ -1,4 +1,4 @@
-"""Install the four standalone feature examples as managed, scheduling-disabled local tasks."""
+"""Install standalone feature or diagnostic examples as managed, scheduling-disabled local tasks."""
 import argparse
 import io
 import json
@@ -11,21 +11,21 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 SOURCE=ROOT/'examples/tasks/feature_suite'
 
-def install():
+def install(source=SOURCE, group="功能示例"):
     from app.bootstrap import task_packages as packages, operational_policy as policies, task_schema, admission
     from app.bootstrap.schedule_config import save_schedule
     if admission.maintenance()['enabled']:raise RuntimeError('维护期间不安装示例。')
-    profiles=json.loads((SOURCE/'catalog.json').read_text())
+    profiles=json.loads((source/'catalog.json').read_text())
     results=[]
     for profile in profiles:
-        existing=next((r for r in packages.registry().values() if r['group_name']=='功能示例' and r['folder_name']==profile['folder']),None)
+        existing=next((r for r in packages.registry().values() if r['group_name']==group and r['folder_name']==profile['folder']),None)
         if existing:
             print('保留已有示例:',existing['pid'],existing['task_name'],flush=True);results.append(existing);continue
-        directory=SOURCE/profile['folder'];buffer=io.BytesIO()
+        directory=source/profile['folder'];buffer=io.BytesIO()
         with zipfile.ZipFile(buffer,'w',zipfile.ZIP_DEFLATED) as archive:
             for file in sorted(directory.rglob('*')):
                 if file.is_file() and not file.is_symlink() and '__pycache__' not in file.parts and file.name!='.wfs-task.json':archive.write(file,file.relative_to(directory).as_posix())
-        release=packages.stage(buffer.getvalue(),dict(group_name='功能示例',folder_name=profile['folder'],task_name=profile['task_name'],main_file='main.py',archive_layout='preserve'), 'example-installer')
+        release=packages.stage(buffer.getvalue(),dict(group_name=group,folder_name=profile['folder'],task_name=profile['task_name'],main_file='main.py',archive_layout='preserve'), 'example-installer')
         pid,version=release['pid'],release['version'];packages.prepare(pid,version,'main.py')
         deadline=time.monotonic()+90
         while True:
@@ -45,9 +45,13 @@ def install():
     return results
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--env-file',required=True);parser.add_argument('--install',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--env-file',required=True);parser.add_argument('--install',action='store_true')
+    parser.add_argument('--diagnostics', action='store_true', help='只安装故障诊断示例，不启动执行')
+    args=parser.parse_args()
+    source = SOURCE.parent / 'diagnostics' if args.diagnostics else SOURCE
+    group = '故障诊断示例' if args.diagnostics else '功能示例'
     if not args.install:
-        print((SOURCE/'catalog.json').read_text());return
+        print((source/'catalog.json').read_text());return
     from scripts.service_config import read_environment
     values,removed=read_environment(args.env_file)
     for key in removed:os.environ.pop(key,None)
@@ -56,5 +60,5 @@ def main():
     os.environ.pop('WFS_LOCAL_DB_PATH',None)
     from app import create_app
     app=create_app()
-    with app.app_context():install()
+    with app.app_context():install(source, group)
 if __name__=='__main__':main()

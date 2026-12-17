@@ -24,6 +24,21 @@ META = dict(source_version=['release-1', 'main.py'],
 
 
 class CodeReviewTests(unittest.TestCase):
+    def test_inkling_quick_review_is_optional_and_limited_to_review_requests(self):
+        profile = dict(model='Inkling-2', disable_thinking=False, timeout=600)
+        with patch.object(ai_provider, 'complete_stream', return_value='{"findings":[]}') as call, \
+                patch.object(ai_provider, 'inkling_review_token', return_value=123) as token:
+            for enabled in (True, False):
+                reviews.review(dict(profile, inkling_fast_review=enabled), [META, block()], lambda *args: None)
+                config, prompt, _ = call.call_args.args
+                self.assertEqual(config['timeout'], 120)
+                self.assertEqual(prompt[0]['content'], reviews._COMPACT_PROMPT if enabled else reviews._PROMPT)
+                body = ai_provider._body(config, prompt, True)
+                self.assertEqual('thinking_budget_tokens' in body, enabled)
+                self.assertEqual(body.get('logit_bias'), {'123': -100} if enabled else None)
+            token.assert_called_once()
+        self.assertFalse(profile['disable_thinking'])
+
     def setUp(self):
         self.enterContext(patch.object(ai_provider, 'review_window', return_value=(8192, 'reported')))
         self.enterContext(patch.object(reviews, 'MAX_SOURCE_BYTES_PER_CALL', 180))

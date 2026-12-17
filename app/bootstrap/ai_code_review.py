@@ -5,6 +5,7 @@ import re
 
 from app.bootstrap import ai_provider
 from app.bootstrap.ai_evidence import redact_text
+from app.bootstrap.ai_prompts import fast_review
 
 
 _PROMPT = """你是 Python 任务平台的性能代码审阅者。阅读本批提供的任务代码，寻找值得维护者实施或验证的具体优化。
@@ -70,7 +71,7 @@ def _plan(profile, evidence, entry):
     # Budget the complete serialized messages at one token per UTF-8 byte, plus framing.
     output_tokens = ai_provider.review_output_tokens(profile)
     available = window - CHAT_RESERVE - output_tokens
-    prompt = _PROMPT
+    prompt = _COMPACT_PROMPT if fast_review(profile) else _PROMPT
     source_space = available - sum(len(message['content'].encode()) for message in _messages([], entry, prompt))
     if source_space < PREFERRED_SOURCE_BYTES:
         prompt = _COMPACT_PROMPT
@@ -183,6 +184,9 @@ def review(profile, evidence, on_progress):
         if budget:
             return '源码行超出当前窗口可用容量，本次未审阅代码。', report
         return '本次没有可供审阅的代码行。', report
+    if fast_review(profile):
+        profile['disable_thinking'] = True
+        profile['_inkling_review_token'] = ai_provider.inkling_review_token(profile)
     rejected = omitted = 0
     candidates = []
     for completed, blocks in enumerate(batches, start=1):

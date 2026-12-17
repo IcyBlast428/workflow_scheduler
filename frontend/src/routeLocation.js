@@ -1,4 +1,4 @@
-const views = new Set(['queue','dashboard','tasks','taskLogs','systemLogs','matrix','packages','repository','admin','connections','gitlab']);
+const views = new Set(['queue','dashboard','tasks','taskLogs','systemLogs','matrix','packages','repository','admin','connections','gitlab','assistant']);
 const explicitMatrixTabs = new Set(['recent', 'timeline', 'queue']);
 
 export function readRoute(hash) {

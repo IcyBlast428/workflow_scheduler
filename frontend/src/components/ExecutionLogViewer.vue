@@ -9,6 +9,7 @@
       <span v-if="Number.isFinite(offset) && offset > pageStart" class="log-range">字节 {{ pageStart + 1 }}–{{ offset }} / {{ logSize }}</span>
     </div>
     <div v-if="live || (!unavailable && (content || historical || archived))" class="log-toolbar" role="group" aria-label="日志阅读工具">
+      <strong v-if="selected" class="log-heading">原始日志</strong>
       <div class="log-search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5" /><path d="m15 15 6 6" /></svg>
         <input v-model="query" class="input" type="search" maxlength="160" placeholder="查找当前段" aria-label="查找当前段"
@@ -36,7 +37,11 @@
     </div>
     <pre ref="output" class="log-pre execution-output" :class="{ nowrap: !wrap }" tabindex="0" aria-label="执行日志"
       @scroll="onScroll"><span v-for="part in fragments" :key="part.start"
-      :class="{ 'log-highlight': part.highlight, 'log-evidence': part.clue,
+      :data-frame="part.frame ? part.frame.start : null"
+      :title="part.frame ? '定位源码 ' + part.frame.file + ':' + part.frame.line : undefined"
+      @click="part.frame && $emit('select-frame', part.frame)"
+      :class="{ 'log-frame': part.frame, 'selected-frame': part.frame && part.frame.start === selected?.start,
+        'log-highlight': part.highlight, 'log-evidence': part.clue,
         'log-match': part.match >= 0, 'log-current': part.match === current && part.match >= 0 }">{{ part.text }}</span></pre>
   </div>
 </template>
@@ -53,9 +58,9 @@ const props = defineProps({
   pageStart: Number, offset: [String, Number], logSize: Number,
   historical: Boolean, archived: Boolean, unavailable: Boolean,
   busy: Boolean, complete: Boolean, active: Boolean, paused: Boolean,
-  highlights: Array, evidence: Object,
+  highlights: Array, evidence: Object, frames: Array, selected: Object,
 });
-defineEmits(['page', 'toggle-pause']);
+defineEmits(['page', 'toggle-pause', 'select-frame']);
 
 const output = ref(null);
 const wrap = ref(true);
@@ -72,7 +77,7 @@ const matchLabel = computed(() => {
   return `${current.value + 1} / ${count.value}${results.value.truncated ? '+' : ''}`;
 });
 const lines = computed(() => verifiedLogLines(props.content, props.pageStart, props.offset,
-  props.logSize, props.highlights, props.evidence));
+  props.logSize, props.highlights, props.evidence, props.frames));
 const fragments = computed(() => {
   if (!props.content) {
     const status = props.archived && props.complete ? 'success' : props.record.status;
@@ -163,6 +168,7 @@ async function copy() {
 onUnmounted(() => window.clearTimeout(copyTimer));
 
 defineExpose({
+  output,
   focusEvidence() {
     query.value = '';
     clues.value = false;
@@ -177,11 +183,13 @@ defineExpose({
 .log-toolbar, .log-paging, .log-actions, .log-search { display: flex; align-items: center; min-width: 0; gap: 6px; }
 .log-toolbar, .log-actions, .log-paging { flex-wrap: wrap; }
 .log-toolbar { gap: 8px; }
+.log-heading {font-size:13px;}
+@container (max-width:680px) { .log-heading {display:none;} }
 .log-toolbar .btn, .log-paging .btn { min-height: 34px; font-size: 12px; line-height: 1.4; padding: 6px 10px; }
 .log-actions { margin-left: auto; }
 .log-toolbar svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .log-search {
-  flex: 1 1 260px; max-width: 400px; gap: 2px; padding: 0 3px 0 9px; border: 1px solid var(--line-strong);
+  flex: 1 1 215px; max-width: 400px; gap: 2px; padding: 0 3px 0 9px; border: 1px solid var(--line-strong);
   border-radius: var(--radius); background: var(--input-bg); color: var(--muted);
 }
 .log-search:focus-within { border-color: var(--brand); box-shadow: 0 0 0 2px var(--brand-soft); }
@@ -203,7 +211,10 @@ defineExpose({
   font-size: 13px; line-height: 1.7; tab-size: 4; scrollbar-gutter: stable; overscroll-behavior: contain;
 }
 .execution-output:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
-.log-highlight { color: var(--danger); }
+.log-frame { color: var(--syntax-title, var(--brand-strong)); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.log-frame:hover { background: var(--brand-soft); }
+.log-frame.selected-frame { color: var(--trace-color); background: var(--trace-tint); text-decoration: none; }
+.log-highlight:not(.log-frame) { color: var(--danger); }
 .log-evidence { background: var(--danger-soft); text-decoration: underline; text-decoration-color: var(--danger); text-underline-offset: 3px; }
 .log-match { background: var(--brand-soft); box-shadow: inset 0 -1px var(--brand); }
 .log-current { color: var(--on-brand); background: var(--brand-fill); border-radius: 2px; }

@@ -108,11 +108,43 @@ class AnalysisQueueTests(unittest.TestCase):
             self.assertEqual(result['highlights'], [{'start': 5, 'end': 17}])
             self.assertNotIn('log_candidates', result)
 
+    def test_diagnosis_publishes_visible_text_before_log_selection_finishes(self):
+        jobs = Analyses()
+        sent, resume = threading.Event(), threading.Event()
+        profile = {**PROFILE, 'model':'Qwen3.8-27B', 'disable_thinking':False, 'failure_prompt':'只谈位置。'}
+        def stream(p, msgs, append, **kwargs):
+            self.assertTrue(p['disable_thinking'])
+            self.assertIn('只谈位置。', msgs[0]['content'])
+            self.assertIn('只读', msgs[0]['content'])
+            append('第一行。\n〔重')
+            append('点日志: L')
+            sent.set()
+            resume.wait(4)
+            append('1〕')
+            return '第一行。\n〔重点日志: L1〕'
+        with patch.object(ai_provider, 'active_profile', return_value=profile), \
+                patch.object(ai_provider, 'complete_stream', side_effect=stream):
+            submitted = jobs.submit('failure', {'run_id':'b'*32}, DOC, profile, 'reader')
+            try:
+                self.assertTrue(sent.wait(4))
+                current = jobs.get(submitted['id'], 'reader')[2]
+                self.assertEqual(current['status'], 'running')
+                self.assertEqual(current['answer'].strip(), '第一行。')
+                self.assertTrue(current['diagnosis']['direct'])
+                self.assertFalse(profile['disable_thinking'])
+                thread = jobs.worker
+            finally:
+                resume.set()
+            thread.join(5)
+            result = jobs.get(submitted['id'], 'reader')[2]
+            self.assertEqual(result['answer'], '第一行。')
+            self.assertIn('first_text_ms', result['timing'])
+
     def test_incomplete_failure_keeps_diagnosis_without_selection_metadata(self):
         jobs = Analyses()
         form = {'run_id': 'f' * 32}
 
-        def interrupted(profile, prompt, append):
+        def interrupted(profile, prompt, append, **kwargs):
             append('部分诊断。\n〔重')
             append('点日志: L1')
             raise ai_provider.ProviderError('模型中断。')
@@ -329,7 +361,7 @@ class AnalysisQueueTests(unittest.TestCase):
         with patch.object(ai_provider, 'active_profile', return_value=PROFILE), \
                 patch('app.bootstrap.ai_evidence.optimization_sources', return_value=blocks) as collect, \
                 patch.object(ai_code_review, 'review', side_effect=directory_review), \
-                patch.object(ai_provider, 'complete_stream', side_effect=lambda *args: order.append('diagnosis') or '诊断'):
+                patch.object(ai_provider, 'complete_stream', side_effect=lambda *args, **kwargs: order.append('diagnosis') or '诊断'):
             form = {'pid': 'demo'}
             item = jobs.submit('optimization', form, stamp, PROFILE, background=True)
             self.assertTrue(entered.wait(4))
@@ -432,6 +464,18 @@ class AnalysisRouteTests(unittest.TestCase):
             self.assertEqual(result['generation'], generation)
             self.assertNotIn('answer', result)
             complete.assert_called_once_with(PROFILE)
+
+    def test_deep_analysis_only_accepts_manual_inkling_failures(self):
+        body = dict(kind='failure', run_id='a'*32, reanalyze=True, deep=True)
+        with patch.object(ai_provider, 'active_profile', return_value=PROFILE) as active, \
+                patch('app.api.ai.ai_evidence.build_evidence', return_value=[]), \
+                patch('app.api.ai.analyses.submit', return_value={'status':'queued'}) as submit:
+            for data in (body, dict(body, deep=1), dict(body, reanalyze=False), dict(body, _deep=True)):
+                self.assertEqual(self.client.post('/api/ai/jobs', headers=self.headers, json=data).status_code, 400)
+            submit.assert_not_called()
+            active.return_value = dict(PROFILE, model='Inkling-2')
+            self.assertEqual(self.client.post('/api/ai/jobs', headers=self.headers, json=body).status_code, 202)
+            self.assertTrue(submit.call_args.args[1]['_deep'])
 
     def test_optional_offline_and_recovery(self):
         body = dict(kind='docs', question='如何通过 NewDB 访问业务数据库？')

@@ -291,6 +291,18 @@ def task_source():
     except OSError:
         return (error_msg('任务目录暂时无法读取。'), 503)
 
+@blueprint.get('/api/taskinfo/run-frames')
+def execution_frames():
+    # Optional source lookup is separate from normal log reading and the AI queue.
+    from app.bootstrap.execution_trace import frames
+    try:
+        page = read_log(request.args.get('run_id'), request.args.get('offset', 'tail'))
+        items = frames(page, g.identity)
+    except (ValueError, OSError, KeyError, TypeError):
+        items = []
+    return success_msg(items), 200, {'Cache-Control': 'private, no-store'}
+
+
 @blueprint.get('/api/taskinfo/run')
 def run_detail():
     forwarded = _forward()

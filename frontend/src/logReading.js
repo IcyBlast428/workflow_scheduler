@@ -18,9 +18,10 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 // Server positions are UTF-8 bytes. Only trust complete lines within this exact page.
-export function verifiedLogLines(text, startOffset, endOffset, size, highlights, evidence) {
+export function verifiedLogLines(text, startOffset, endOffset, size, highlights, evidence, frames = []) {
   const spans = Array.isArray(highlights) ? highlights.filter(item =>
     Number.isSafeInteger(item?.start) && Number.isSafeInteger(item?.end)) : [];
+  for (const frame of frames) spans.push({start:frame.start, end:frame.end, frame});
   const clue = evidence?.log_offset;
   if (Number.isSafeInteger(clue) && evidence.log_clue) spans.push({ start: clue, clue: true });
   if (!text || !spans.length || text.includes('\ufffd')) return [];
@@ -42,10 +43,11 @@ export function verifiedLogLines(text, startOffset, endOffset, size, highlights,
     if (span.clue && line.trim() !== evidence.log_clue) continue;
     if (start < previousEnd) {
       if (span.clue) lines.at(-1).clue = true;
+      if (span.frame) lines.at(-1).frame = span.frame;
       continue;
     }
     position += decoder.decode(bytes.subarray(previousEnd, start)).length;
-    lines.push({ start: position, end: position + line.length, highlight: !span.clue, clue: !!span.clue });
+    lines.push({ start: position, end: position + line.length, highlight: !span.clue && !span.frame, clue: !!span.clue, ...(span.frame && {frame:span.frame}) });
     position += line.length;
     previousEnd = end;
   }
@@ -64,7 +66,7 @@ export function logFragments(text, lines, matches) {
       inMatch ? match.end : match?.start ?? text.length);
     parts.push({
       start, text: text.slice(start, end), highlight: inLine && line.highlight,
-      clue: inLine && line.clue, match: inMatch ? matchIndex : -1,
+      frame: inLine && line.frame, clue: inLine && line.clue, match: inMatch ? matchIndex : -1,
     });
     if (end === line?.end) lineIndex++;
     if (end === match?.end) matchIndex++;

@@ -61,7 +61,7 @@ test('AI recovers without blocking execution and automatically diagnoses a faile
     const headers = { 'X-CSRF-Token': identity.csrf_token };
     const post = (url, body) => request.post(url, { headers, data: body });
     const current = await data(await request.get('/api/admin/ai-config'));
-    const selected = await data(await post('/api/admin/ai-config', {
+    let selected = await data(await post('/api/admin/ai-config', {
       ...current, enabled: true, precompute: false, active_id: 'outage-fixture',
       profiles: [{ id: 'outage-fixture', name: '隔离测试模型', model, base_url: `http://127.0.0.1:${port}/v1`,
         timeout: 5, disable_thinking: false }],
@@ -131,12 +131,17 @@ test('AI recovers without blocking execution and automatically diagnoses a faile
       return result.record.status;
     }).toBe('failed');
 
+    const trace = await data(await request.get('/api/taskinfo/run-frames', { params }));
+    expect(trace.at(-1)).toMatchObject({ file: 'main.py', line: 1 });
     await page.goto(`/#matrix?run=${failedRun.run_id}&tab=logs`);
     await page.getByLabel('用户名').fill('browser-viewer');
     await page.getByLabel('密码').fill('browser-test-password');
     await page.getByRole('button', { name: '登录', exact: true }).click();
     const execution = page.getByRole('dialog', { name: /本次执行/ });
     await expect(execution.getByRole('region', { name: '故障证据' })).toContainText('Choose src/report_job/main.py');
+    const visibleFrames = await page.evaluate(async run =>
+      (await (await fetch('/api/taskinfo/run-frames?run_id=' + run)).json()).data, failedRun.run_id);
+    expect(visibleFrames).toEqual([]);
     const log = execution.locator('.execution-output');
     const diagnosis = execution.locator('.execution-diagnosis');
     await expect(log).toContainText('RuntimeError: Choose src/report_job/main.py');
@@ -152,9 +157,33 @@ test('AI recovers without blocking execution and automatically diagnoses a faile
     const recovered = await start({ kind: 'docs', question: '恢复验收：如何读取已完成执行的日志？' });
     expect(await waitJob(recovered.id, 'done')).toMatchObject({ answer: '模型已正常生成。' });
 
+    // An administrator can diagnose against the original release. A viewer
+    // must receive a separate log-only diagnosis even for the same execution.
+    const joint = await start({ kind: 'failure', run_id: failedRun.run_id });
+    const report = await waitJob(joint.id, 'done');
+    expect(report.diagnosis).toMatchObject({ with_code: true, reused: false });
+    expect(report.diagnosis.rerun_check).toContain('核对');
+    const retry = {kind:'failure', run_id:failedRun.run_id, reanalyze:true};
+    const fresh = await waitJob((await start(retry)).id, 'done');
+    expect(fresh.id).not.toBe(report.id);
+    expect(fresh.previous.id).toBe(report.id);
+    expect((await post('/api/ai/result', retry)).status()).toBe(400);
+    expect((await post('/api/ai/jobs', {...retry, reanalyze:'true'})).status()).toBe(400);
+    selected = await data(await post('/api/admin/ai-config', {
+      ...selected, profiles:selected.profiles.map(p => ({...p, failure_prompt:'只给出根因与第一步。'})),
+    }));
+    const changed = await waitJob((await start(retry)).id, 'done');
+    expect(changed.previous.id).toBe(fresh.id);
+    expect(changed.previous.timing).toEqual(fresh.timing);
+    expect(changed.diagnosis.prompt_id).not.toBe(fresh.diagnosis.prompt_id);
+    expect(changed.previous.previous).toBeUndefined();
+    const savedComparison = await data(await post('/api/ai/result', {kind:'failure',run_id:failedRun.run_id}));
+    expect(savedComparison.id).toBe(changed.id);
+    expect(savedComparison.previous.id).toBe(fresh.id);
     const beforeDiagnosis = generations;
     await page.reload();
     await expect(execution.locator('.ai-answer')).toHaveText('模型已正常生成。');
+    await expect(diagnosis).toContainText('仅依据执行记录和可用日志');
     await expect(log.locator('.log-highlight')).toHaveText('RuntimeError: Choose src/report_job/main.py');
     await expect(execution.getByRole('button', { name: /再执行一次|按历史参数重跑/ })).toHaveCount(0);
     expect(generations).toBe(beforeDiagnosis + 1);
@@ -213,4 +242,42 @@ test('a failed refresh keeps the previous report visible and pauses new generati
   await expect(ask).toBeEnabled();
   await expect(page.getByRole('alert').filter({ hasText: '模型服务暂不可用。' })).toHaveCount(0);
   await expect(page.locator('.ai-answer')).toHaveText('上次生成的排查步骤。');
+});
+
+test('slow model releases its connection when a real task starts', { tag: '@isolated' }, async ({ request }) => {
+  let waiting = false;
+  const server = createServer((req, res) => {
+    req.resume();
+    waiting = true;
+    res.on('close', () => { waiting = false; });
+  });
+  try {
+    const port = await listen(server);
+    const identity = await data(await request.post('/api/user/login', { data: {
+      username: 'admin', password: 'browser-test-password',
+    } }));
+    const headers = { 'X-CSRF-Token': identity.csrf_token };
+    const post = (url, body) => request.post(url, { headers, data: body }).then(data);
+    const current = await data(await request.get('/api/admin/ai-config'));
+    await post('/api/admin/ai-config', {
+      ...current, enabled: true, precompute: false, active_id: 'slow-fixture',
+      profiles: [{ id: 'slow-fixture', name: '慢速推理', model, base_url: `http://127.0.0.1:${port}/v1`,
+        timeout: 60, disable_thinking: true }],
+    });
+    const job = await post('/api/ai/jobs', { kind:'docs', question:'如何查看任务日志？' });
+    await expect.poll(() => waiting).toBe(true);
+    const run = await post('/api/taskinfo/call_task?pid=acceptance__slow', {});
+    await expect.poll(() => waiting, {timeout:5000}).toBe(false);
+    const result = await data(await request.get('/api/ai/job', {params:{id:job.id}}));
+    expect(result.message).toContain('让出资源');
+    expect(await data(await request.get('/api/user/ready'))).toMatchObject({ready:true, scheduler:true});
+    expect(await data(await request.get('/api/ai/status'))).toMatchObject({status:'ready'});
+    await expect.poll(async () => {
+      const details = await data(await request.get('/api/taskinfo/run', {params:{run_id:run.run_id,offset:'tail'}}));
+      return details.record.status;
+    }, {timeout:20000}).toBe('success');
+  } finally {
+    server.closeAllConnections();
+    await stop(server);
+  }
 });

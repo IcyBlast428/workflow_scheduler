@@ -5,18 +5,44 @@ runs in a separate worker and never occupies a scheduled task executor.
 """
 import http.client
 import json
+import os
 import re
 import socket
 import threading
 import time
 from urllib.parse import urlsplit
 
+from app.bootstrap.ai_prompts import FAILURE_TEMPLATE, is_inkling
 from app.bootstrap.auxiliary_store import gauss_store
 from app.bootstrap.connection_settings import _cipher
 
 
 class ProviderError(RuntimeError):
     """Safe to display; never include remote error bodies, prompts or keys."""
+
+
+class InferenceDeferred(ProviderError):
+    """Local work has priority. This is not a model outage."""
+
+    def __init__(self):
+        super().__init__("任务正在执行或主机负载较高，AI 已让出资源，请稍后查看。")
+
+
+def host_busy(*, starting=True):
+    from app.bootstrap.dispatch_control import spare_capacity
+    from app.bootstrap.global_vars import runnings
+    if runnings.count():
+        return True
+    spare = spare_capacity(starting=starting)
+    if spare is not None:
+        return not spare
+    if not starting:
+        return False
+    try:
+        cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+        return os.getloadavg()[0] >= cpus * 0.8
+    except (AttributeError, OSError):
+        return False
 
 
 class ProviderUnavailable(ProviderError):
@@ -40,6 +66,7 @@ class SettingsConflict(ValueError):
 
 OUTPUT_TOKENS = 600
 DEFAULT_REVIEW_OUTPUT_TOKENS = 1600
+DEFAULT_FAILURE_OUTPUT_TOKENS = 2048
 MIN_REVIEW_OUTPUT_TOKENS = 256
 MAX_REVIEW_OUTPUT_TOKENS = 8192
 
@@ -53,6 +80,8 @@ def defaults():
             "profiles": [{"id": "local-qwen", "name": "本机 Qwen 35B-A3B",
                           "base_url": "http://127.0.0.1:8080/v1", "model": "qwen3.6-35b-a3b",
                           "api_key": "", "timeout": 120, "disable_thinking": True,
+                          "failure_prompt": "", "failure_mode": "auto",
+                          "failure_output_tokens": DEFAULT_FAILURE_OUTPUT_TOKENS,
                           "review_output_tokens": DEFAULT_REVIEW_OUTPUT_TOKENS}]}
 
 
@@ -65,6 +94,9 @@ def _read(db):
         settings = {"precompute": False, **json.loads(_cipher("ai-models").decrypt(row[1])), "revision": row[0]}
         for profile in settings["profiles"]:
             profile.setdefault("review_output_tokens", DEFAULT_REVIEW_OUTPUT_TOKENS)
+            profile.setdefault("failure_output_tokens", DEFAULT_FAILURE_OUTPUT_TOKENS)
+            profile.setdefault("failure_prompt", "")
+            profile.setdefault("failure_mode", "auto")
         return settings
     except (InvalidToken, ValueError, TypeError):
         raise ProviderError("无法读取模型配置，请管理员核对平台加密密钥。") from None
@@ -79,7 +111,7 @@ def public(settings):
     profiles = [{**{k: v for k, v in p.items() if k != "api_key"}, "api_key_set": bool(p["api_key"]),
                  "review_output_tokens": review_output_tokens(p)}
                 for p in settings["profiles"]]
-    return {**settings, "profiles": profiles}
+    return {**settings, "profiles": profiles, "failure_template": dict(FAILURE_TEMPLATE)}
 
 
 def _field(value, label, limit):
@@ -109,17 +141,32 @@ def validate_profile(profile, previous):
         raise ValueError("模型配置标识无效。")
     base_url = _base_url(profile.get("base_url"))
     timeout = profile.get("timeout", 120)
-    if type(timeout) != int or not 5 <= timeout <= 300:
-        raise ValueError("推理超时应为 5 至 300 秒。")
+    if type(timeout) != int or not 5 <= timeout <= 600:
+        raise ValueError("推理超时应为 5 至 600 秒。")
     window = profile.get("context_limit", previous.get("context_limit"))
     if window is not None and (type(window) is not int or not 1024 <= window <= 4_194_304):
         raise ValueError("上下文上限应为 1024 至 4194304 tokens，或留空自动检测。")
     output_tokens = profile.get("review_output_tokens", review_output_tokens(previous))
     if type(output_tokens) is not int or not MIN_REVIEW_OUTPUT_TOKENS <= output_tokens <= MAX_REVIEW_OUTPUT_TOKENS:
         raise ValueError(f"代码审阅输出上限应为 {MIN_REVIEW_OUTPUT_TOKENS} 至 {MAX_REVIEW_OUTPUT_TOKENS} tokens。")
+    failure_tokens = profile.get("failure_output_tokens", previous.get("failure_output_tokens", DEFAULT_FAILURE_OUTPUT_TOKENS))
+    if type(failure_tokens) != int or not 256 <= failure_tokens <= 8192:
+        raise ValueError("故障诊断输出上限应为 256 至 8192 tokens。")
+    mode = profile.get("failure_mode", previous.get("failure_mode", "auto"))
+    if mode not in ("auto", "inherit", "direct"):
+        raise ValueError("请选择有效的诊断模式。")
+    prompt = profile.get("failure_prompt", previous.get("failure_prompt", ""))
+    limit = FAILURE_TEMPLATE["limit"]
+    if (not isinstance(prompt, str) or len(prompt) > limit or
+            any(not c.isprintable() and c not in "\n\r\t\u3000" for c in prompt)):
+        raise ValueError(f"故障诊断提示词最多 {limit} 字，不能包含特殊控制字符。")
+    prompt = prompt.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if prompt == FAILURE_TEMPLATE["default"]:
+        prompt = ""
     disable_thinking = profile.get("disable_thinking", False)
+    fast_review = profile.get("inkling_fast_review", previous.get("inkling_fast_review", True))
     clear_key = profile.get("clear_key", False)
-    if type(disable_thinking) != bool or type(clear_key) != bool:
+    if type(disable_thinking) != bool or type(clear_key) != bool or type(fast_review) != bool:
         raise ValueError("模型配置开关无效。")
     key = profile.get("api_key", "")
     if not isinstance(key, str) or len(key) > 4096 or not re.fullmatch(r"[!-~]*", key):
@@ -133,7 +180,9 @@ def validate_profile(profile, previous):
     return {"id": identifier, "name": _field(profile.get("name"), "显示名称", 80),
             "base_url": base_url, "model": _field(profile.get("model"), "模型 ID", 180),
             "api_key": key, "timeout": timeout, "disable_thinking": disable_thinking,
-            "context_limit": window, "review_output_tokens": output_tokens}
+            "inkling_fast_review": fast_review,
+            "failure_prompt": prompt, "failure_mode": mode,
+            "context_limit": window, "review_output_tokens": output_tokens, "failure_output_tokens": failure_tokens}
 
 
 def check_revision(form, settings):
@@ -222,8 +271,11 @@ def _request(profile, resource, payload=None, *, on_text=None, deadline=None):
     if remaining <= 0:
         raise timeout_error()
     connection = transport(url.hostname, url.port, timeout=min(5, remaining))
-    timer = None
+    stopped = threading.Event()
+    yielded = threading.Event()
     try:
+        if body and host_busy():
+            raise InferenceDeferred()
         connection.connect()
         sock = connection.sock
         def expire():
@@ -234,9 +286,22 @@ def _request(profile, resource, payload=None, *, on_text=None, deadline=None):
                 pass
         remaining = max(.001, deadline - time.monotonic())
         sock.settimeout(remaining)
-        timer = threading.Timer(remaining, expire)
-        timer.daemon = True
-        timer.start()
+
+        def watch():
+            # The external model can be silent for the whole prompt evaluation.
+            # Disconnect even then, without adding callbacks to task dispatch.
+            remaining_time = remaining
+            while not stopped.wait(min(0.5, remaining_time) if body else remaining_time):
+                if time.monotonic() >= deadline:
+                    expire()
+                    return
+                if body and host_busy(starting=False):
+                    yielded.set()
+                    expire()
+                    return
+                remaining_time = max(0, deadline - time.monotonic())
+
+        threading.Thread(target=watch, name='wfs-ai-watch', daemon=True).start()
         connection.request("POST" if body else "GET", url.path.rstrip("/") + resource, body=body, headers=headers)
         with connection.getresponse() as response:
             if response.status != 200:
@@ -271,9 +336,10 @@ def _request(profile, resource, payload=None, *, on_text=None, deadline=None):
     except (ValueError, RecursionError):
         raise ProviderError("模型服务未返回有效的 JSON 响应。") from None
     finally:
-        if timer is not None:
-            timer.cancel()
+        stopped.set()
         connection.close()
+        if yielded.is_set():
+            raise InferenceDeferred() from None
 
 
 def _token_limit(value):
@@ -366,10 +432,35 @@ def probe(form):
     return _probe_profile(validate_profile(candidate, previous))
 
 
+def inkling_review_token(profile):
+    """Resolve the optional llama.cpp thinking marker once per review, never from task data."""
+    server = {**profile, "base_url": profile["base_url"].removesuffix("/v1")}
+    try:
+        data = _request(server, "/tokenize", {"content": "<|content_thinking|>", "parse_special": True,
+                                              "add_special": False}, deadline=time.monotonic() + 2)
+    except (InferenceDeferred, ReviewDeadline, ProviderUnavailable):
+        raise
+    except ProviderError:
+        # A chat-only gateway can still honor the request-level budget.
+        return None
+    tokens = data.get("tokens") if isinstance(data, dict) else None
+    if isinstance(tokens, list) and len(tokens) == 1 and _token_limit(tokens[0]):
+        return tokens[0]
+    return None
+
+
 def _body(profile, messages, stream, max_tokens=OUTPUT_TOKENS):
     body = {"model": profile["model"], "messages": messages, "stream": stream,
             "max_tokens": max_tokens, "temperature": 0.2}
-    if profile["disable_thinking"]:
+    if is_inkling(profile) and profile.get('failure_mode') == 'deep':
+        body["reasoning_effort"] = "high"
+    elif profile["disable_thinking"] and is_inkling(profile):
+        # Inkling's effort hint alone still allows hundreds of reasoning tokens.
+        # Keep the visible answer budget independent of llama.cpp's thinking budget.
+        body.update(reasoning_effort="none", thinking_budget_tokens=0)
+        if token := profile.get("_inkling_review_token"):
+            body["logit_bias"] = {str(token): -100}
+    elif profile["disable_thinking"]:
         body["chat_template_kwargs"] = {"enable_thinking": False}
     return body
 
@@ -452,6 +543,12 @@ def _visible_answer(choice, on_text):
 
 def _json_answer(data, on_text, max_tokens=OUTPUT_TOKENS):
     choice = _first_choice(data)
+    if choice.get("finish_reason") == "length" and on_text is not None:
+        # Preserve only visible text, as for SSE. A partial result stays failed.
+        try:
+            _visible_answer(choice, on_text)
+        except ProviderError:
+            pass
     _finish_reason(choice.get("finish_reason"), max_tokens)
     return _visible_answer(choice, on_text)
 

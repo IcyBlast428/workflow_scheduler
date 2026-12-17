@@ -1,0 +1,66 @@
+[
+  {
+    "folder": "stock_import",
+    "task_name": "诊断 · 仓库库存导入",
+    "tags": [
+      "示例",
+      "故障诊断",
+      "文件"
+    ],
+    "parameters": {},
+    "idempotent": true,
+    "retry_enabled": false,
+    "retry_limit": 0,
+    "retry_delay": 10,
+    "stagger_seconds": 0,
+    "slow_minutes": 1
+  },
+  {
+    "folder": "order_totals",
+    "task_name": "诊断 · 订单金额汇总",
+    "tags": [
+      "示例",
+      "故障诊断",
+      "多文件"
+    ],
+    "parameters": {},
+    "idempotent": true,
+    "retry_enabled": false,
+    "retry_limit": 0,
+    "retry_delay": 10,
+    "stagger_seconds": 0,
+    "slow_minutes": 1
+  },
+  {
+    "folder": "settlement_day",
+    "task_name": "诊断 · 支付结算日归档",
+    "tags": [
+      "示例",
+      "故障诊断",
+      "日期"
+    ],
+    "parameters": {},
+    "idempotent": true,
+    "retry_enabled": false,
+    "retry_limit": 0,
+    "retry_delay": 10,
+    "stagger_seconds": 0,
+    "slow_minutes": 1
+  },
+  {
+    "folder": "channel_rates",
+    "task_name": "诊断 · 渠道转化率日报",
+    "tags": [
+      "示例",
+      "故障诊断",
+      "指标"
+    ],
+    "parameters": {},
+    "idempotent": true,
+    "retry_enabled": false,
+    "retry_limit": 0,
+    "retry_delay": 10,
+    "stagger_seconds": 0,
+    "slow_minutes": 1
+  }
+]

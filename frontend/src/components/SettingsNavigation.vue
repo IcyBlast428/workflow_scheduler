@@ -36,7 +36,7 @@ export const groups = [
   { label: '连接与依赖', icon: 'M4 6c0-5 16-5 16 0s-16 5-16 0v12c0 5 16 5 16 0V6M4 12c0 5 16 5 16 0', sections: [
     { id: 'connections', label: '数据库连接', keywords: '数据库 平台库 数据源 连接测试 Nacos SQL' },
     { id: 'repository', label: '依赖仓库', keywords: '环境 Python pip 镜像 包管理' },
-    { id: 'ai-models', label: 'AI 模型', keywords: 'AI模型 大模型 智能 助手 API' },
+    { id: 'ai-models', label: 'AI 模型', keywords: 'AI模型 大模型 智能 助手 API 提示词 故障诊断 诊断模式' },
   ] },
   { label: '账户与权限', icon: 'M3 20v-2a6 6 0 0 1 12 0v2M5 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0M16 4a3 3 0 0 1 0 6m1 3q4 1 4 7', sections: [
     { id: 'accounts', label: '账户权限', keywords: '用户 账号 密码 角色 登录 任务授权 维护员 管理员' },

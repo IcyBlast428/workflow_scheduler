@@ -248,3 +248,49 @@ test('paused output ignores a pending response and resumes from the last accepte
   await page.clock.fastForward(5000);
   expect(requests).toEqual(['tail', String(start), String(start)]);
 });
+
+for (const embedded of [false,true]) test('trace links historical code independently of AI ' + (embedded?'embedded':'drawer'), async ({page}) => {
+  await page.setViewportSize({width:1706,height:1120});
+  const file = '/old/install/task/releases/'+'a'.repeat(32)+'/code/main.py';
+  const messages = ['执行来源：manual 业务日期：2026-12-08','Traceback (most recent call last):',
+    '  File "/platform/worker.py", line 41, in <module>', '    runpy.run_path(args.entry)',
+    '  File "'+file+'", line 13, in <module>', '    main()', '  File "'+file+'", line 10, in main',
+    '    raise RuntimeError("演示失败")', 'RuntimeError: 预期的演示失败，请检查重试请求。'];
+  const content=messages.join('\r\n')+'\r\n', size=Buffer.byteLength(content);
+  const lines=['def main():','    settings = load_config()','    rows = fetch_rows()','    # 模拟一次任务执行',
+    '    print("开始处理")','    if settings.simulate_failure:', '        raise RuntimeError("演示失败")',
+    '    write_result(rows)','', 'if __name__ == "__main__": main()'];
+  const frames=[4,6].map((i,n)=>{
+    const start=Buffer.byteLength(content.slice(0,content.indexOf(messages[i])));
+    return {file:'main.py',line:n?10:13,start,end:start+Buffer.byteLength(messages[i]),first:4,lines};
+  });
+  await page.route('**/api/taskinfo/run?**',route=>route.fulfill({json:{code:20000,data:{
+    record:{pid:'acceptance__slow',task_name:'示例 · 失败与自动重试',status:'failed',source:'manual',
+      start_time:'2026-12-08 20:42:56',end_time:'2026-12-08 20:42:56.400',code_version:{task_release:'a'.repeat(32)}},
+    failure_evidence:{category:'进程异常退出',log_clue:messages.at(-1),log_available:true,log_offset:size-Buffer.byteLength(messages.at(-1))-2},
+    content,start_offset:0,next_offset:size,log_size:size,log_unavailable:false,has_more:false,
+  }}}));
+  await page.route('**/api/taskinfo/run-frames?**',route=>route.fulfill({json:{code:20000,data:frames}}));
+  await page.route(/\/api\/ai\/status(?:\?|$)/, route=>route.fulfill({json:{code:20000,data:{status:embedded?'unavailable':'ready'}}}));
+  await page.route('**/api/ai/result',route=>route.fulfill({json:{code:20000,data:embedded?{status:'missing'}:
+    {id:'fault',status:'done',model:'Qwen3.8-27B',diagnosis:{with_code:true},answer:'演示任务主动触发了异常。'}}}));
+  await login(page,embedded?`tasks?pid=acceptance__slow&detail=runs&detailRun=${runId}`:`matrix?tab=logs&run=${runId}`);
+  const dlg=page.locator(embedded?'.task-workbench .embedded-workspace':'.execution-modal');
+  await expect(dlg.locator('.trace-wire')).toBeVisible();
+  await expect(dlg.locator('.source-line.selected')).toContainText('raise RuntimeError');
+  expect(await dlg.locator('.execution-output').textContent()).toBe(content);
+  if(embedded) await expect(dlg.locator('.trace-notice')).toContainText('AI 暂不可用');
+  else await expect(dlg.locator('.ai-heading')).toContainText('Qwen');
+  await dlg.locator('.log-frame').first().click();
+  await expect(dlg.locator('.source-line.selected')).toContainText('13');
+  await dlg.getByRole('button',{name:'隐藏连线'}).click();
+  await expect(dlg.locator('.trace-wire')).toHaveCount(0);
+  await dlg.getByRole('button',{name:'显示连线'}).click();
+  await dlg.locator('.trace-path button').nth(1).click();
+  await expect(dlg.locator('.source-line.selected')).toContainText('10');
+  await dlg.getByLabel('查找当前段').fill('main.py');
+  expect(await dlg.locator('.execution-output').textContent()).toBe(content);
+  await page.setViewportSize({width:390,height:844});
+  await expect.poll(async()=>dlg.locator('.trace-wire path').getAttribute('d')).toContain('V');
+  expect(await dlg.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+});

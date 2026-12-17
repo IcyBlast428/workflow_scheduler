@@ -59,6 +59,8 @@ def load(fingerprint):
         if row.pop('fingerprint') != fingerprint or row['status'] != 'done' or not row['answer']:
             return None
         row.pop('evidence', None)
+        if 'previous' in row and time.time() - row['previous'].get('saved_at', 0) >= RETENTION:
+            del row['previous']
         return row
     except (OSError, InvalidToken, KeyError, ValueError, TypeError):
         return None
@@ -106,6 +108,10 @@ def save(fingerprint, result):
         if result.get('status') != 'done' or not result.get('answer'):
             return False
         row = {key: result[key] for key in ('id', 'status', 'answer', 'model')}
+        if result.get('diagnosis'):
+            row['diagnosis'] = result['diagnosis']
+            if result.get('previous'):
+                row['previous'] = result['previous']
         if result.get('review') is not None:
             row['review'] = result['review']
         if result.get('highlights'):

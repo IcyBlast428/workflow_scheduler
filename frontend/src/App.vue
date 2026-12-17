@@ -298,6 +298,8 @@
           />
         </template>
 
+        <TaskAssistant v-else-if="view === 'assistant' && canAsk" :admin="canManage" :username="user.name"
+          :confirm="requestConfirm" @detail="detailPid = $event" @execution="openExecution" />
         <template v-else-if="view === 'packages' && canManage"
           ><TaskExamples v-model:draft="starterDraft" :confirm="requestConfirm"
             @review="directory => switchView('gitlab', { directory })" /></template>
@@ -453,6 +455,7 @@ import ExecutionDialog from './components/ExecutionDialog.vue';
 const AdminPanel = defineAsyncComponent(
   () => import('./components/AdminPanel.vue'),
 );
+const TaskAssistant = defineAsyncComponent(() => import('./components/TaskAssistant.vue'));
 const GitlabUpdates = defineAsyncComponent(() => import('./components/GitlabUpdates.vue'));
 const TaskExamples = defineAsyncComponent(() => import('./components/TaskExamples.vue'));
 const TaskDetailDialog = defineAsyncComponent(() => import('./components/TaskDetailDialog.vue'));
@@ -555,6 +558,8 @@ const user = reactive({
   taskAccess:{capabilities:[]},
 });
 const canManage = computed(() => user.roles.includes('admin'));
+const canAsk = computed(() => canManage.value ||
+  (user.roles.includes('maintainer') && user.taskAccess.capabilities.includes('view_code')));
 const canPublish = computed(() => canManage.value ||
   (user.roles.includes('maintainer') && user.taskAccess.capabilities.includes('publish')));
 const gitlabEnabled = computed(() => Boolean(token.value) && canManage.value);
@@ -562,11 +567,13 @@ const { unreadCount: unreadUpdates, accept: acceptGitlabState } = useGitlabUpdat
 const canOperate = computed(() => canManage.value || user.roles.includes('maintainer'));
 const visibleNavItems = computed(() =>
   navItems.filter(item => ['tasks', 'matrix'].includes(item.id) ||
+    (item.id === 'assistant' && canAsk.value) ||
     (item.id === 'dashboard' && canManage.value) || (item.id === 'gitlab' && canPublish.value)),
 );
 
 function canOpenView(target) {
   return canManage.value || ['tasks', 'matrix', 'taskLogs'].includes(target) ||
+    (target === 'assistant' && canAsk.value) ||
     (target === 'gitlab' && canPublish.value);
 }
 

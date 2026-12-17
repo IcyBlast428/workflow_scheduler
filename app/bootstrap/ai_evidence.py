@@ -104,6 +104,10 @@ def authorize(kind, form, identity):
     elif kind == 'failure':
         if not isinstance(form.get('run_id'), str) or not _ID.fullmatch(form['run_id']):
             raise EvidenceError('执行编号无效。')
+        if form.get('_source_pid'):
+            from app.bootstrap.task_access import for_task
+            if 'view_code' not in for_task(identity, form['_source_pid']):
+                raise EvidenceError('没有查看这项任务代码诊断的权限。', 403)
     elif kind == 'matrix':
         if str(form.get('limit', 25)) not in ('10', '25'):
             raise EvidenceError('最近执行次数可选 10 或 25。')
@@ -124,7 +128,14 @@ def build_evidence(kind, form, identity):
         # Numbered source blocks have their own per-batch limits. The generic
         # excerpt limiter would truncate lines and invalidate review coordinates.
         return optimization_sources(form)
-    builders = {'failure': _failure, 'description': _description,
+    if kind == 'failure':
+        from app.bootstrap import ai_failure, ai_incidents
+        rows, record = _failure(form)
+        evidence = ai_failure.annotate(_bound(rows), record, identity)
+        ai_incidents.note(ai_failure.incident_key(evidence), run_id=form['run_id'],
+                          at=record.get('end_time') or record.get('created_at'))
+        return evidence
+    builders = {'description': _description,
                 'release': _release, 'matrix': _matrix, 'docs': _docs}
     return _bound(builders[kind](form))
 
@@ -188,6 +199,32 @@ def failure_response(raw_answer, evidence):
     return body, ranges
 
 
+def _failure_windows(lines, record):
+    """Prefer the exception over noisy shutdown logs. Keep a task frame across library calls."""
+    from app.bootstrap.execution_trace import FRAME
+    exception = re.compile(r'^\s*(?:[\w.]+(?:Error|Exception|Interrupt|Exit)|Exception|Error)\s*[:：]')
+    clue = re.compile(r'error|exception|traceback|failed|timeout|超时|失败|异常', re.I)
+    reverse = range(len(lines) - 1, -1, -1)
+    focus = next((i for i in reverse if exception.match(lines[i])), None)
+    if focus is None:
+        focus = next((i for i in reverse if clue.search(lines[i])), len(lines) - 1)
+    start, end = max(0, focus - 2), min(len(lines), focus + 2)
+    version = (record.get('code_version') or {}).get('task_release')
+    marker = f"/{record.get('pid')}/releases/{version}/code/"
+    for i in range(focus, -1, -1):
+        if lines[i].lstrip().startswith('Traceback ('):
+            break
+        match = FRAME.match(lines[i].lstrip())
+        if not match:
+            continue
+        path = match[1].replace('\\', '/')
+        if marker in path or not (path.startswith('/') or re.match(r'^[A-Za-z]:/', path)):
+            if i < start:
+                yield i, min(start, i + 2)
+            break
+    yield start, end
+
+
 def _failure(form):
     from app.bootstrap.operations import read_log
     try:
@@ -203,24 +240,16 @@ def _failure(form):
                 f"\n执行说明：{record.get('reason') or '未记录'}")
     rows = [_source('执行记录', _clip(redact_text(metadata), 550))]
     if page['log_unavailable'] or not page['content']:
-        return rows + [_source('日志范围', '日志已清理、未生成或为空；无法据此确定具体原因。')]
+        return rows + [_source('日志范围', '日志已清理、未生成或为空；无法据此确定具体原因。')], record
     # Use existing 64 KiB paging; do not deserialize task arguments or read entire log files.
     lines = page['content'].splitlines(keepends=True)
-    points = [i for i, line in enumerate(lines) if re.search(
-        r'error|exception|traceback|failed|timeout|超时|失败|异常', line, re.I)]
-    anchors = sorted(set(([points[0], points[-1]] if points else []) + [len(lines) - 1]))
     offsets = [page['start_offset']]
     for line in lines:
         offsets.append(offsets[-1] + len(line.encode()))
     verified_encoding = '\ufffd' not in page['content'] and page.get('next_offset', offsets[-1]) == offsets[-1]
     rows.append(_source('日志取样范围', f"保留日志 {page['log_size']} 字节，读取末尾一页，从字节 {page['start_offset']} 开始。"
                         + ('日志已达到保留容量上限，后续输出已丢弃。' if record.get('log_truncated') else '以下仅为选取的行。')))
-    previous = 0
-    for anchor in anchors:
-        start, end = max(previous, anchor - 3), min(len(lines), anchor + 3)
-        if end <= start:
-            continue
-        previous = end
+    for start, end in _failure_windows(lines, record):
         excerpt = ''.join(lines[start:end])
         # A line excerpt may start inside a private key or multiline credential literal.
         prefix = ''.join(lines[:start])
@@ -232,11 +261,13 @@ def _failure(form):
         candidates = {}
         if verified_encoding:
             text, candidates = _number_log_lines(text, lines[start:end], offsets, start)
-        row = _source(f'执行日志 · 字节 {offsets[start]}–{offsets[end]}', _clip(text, 950), offset=offsets[start])
+        # Bound each line separately so a long preceding message cannot crowd out the error.
+        text = '\n'.join(_clip(line, 320) for line in text.splitlines())
+        row = _source('执行日志', text, offset=offsets[start])
         if candidates:
             row['log_candidates'] = candidates
         rows.append(row)
-    return rows
+    return rows, record
 
 
 def _task_spec(form):

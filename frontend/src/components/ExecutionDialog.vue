@@ -11,14 +11,23 @@
           <div><small>开始时间 · 北京时间</small><strong>{{ displayDateTime(record.start_time, record.status === 'queued' ? '尚未开始' : '未记录') }}</strong></div>
           <div><small>触发来源</small><strong>{{ record.source || record.replay_of ? executionSource(record) : '未记录' }}</strong></div>
         </section>
-        <section v-if="evidence" class="failure-evidence inline-alert warning" aria-label="故障证据">
+        <div v-if="selected" class="trace-summary">
+          <strong>{{ evidence?.log_clue || reason || statusLabel(record.status) }}</strong>
+          <button class="btn origin" title="返回最后一处任务堆栈" @click="selectFrame(origin)">
+            {{ origin.file }}:{{ origin.line }} ◎
+          </button>
+        </div>
+        <section v-if="evidence" :class="selected ? 'compact-facts' : 'inline-alert warning'" class="failure-evidence" aria-label="故障证据">
           <div class="failure-heading">
-            <h4>故障证据</h4>
+            <button v-if="selected" class="facts-switch" :aria-expanded="factsOpen" @click="factsOpen = !factsOpen">
+              {{ factsOpen ? '▾' : '▸' }} 故障证据
+            </button>
+            <h4 v-else>故障证据</h4>
             <span class="tag warning">{{ evidence.category }}</span>
             <button v-if="evidence.log_available && (evidence.log_offset != null || contentView !== 'logs' || historical)"
               type="button" class="btn" @click="openEvidenceLog">{{ evidence.log_offset == null ? '查看日志' : '定位日志' }}</button>
           </div>
-          <dl class="failure-facts">
+          <dl v-if="!selected || factsOpen" class="failure-facts">
             <div v-if="evidence.reason"><dt>执行说明</dt><dd>{{ evidence.reason }}</dd></div>
             <div v-if="evidence.log_clue"><dt>日志线索</dt><dd>{{ evidence.log_clue }}</dd></div>
             <div><dt>先查什么</dt><dd>{{ evidence.next_check }}</dd></div>
@@ -29,6 +38,15 @@
           </dl>
         </section>
         <div v-else-if="reason" class="inline-alert warning execution-reason"><strong>执行说明</strong><p>{{ reason.length > 320 ? reason.slice(0,320) + '…' : reason }}</p></div>
+        <section v-if="faultStats && contentView === 'logs'" class="fault-stats" aria-label="同类故障统计">
+          <strong>{{ faultStats.occurrences > 1 ? '重复故障' : '故障指纹' }}</strong>
+          <code :title="'故障指纹 ' + faultStats.fingerprint">{{ faultStats.fingerprint }}</code>
+          <span>累计发生 <b>{{ faultStats.occurrences }}</b> 次</span>
+          <span title="含手动重新分析，缓存复用不增加次数">AI 实际分析 <b>{{ faultStats.analyses }}</b> 次</span>
+          <span>首次 {{ displayDateTime(faultStats.first_at) }}</span>
+          <span v-if="faultStats.occurrences > 1">最近 {{ displayDateTime(faultStats.last_at) }}</span>
+          <small>近 {{ faultStats.days }} 天已识别记录</small>
+        </section>
         <div v-if="record.status" class="filter-actions execution-content-tabs" aria-label="执行内容切换">
           <button class="btn" :class="contentView === 'logs' ? 'primary' : ''" :aria-pressed="contentView === 'logs'" @click="contentView='logs'">执行日志</button>
           <button class="btn" :class="contentView === 'outputs' ? 'primary' : ''" :aria-pressed="contentView === 'outputs'" @click="outputsVisited=true;contentView='outputs'">输出文件</button>
@@ -65,20 +83,37 @@
           </div>
         </details>
         <p v-if="record.log_truncated" class="hint">保留日志已达到容量上限，后续输出已丢弃。</p>
-        <div v-show="contentView === 'logs'" class="execution-comparison" :class="{'has-diagnosis':showDiagnosis}">
+        <nav v-if="selected && contentView === 'logs'" class="trace-path" aria-label="调用路径">
+          <span>调用路径</span>
+          <template v-for="(frame, i) in frames" :key="frame.start">
+            <span v-if="i" aria-hidden="true">›</span>
+            <button type="button" :aria-pressed="frame.start === selected.start" @click="selectFrame(frame)">
+              {{ frame.file }}:{{ frame.line }}
+            </button>
+          </template>
+          <button class="btn wire-toggle" :aria-pressed="wire" @click="wire = !wire">{{ wire ? '隐藏连线' : '显示连线' }}</button>
+        </nav>
+        <div v-show="contentView === 'logs'" class="execution-comparison"
+          :class="{'has-diagnosis':showDiagnosis, 'has-trace':selected, 'at-origin':selected && selected === origin}">
           <ExecutionLogViewer
             :key="runId || historyRecord?.logid" ref="viewer" :active="contentView === 'logs'"
             :record="record" :content="content" :page-start="pageStart" :offset="offset" :log-size="logSize"
             :unavailable="logUnavailable" :historical="historical" :archived="archived"
             :busy="initialLoading || inFlight" :complete="complete" :paused="paused"
             :highlights="showDiagnosis ? analysis?.logHighlights : undefined" :evidence="evidence"
+            :frames="frames" :selected="selected" @select-frame="selectFrame"
             @page="showPage" @toggle-pause="paused = !paused"
           />
+          <ExecutionSource v-if="selected" ref="source" :frame="selected" :wire="wire" :active="contentView === 'logs'"
+            :release="record.code_version.task_release" :log="viewer?.output" />
           <div v-if="diagnosable" v-show="showDiagnosis" class="execution-diagnosis">
             <AiAnalysis :key="runId" ref="analysis" kind="failure" title="AI 分析失败原因" :context="{run_id:runId}"
               :active="contentView === 'logs'" automatic />
           </div>
         </div>
+        <p v-if="selected && contentView === 'logs' && !showDiagnosis && analysis?.serviceStatus" class="hint trace-notice">
+          {{ analysis.serviceStatus === 'disabled' ? 'AI 未启用' : 'AI 暂不可用' }} · 日志与源码由执行堆栈定位
+        </p>
         <RunComparison v-if="comparisonVisited && canCompare" v-show="contentView === 'compare'"
           :key="runId" :run-id="runId" :record="record" :runs="runs" :preferred-id="evidence?.previous_success?.run_id" />
         <TaskArtifacts v-if="outputsVisited" v-show="contentView === 'outputs'" :key="runId" :run-id="runId" :status="record.status" />
@@ -86,6 +121,7 @@
   </ModalShell>
 </template>
 <script setup>
+import ExecutionSource from './ExecutionSource.vue';
 import ExecutionLogViewer from './ExecutionLogViewer.vue';
 import RunComparison from './RunComparison.vue';
 import ModalShell from './ModalShell.vue';
@@ -104,7 +140,16 @@ const record = ref({}), content = ref(''), error = ref(''), viewer = ref(null);
 const comparisonVisited = ref(false), paused = ref(false);
 const evidence = ref(null);
 const analysis = ref(null);
+const faultStats = computed(() => analysis.value?.$props.context.run_id === props.runId ? analysis.value?.faultStats : null);
 const archived = ref(false);
+const frames = ref([]), selected = ref(null), source = ref(null);
+const factsOpen = ref(false), wire = ref(true);
+const origin = computed(() => frames.value.at(-1));
+function selectFrame(frame) {
+  contentView.value = 'logs';
+  if (selected.value === frame) source.value?.locate();
+  else selected.value = frame;
+}
 const canCompare = computed(() => !archived.value && canCompareExecution(record.value, props.runId));
 const open = computed(() => Boolean(props.runId || props.historyRecord));
 const title = computed(() => {
@@ -130,6 +175,26 @@ let generation = 0;
 const complete = ref(false);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+// Resolve only completed log pages. Fetch independently so source lookup never gates log display.
+watch([() => props.runId, () => record.value.status, pageStart, offset], async ([id, , start, end], _, cleanup) => {
+  selected.value = null;
+  frames.value = [];
+  factsOpen.value = false;
+  if (!id || !diagnosable.value || !record.value.code_version?.task_release || !content.value.includes('File "')) return;
+  let stale = false;
+  cleanup(() => { stale = true; });
+  try {
+    const result = await api.executionFrames(id, historical.value ? start : 'tail');
+    if (stale || !Array.isArray(result) || !result.length) return;
+    const bytes = encoder.encode(content.value);
+    if (bytes.length !== end - start || content.value.includes('\ufffd')) return;
+    frames.value = result.filter(f => f.start >= start && f.end <= end && f.start < f.end &&
+      decoder.decode(bytes.subarray(f.start - start, f.end - start)).includes('", line ' + f.line));
+    selected.value = origin.value || null;
+  } catch {
+    // A removed release, revoked permission or unavailable endpoint leaves the raw log intact.
+  }
+});
 function applyResult(result, seq) {
   if (seq !== generation) return;
   record.value = result.record;
@@ -206,6 +271,11 @@ function showPage(position) {
 async function openEvidenceLog() {
   const id = props.runId;
   contentView.value = 'logs';
+  if (selected.value && !historical.value) {
+    selectFrame(origin.value);
+    viewer.value?.focusEvidence();
+    return;
+  }
   const position = evidence.value?.log_offset;
   if (Number.isInteger(position)) await showPage(position);
   else if (historical.value) await showPage('tail');
@@ -244,6 +314,35 @@ onUnmounted(() => { generation++; });
 
 <style scoped>
 .failure-evidence { gap: 10px; }
+.fault-stats {display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;margin:6px 0 10px;padding:10px 14px;
+  color:var(--muted-strong);background:var(--panel-soft);border-radius:var(--radius);font-size:12px;font-variant-numeric:tabular-nums}
+.fault-stats strong {color:var(--brand-strong);font-size:13px}
+.fault-stats b {color:var(--text);font-size:15px}
+.fault-stats code {font:12px var(--mono);margin-left:-8px}
+.fault-stats small {color:var(--muted);margin-left:auto;font-size:12px}
+.trace-summary, .trace-path { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; }
+.trace-summary { margin:4px 0 6px; }
+.trace-summary strong { font-size:16px; color:var(--danger); overflow-wrap:anywhere; }
+.trace-summary .origin { color:var(--brand-strong); font-family:var(--mono); margin-left:auto; overflow-wrap:anywhere; white-space:normal; }
+.compact-facts { font-size:13px; }
+.compact-facts .failure-facts { padding:10px; background:var(--panel-soft); border-radius:var(--radius); }
+.facts-switch, .trace-path button:not(.btn) { border:none; padding:4px 6px; border-radius:5px; background:transparent; color:var(--muted-strong); }
+.trace-path { margin:0 0 12px; font-size:13px; color:var(--muted); }
+.trace-path button:not(.btn) { font-family:var(--mono); overflow-wrap:anywhere; }
+.trace-path button:not(.btn):hover, .trace-path button[aria-pressed="true"]:not(.btn) { background:var(--brand-soft); color:var(--brand-strong); }
+.trace-path .wire-toggle { margin-left:auto; font-size:12px; min-height:30px; padding:4px 10px; }
+.trace-notice { margin:10px 0 0; }
+.execution-body .execution-comparison.has-trace { position:relative; --trace-color:var(--brand-strong); --trace-tint:var(--brand-soft);
+  grid-template-columns:minmax(0,1.05fr) minmax(0,1fr); column-gap:6%;
+  grid-template-rows:clamp(370px, 43vh, 600px) auto; min-height:fit-content; flex:0 0 auto; }
+.execution-comparison.has-trace.at-origin { --trace-color:var(--danger); --trace-tint:var(--danger-soft); }
+.execution-body .execution-comparison.has-trace .execution-diagnosis { grid-column:1/-1; overflow:visible; }
+.execution-body .execution-comparison.has-trace :deep(.execution-output) { flex:1; max-height:none; min-height:170px; }
+@container (max-width:759px) {
+  .execution-body .execution-comparison.has-trace { grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto auto; padding-right:12px; --trace-log-height:380px; }
+  .execution-body .execution-comparison.has-trace :deep(.execution-output) { max-height:var(--trace-log-height, none); flex:auto; }
+  .trace-summary strong { font-size:14px; }
+}
 .failure-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .failure-heading h4 { margin: 0; }
 .failure-heading .btn { margin-left: auto; }

@@ -32,6 +32,46 @@ class ModelConfigurationTests(unittest.TestCase):
         self.enterContext(patch.object(provider, "gauss_store", store))
         self.enterContext(patch.dict(os.environ, {"WFS_CONNECTIONS_KEY":"unit-test-key"}))
 
+    def test_independent_diagnosis_limit_preserves_old_clients(self):
+        form = provider.public(provider.saved())
+        profile = form['profiles'][0]
+        self.assertEqual(profile.pop('failure_output_tokens'), 2048)
+        self.assertEqual(provider.validate_profile(profile, {'failure_output_tokens': 4096})['failure_output_tokens'], 4096)
+        profile['failure_output_tokens'] = 3072
+        saved = provider.save(form)['profiles'][0]
+        self.assertEqual(saved['failure_output_tokens'], 3072)
+        self.assertEqual(saved['review_output_tokens'], 1600)
+        for invalid in (True, 255, 8193):
+            with self.assertRaises(ValueError):
+                provider.validate_profile({**profile, 'failure_output_tokens': invalid}, {})
+
+    def test_diagnosis_settings_are_per_profile_and_preserved_by_older_clients(self):
+        form = provider.public(provider.saved())
+        self.assertTrue(form['failure_template']['default'])
+        profile = form['profiles'][0]
+        profile.update(failure_prompt='只回答位置。\r\n保留 {{原文}}', failure_mode='inherit')
+        form['profiles'].append({**profile, 'id':'b', 'failure_prompt':form['failure_template']['default']})
+        form['failure_template']['prefix'] = 'untrusted'
+        updated = provider.save(form)
+        self.assertNotEqual(updated['failure_template']['prefix'], 'untrusted')
+        self.assertEqual(updated['profiles'][1]['failure_prompt'], '')
+        del updated['profiles'][0]['failure_prompt'], updated['profiles'][0]['failure_mode']
+        saved = provider.save(updated)['profiles'][0]
+        self.assertEqual(saved['failure_prompt'], '只回答位置。\n保留 {{原文}}')
+        self.assertEqual(saved['failure_mode'], 'inherit')
+        for invalid in (None, 1, '\0', 'x'*1001):
+            with self.assertRaises(ValueError):
+                provider.validate_profile({**profile, 'failure_prompt':invalid}, {})
+        with self.assertRaises(ValueError):
+            provider.validate_profile({**profile, 'failure_mode':'bad'}, {})
+
+    def test_cpu_model_generation_timeout(self):
+        profile = provider.defaults()['profiles'][0]
+        self.assertEqual(provider.validate_profile({**profile, 'timeout': 600}, {})['timeout'], 600)
+        for value in (4, 601, 600.0, True):
+            with self.assertRaises(ValueError):
+                provider.validate_profile({**profile, 'timeout': value}, {})
+
     def test_offline_switching_and_encrypted_keys(self):
         form = provider.public(provider.saved())
         self.assertIsNone(provider.active_profile())
@@ -186,6 +226,28 @@ class ModelTransportTests(unittest.TestCase):
         self.profile = {**provider.defaults()["profiles"][0], "model":"local-test", "api_key":"secret",
                         "base_url":f"http://127.0.0.1:{server.server_port}/v1"}
 
+    def test_busy_scheduler_prevents_inference_and_interrupts_silent_model(self):
+        active = threading.Event()
+        with patch('app.bootstrap.global_vars.runnings.count', side_effect=active.is_set), \
+                patch.object(provider.os, 'getloadavg', return_value=(0, 0, 0), create=True):
+            active.set()
+            with self.assertRaises(provider.InferenceDeferred):
+                provider.complete_stream(self.profile, [], lambda text: None)
+            self.assertEqual(self.requests, [])
+            active.clear()
+
+            def silent(handler, body):
+                active.set()
+                handler.connection.settimeout(4)
+                handler.connection.recv(1)
+
+            self.reply = silent
+            start = time.monotonic()
+            with self.assertRaises(provider.InferenceDeferred):
+                provider.complete_stream(self.profile, [], lambda text: None)
+            self.assertLess(time.monotonic() - start, 3)
+            self.assertEqual(len(self.requests), 1)
+
     def test_actual_probe_and_chat_payload(self):
         form = {"revision":0, "profile":self.profile}
         with patch.object(provider, "saved", return_value=provider.defaults()):
@@ -198,6 +260,25 @@ class ModelTransportTests(unittest.TestCase):
         self.assertEqual(body["chat_template_kwargs"], {"enable_thinking":False})
         provider.complete({**self.profile, "disable_thinking":False}, [])
         self.assertNotIn("chat_template_kwargs", self.requests[-1][-1])
+
+    def test_inkling_review_token_must_be_single_and_obey_dispatch_guards(self):
+        profile = dict(self.profile, model="Inkling-2", base_url=self.profile["base_url"].replace("/v1", "/local/v1"))
+        def reply(handler, body):
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(b'{"tokens":[123]}')
+        self.reply = reply
+        self.assertEqual(provider.inkling_review_token(profile), 123)
+        self.assertEqual(self.requests[0][0], "/local/tokenize")
+        self.assertEqual(self.requests[0][2], {"content":"<|content_thinking|>","parse_special":True,"add_special":False})
+        for tokens in (None, [], [1, 2], [True], [-1], ["123"]):
+            with patch.object(provider, "_request", return_value={"tokens":tokens}):
+                self.assertIsNone(provider.inkling_review_token(profile))
+        with patch.object(provider, "_request", side_effect=provider.ProviderError("404")):
+            self.assertIsNone(provider.inkling_review_token(profile))
+        with patch.object(provider, "_request", side_effect=provider.InferenceDeferred()):
+            with self.assertRaises(provider.InferenceDeferred):
+                provider.inkling_review_token(profile)
 
     def test_context_uses_selected_models_runtime_limit_without_inference(self):
         for fields, expected in [({"owned_by":"llamacpp", "context_length":262144,

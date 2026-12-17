@@ -9,15 +9,15 @@ ROLES = {'viewer', 'operator', 'admin', 'maintainer'}
 # The analysis routes enforce the source's own capability and job ownership.
 VIEWER_GETS = {
     '/api/user/info', '/api/taskinfo/state', '/api/taskinfo/events', '/api/taskinfo/detail',
-    '/api/taskinfo/matrix', '/api/taskinfo/runs', '/api/taskinfo/run', '/api/taskinfo/schedule',
+    '/api/taskinfo/matrix', '/api/taskinfo/runs', '/api/taskinfo/run', '/api/taskinfo/run-frames', '/api/taskinfo/schedule',
     '/api/taskinfo/tags', '/api/taskinfo/description', '/api/taskinfo/matrix-recent',
     '/api/taskinfo/artifacts', '/api/taskinfo/artifact-download',
-    '/api/ai/job', '/api/ai/review-files', '/api/ai/status',
+    '/api/ai/job', '/api/ai/review-files', '/api/ai/status', '/api/ai/assistant',
 }
 VIEWER_POSTS = {
     '/api/user/logout', '/api/taskinfo/taskLogs', '/api/taskinfo/taskLogDetail',
     '/api/taskinfo/taskids', '/api/taskinfo/groups', '/api/taskinfo/logview',
-    '/api/ai/jobs', '/api/ai/result',
+    '/api/ai/jobs', '/api/ai/result', '/api/ai/assistant',
 }
 READ_POSTS = VIEWER_POSTS | {'/api/taskinfo/systemLogs', '/api/taskinfo/systemids', '/api/taskinfo/schedule'}
 

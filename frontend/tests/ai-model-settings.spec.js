@@ -8,6 +8,50 @@ async function openSettings(page) {
   return page.getByRole('region', {name:'AI 模型接入'});
 }
 
+test('Inkling-2 识别模型别名并支持独立的快速审阅开关', async ({page}) => {
+  const settings = await openSettings(page);
+  await settings.getByLabel('模型 ID',{exact:true}).fill('local/Inkling-2-Mini-Q4_K_M.gguf');
+  const globalSwitch = settings.getByRole('checkbox',{name:/发送关闭思考参数/});
+  await globalSwitch.uncheck();
+  await expect(settings.getByText(/单次思考预算/)).toBeVisible();
+  const review = settings.getByRole('checkbox',{name:'Inkling-2 快速代码审阅'});
+  await expect(review).toBeChecked();
+  await review.uncheck();
+  await settings.getByLabel('诊断模式').selectOption('inherit');
+  await expect(settings.getByText(/单次思考预算/)).toHaveCount(0);
+  await settings.getByLabel('模型 ID',{exact:true}).fill('Qwen3.8-27B');
+  await expect(review).toHaveCount(0);
+});
+
+test('管理员可在离线时预览、修改并恢复诊断提示词', async ({page}) => {
+  const settings = await openSettings(page);
+  const editor = settings.getByLabel('故障诊断提示词', {exact:true});
+  await expect(editor).toHaveValue(/报错位置/);
+  const original = await editor.inputValue();
+  const custom = '第一行说明异常类型。\n第二行写排查建议。';
+  await editor.fill(custom);
+  await settings.getByLabel('诊断模式').selectOption('inherit');
+  await settings.getByText('预览完整系统提示词与取样范围').click();
+  const preview = settings.locator('.diagnosis-settings pre');
+  await expect(preview).toContainText('只读');
+  await expect(preview).toContainText(custom);
+  await expect(preview).toContainText('重点日志');
+  const save = settings.getByRole('button', {name:'保存配置'});
+  await save.click();
+  await expect(settings.getByRole('status')).toContainText('已保存');
+  await page.reload();
+  await expect(editor).toHaveValue(custom);
+  await expect(settings.getByLabel('诊断模式')).toHaveValue('inherit');
+  await settings.getByRole('button', {name:'恢复默认提示词'}).click();
+  await expect(editor).toHaveValue(original);
+  await settings.getByLabel('诊断模式').selectOption('auto');
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.setViewportSize({width:390,height:844});
+  await expect(editor).toBeVisible();
+  expect(await settings.locator('.diagnosis-settings').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+});
+
 test('管理员可在模型离线时添加、切换和保存连接', async ({page}) => {
   const local = {id:'local-qwen', name:'本机 35B', base_url:'http://127.0.0.1:8080/v1',
     model:'qwen3.6-35b-a3b', timeout:120, disable_thinking:true, api_key_set:true};
@@ -32,12 +76,16 @@ test('管理员可在模型离线时添加、切换和保存连接', async ({pag
   await settings.getByRole('button', {name:'添加模型'}).click();
   await expect(context).toContainText('测试模型连接后显示');
   await settings.getByLabel('显示名称').fill('分析机 27B');
+  await settings.getByLabel('推理超时（秒）').fill('600');
   await settings.getByLabel('模型 ID').fill('qwen-27b');
   await settings.getByLabel('API 根地址').fill('http://inference.test:8080/v1');
   await settings.getByLabel('审阅上下文上限（tokens）').fill('8192');
   const output = settings.getByLabel('代码审阅输出上限（tokens）', {exact:true});
   await expect(output).toHaveValue('1600');
   await output.fill('2400');
+  const failure = settings.getByLabel('故障诊断输出上限（tokens）', {exact:true});
+  await expect(failure).toHaveValue('2048');
+  await failure.fill('3072');
   await settings.getByLabel('当前模型').selectOption({label:'分析机 27B'});
   await settings.getByLabel('启用 AI 分析').check();
   await settings.getByLabel('后台预分析已发布的任务').check();
@@ -46,7 +94,9 @@ test('管理员可在模型离线时添加、切换和保存连接', async ({pag
   await settings.getByRole('button', {name:'保存配置'}).click();
   await expect(settings.getByRole('status')).toContainText('已保存');
   expect(posted.enabled).toBe(true);
+  expect(posted.profiles.find(p => p.id === posted.active_id).failure_output_tokens).toBe(3072);
   expect(posted.precompute).toBe(true);
+  expect(posted.profiles.find(p => p.id === posted.active_id).timeout).toBe(600);
   expect(posted.profiles.find(p => p.id === posted.active_id).model).toBe('qwen-27b');
   expect(posted.profiles.find(p => p.id === posted.active_id).context_limit).toBe(8192);
   expect(posted.profiles.find(p => p.id === posted.active_id).review_output_tokens).toBe(2400);

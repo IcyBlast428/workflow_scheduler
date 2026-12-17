@@ -14,6 +14,7 @@ _cpu=None
 _memory=None
 _error=''
 _last_times=None
+_protection_enabled=False
 
 class LaunchExpired(RuntimeError):
     pass
@@ -36,7 +37,7 @@ def _measure():
 
 def sample():
     """Called once a second by the dispatcher; reuse native Linux/Windows readers."""
-    global _sample_at,_high_samples,_low_samples,_blocked,_cpu,_memory,_error
+    global _sample_at,_high_samples,_low_samples,_blocked,_cpu,_memory,_error,_protection_enabled
     policy=load('dispatch')
     from app.bootstrap.runtime_metrics import capacity_event
     capacity_event('observe', limits={'start_interval_ms': policy['start_interval_ms'], 'max_active': effective_max(policy)})
@@ -44,6 +45,7 @@ def sample():
         cpu,memory=_measure()
         with _lock:
             _cpu,_memory,_sample_at,_error=cpu,memory,time.monotonic(),''
+            _protection_enabled=policy['load_protection']
             # 连续样本加恢复余量形成滞回，避免负载在阈值附近波动时反复开关。
             high=cpu>=policy['cpu_high'] or memory>=policy['memory_high']
             low=cpu<policy['cpu_high']-10 and memory<policy['memory_high']-5
@@ -55,6 +57,17 @@ def sample():
         with _lock:
             _error='负载采样不可用或正在预热'
             _high_samples=_low_samples=0
+
+
+def spare_capacity(*, starting):
+    """Read the latest sample without polling the DB or changing dispatch state."""
+    with _lock:
+        if _error or time.monotonic() - _sample_at > 5 or _cpu is None:
+            return None
+        # Yield on the first high sample, before three consecutive samples block launches.
+        if _protection_enabled and (_high_samples or _blocked):
+            return False
+        return not starting or (_cpu < 80 and _memory < 90)
 
 
 def reason(policy=None,include_interval=True):

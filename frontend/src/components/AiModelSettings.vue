@@ -9,7 +9,7 @@
       <fieldset :disabled="!!busy">
         <label class="checkbox-row"><input v-model="form.enabled" type="checkbox">启用 AI 分析</label>
         <label class="checkbox-row"><input v-model="form.precompute" :disabled="!form.enabled" type="checkbox">后台预分析已发布的任务</label>
-        <p class="hint">后台可为新任务起草说明，并根据任务代码和近期失败日志生成优化建议与失败诊断。</p>
+        <p class="hint">空闲时逐个学习任务知识、诊断近期异常、生成任务说明和优化建议。诊断结合执行版本源码和日志，待办可在服务重启后继续。任务运行时暂停推理请求。</p>
         <label>当前模型<select v-model="form.active_id" class="select" :required="form.enabled">
           <option v-if="!form.enabled" value="">未选择</option>
           <option v-for="p in form.profiles" :key="p.id" :value="p.id">{{ p.name || '未命名模型' }}</option>
@@ -24,7 +24,7 @@
           <label>显示名称<input v-model.trim="profile.name" class="input" required maxlength="80"></label>
           <label>模型 ID<input v-model.trim="profile.model" class="input" required maxlength="180" placeholder="服务公布的模型别名"></label>
           <label>API 根地址<input v-model.trim="profile.base_url" class="input" type="url" required maxlength="1024" placeholder="http://127.0.0.1:8080/v1"></label>
-          <label>推理超时（秒）<input v-model.number="profile.timeout" class="input" type="number" min="5" max="300" required></label>
+          <label>推理超时（秒）<input v-model.number="profile.timeout" class="input" type="number" min="5" max="600" required></label>
           <label>审阅上下文上限（tokens）<input :value="profile.context_limit" class="input" type="number" min="1024"
             max="4194304" placeholder="自动检测" @input="profile.context_limit = $event.target.valueAsNumber || null"></label>
           <div class="review-output-field">
@@ -32,16 +32,52 @@
               min="256" max="8192" step="1" required aria-describedby="review-output-help"></label>
             <small id="review-output-help" class="hint">每批代码审阅的额度，含模型计入的思考 tokens。</small>
           </div>
+          <div class="review-output-field">
+            <label>故障诊断输出上限（tokens）<input v-model.number="profile.failure_output_tokens" class="input" type="number"
+              min="256" max="8192" step="1" required aria-describedby="failure-output-help"></label>
+            <small id="failure-output-help" class="hint">执行日志诊断专用，含思考和正文。提高额度可能延长 CPU 推理时间。</small>
+          </div>
           <label>API 密钥（可选）<input v-model="profile.api_key" class="input" type="password" autocomplete="new-password" maxlength="4096"
             :disabled="profile.clear_key" :placeholder="profile.api_key_set ? '留空保留已保存的密钥' : '服务无需认证时留空'"></label>
           <label v-if="profile.api_key_set" class="checkbox-row"><input v-model="profile.clear_key" type="checkbox" @change="profile.api_key=''">清除原密钥</label>
-          <label class="checkbox-row"><input v-model="profile.disable_thinking" type="checkbox">发送关闭思考参数（llama.cpp / Qwen）</label>
+          <label class="checkbox-row"><input v-model="profile.disable_thinking" type="checkbox">发送关闭思考参数{{ inkling ? '（含代码审阅等其他分析）' : '（llama.cpp / Qwen）' }}</label>
+          <label v-if="inkling" class="checkbox-row"><input type="checkbox" :disabled="profile.disable_thinking"
+            :checked="profile.disable_thinking || profile.inkling_fast_review !== false"
+            @change="profile.inkling_fast_review = $event.target.checked">Inkling-2 快速代码审阅</label>
         </div>
         <div v-if="profile" class="context-info" role="group" aria-label="模型上下文窗口" aria-live="polite">
           <span>模型上下文窗口</span>
           <strong>{{ contextText }}</strong>
           <small v-if="contextState==='known'" class="hint">一次请求的输入和输出共用此额度。</small>
         </div>
+        <section v-if="profile && template" class="diagnosis-settings" aria-label="故障诊断设置">
+          <div class="diagnosis-toolbar">
+            <h4>故障诊断提示词</h4>
+            <span class="hint">{{ profile.failure_prompt === template.default ? '平台默认' : '自定义' }} · {{ profile.name }}</span>
+            <button type="button" class="btn" :disabled="profile.failure_prompt === template.default"
+              @click="profile.failure_prompt = template.default">恢复默认提示词</button>
+          </div>
+          <textarea v-model="profile.failure_prompt" class="input" aria-label="故障诊断提示词"
+            :maxlength="template.limit" rows="3" required spellcheck="false" />
+          <div class="diagnosis-toolbar">
+            <small class="hint">保存后应用于该模型的新诊断。请勿填写密钥或真实业务数据。</small>
+            <small class="hint">{{ profile.failure_prompt.length }} / {{ template.limit }}</small>
+          </div>
+          <label class="mode">诊断模式
+            <select class="select" v-model="profile.failure_mode">
+              <option value="auto">{{ inkling ? '自动 · Inkling-2 快速诊断' : '自动 · Qwen 优先直接回答' }}</option>
+              <option value="inherit">沿用模型设置</option>
+              <option value="direct">请求关闭思考</option>
+            </select>
+          </label>
+          <small v-if="inkling && direct" class="hint">快速诊断会精简版本和路径信息，单次思考预算设为 0，保留正文额度。复杂故障可在执行详情点击「深度分析」。</small>
+          <small v-else class="hint">{{ direct ? '会请求关闭思考，实际效果取决于模型服务是否支持。' : '不额外发送关闭思考参数。' }}仅影响故障诊断。</small>
+          <details>
+            <summary>预览完整系统提示词与取样范围</summary>
+            <pre>{{ fullPrompt }}</pre>
+            <p class="hint">平台固定添加只读要求和日志标记格式。执行记录与脱敏片段另行发送，最多取 6 行日志、报错行及前后各 3 行源码。无法核验源码时只用执行记录和日志。</p>
+          </details>
+        </section>
         <div class="filter-actions">
           <button v-if="profile" class="btn" type="button" @click="testProfile">{{ busy==='test' ? '正在测试…' : '测试模型连接' }}</button>
           <button v-if="profile" class="btn" type="button" :disabled="dirty" @click="testGeneration">测试实际生成</button>
@@ -93,12 +129,19 @@ import { useUnsavedChanges } from '../composables/useUnsavedChanges';
 
 const props = defineProps({confirm: {type: Function, required: true}});
 const DEFAULT_REVIEW_OUTPUT = 1600;
+const DEFAULT_FAILURE_OUTPUT = 2048;
 const form = ref(null), editId = ref(''), busy = ref(''), error = ref(''), message = ref('');
 const profile = computed(() => form.value?.profiles.find(p => p.id === editId.value));
+const template = ref(null);
+const inkling = computed(() => /(?:^|[/_-])inkling[-_ ]?2(?:$|[-_. :/])/i.test(profile.value?.model));
+const direct = computed(() => profile.value.disable_thinking || profile.value.failure_mode === 'direct' ||
+  (profile.value.failure_mode === 'auto' && (inkling.value || /qwen/i.test(profile.value.model))));
+const fullPrompt = computed(() => [template.value.prefix, profile.value.failure_prompt.trim() || template.value.default,
+  template.value.suffix].join('\n'));
 const {dirty, saved} = useUnsavedChanges(() => form.value, () => !!form.value);
 const savedProfiles = ref([]);
 const stats = ref(null), statsLoading = ref(false), statsError = ref('');
-const kindNames = {optimization:'代码优化', description:'任务说明', failure:'失败诊断', release:'版本差异', matrix:'执行矩阵', docs:'文档问答'};
+const kindNames = {knowledge:'任务学习', chat:'助手对话', optimization:'代码优化', description:'任务说明', failure:'失败诊断', release:'版本差异', matrix:'执行矩阵', docs:'文档问答'};
 const formatMs = ms => ms == null ? '—' : (ms / 1000).toLocaleString('zh-CN', {maximumFractionDigits:2}) + ' 秒';
 const formatTokens = value => Number.isSafeInteger(value) ? value.toLocaleString('zh-CN') + ' tokens' : '未报告';
 const finishNames = { stop:'正常结束', length:'达到输出上限', content_filter:'内容过滤',
@@ -164,9 +207,12 @@ watch(() => [savedProfiles.value, profile.value?.id, profile.value?.model, profi
   }
 });
 
-function assign(settings) {
+function assign({failure_template, ...settings}) {
+  template.value = failure_template;
   savedProfiles.value = settings.profiles;
   form.value = {...settings, profiles:settings.profiles.map(p => ({...p,
+    failure_mode:p.failure_mode || 'auto', failure_prompt:p.failure_prompt || template.value?.default || '',
+    failure_output_tokens:p.failure_output_tokens ?? DEFAULT_FAILURE_OUTPUT,
     review_output_tokens:p.review_output_tokens ?? DEFAULT_REVIEW_OUTPUT, api_key:'', clear_key:false}))};
   if (!profile.value) editId.value = form.value.active_id || form.value.profiles[0]?.id || '';
   saved();
@@ -185,7 +231,8 @@ async function reload() {
 function addProfile() {
   const id = createRequestId();
   form.value.profiles.push({id, name:'新模型', model:'', base_url:'', timeout:120,
-    review_output_tokens:DEFAULT_REVIEW_OUTPUT, disable_thinking:false, api_key:'', api_key_set:false, clear_key:false});
+    failure_mode:'auto', failure_prompt:template.value?.default || '',
+    failure_output_tokens:DEFAULT_FAILURE_OUTPUT, review_output_tokens:DEFAULT_REVIEW_OUTPUT, disable_thinking:false, api_key:'', api_key_set:false, clear_key:false});
   editId.value = id;
   if (!form.value.active_id) form.value.active_id = id;
 }
@@ -265,6 +312,10 @@ async function testGeneration() {
 }
 
 async function save() {
+  if (template.value && form.value.profiles.some(p => !p.failure_prompt.trim())) {
+    error.value = '请填写故障诊断提示词或恢复默认提示词。';
+    return;
+  }
   busy.value = 'save'; error.value = ''; message.value = '';
   try {
     assign(await api.saveAiConfig(form.value));
@@ -297,6 +348,14 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(generationTimer); }
 .ai-settings details {min-width:0}
 .ai-settings summary {cursor:pointer}
 .ai-settings details > * + * {margin-top:12px}
+.diagnosis-settings {display:grid;gap:10px;min-width:0;border-top:1px solid var(--line);padding-top:16px}
+.diagnosis-toolbar {display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.diagnosis-toolbar h4 {margin:0}
+.diagnosis-toolbar > :last-child {margin-left:auto}
+.diagnosis-settings textarea {width:100%;min-height:88px;height:auto;line-height:1.65;resize:vertical;padding:10px 12px}
+.diagnosis-settings pre {white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted-strong);background:var(--panel-soft);padding:12px;border-radius:8px;font:13px/1.7 var(--mono)}
+.ai-settings .mode {display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.mode select {width:auto;max-width:100%}
 .ai-stats-scroll {overflow-x:auto}
 .ai-stats-scroll table {min-width:max-content;width:100%;text-align:left;font-variant-numeric:tabular-nums}
 .ai-stats-scroll th,.ai-stats-scroll td {padding:6px 10px}
