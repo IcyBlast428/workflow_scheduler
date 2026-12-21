@@ -163,6 +163,25 @@ class CapacityUnavailable(ValueError):
 class PlanCancelled(ValueError):
     pass
 
+class RetryConflict(ValueError):
+    pass
+
+
+def _check_manual_retry(db, pid):
+    # Check the journal first. The retry worker inserts the queue row before
+    # clearing retry_pending, including when the queue was previously full.
+    records = db.execute("SELECT payload FROM wfs_state_journal_journal "
+                         "WHERE pid=? AND status='failed' AND pending=1", (pid,))
+    if any(json.loads(raw).get('retry_pending') for raw, in records):
+        raise RetryConflict('任务失败后的自动重试尚在处理，请稍后核对执行队列。')
+    if db.execute(
+            "SELECT 1 FROM work_requests q WHERE q.pid=? AND q.kind='retry' AND "
+            "(q.status IN ('pending','dispatching','unknown') OR (q.status='accepted' AND EXISTS "
+            "(SELECT 1 FROM wfs_state_journal_journal j WHERE j.run_id=q.run_id "
+            "AND j.status IN ('queued','running')))) LIMIT 1", (pid,)).fetchone():
+        raise RetryConflict('任务已有自动重试，请先核对执行队列和执行记录，避免重复处理。')
+
+
 class MaintenanceClosed(RuntimeError):
     pass
 
@@ -197,6 +216,8 @@ def manual_request(actor, pid, key, submit, *, direct=False):
                 raise RuntimeError(EXPIRED_MESSAGE)
             created = str(business_now())
             maintenance_message = '平台处于维护模式，暂不接受新的执行。'
+            if direct and not closed:
+                _check_manual_retry(db, pid)
             if direct:
                 db.execute('INSERT INTO work_requests(id,pid,kind,status,payload,created_at,due_at,expires_at,message) '
                            'VALUES(?,?,?,?,?,?,?,?,?)',

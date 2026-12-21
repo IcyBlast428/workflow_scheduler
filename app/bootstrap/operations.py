@@ -424,7 +424,10 @@ def maintenance(recover=False):
                 if not record.get('db_synced') and not _persist_record(record):
                     journal.defer(_directory, record['run_id'])
                     continue
-                if not complete_run(record) or (record['status'] in TERMINAL and not read_run(record['run_id']).get('history_saved')):
+                completed = complete_run(record)
+                if (record.get('cleanup_pending') or not completed
+                        or (record['status'] in TERMINAL and not read_run(record['run_id']).get('history_saved'))):
+                    # Keep unconfirmed processes blocked, but rotate them behind fresh completions.
                     journal.defer(_directory, record['run_id'])
             processed += 1
         except Exception:

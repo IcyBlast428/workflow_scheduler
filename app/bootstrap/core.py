@@ -240,8 +240,9 @@ def call_task_once(pid, actor='admin', context=None):
         from app.bootstrap.operational_policy import load as operational_policy
         policy=operational_policy('task',pid)
         if context.get('downtime'):
-            from app.bootstrap.downtime import verify
+            from app.bootstrap.downtime import check_maintenance, verify
             verify(spec, context, policy)
+            check_maintenance(context['scheduled_time'])
         if context.get('source')=='scheduled':
             from app.bootstrap.admission import PlanCancelled
             if pid in ignores or not spec.get('schedule_enabled'):

@@ -141,6 +141,29 @@ class ResilienceTests(unittest.TestCase):
             queue.dispatch()
         self.assertEqual([r['status'] for r in queue.snapshot() if r['id']==key],['cancelled'])
 
+    def test_queued_downtime_backfill_cannot_cross_maintenance(self):
+        self.configure(idempotent=True, missed_policy='latest')
+        self.assertEqual(self.reconcile(), 1)
+        admission.set_maintenance(True, 0, 'hold', 'admin')
+        admission.set_maintenance(False, 1, '', 'admin')
+        with patch.object(core, 'get_task_spec', return_value=self.spec), patch.object(core.scheduler, 'add_job') as add:
+            queue.dispatch()
+            add.assert_not_called()
+        rows = queue.snapshot()
+        self.assertEqual([r['status'] for r in rows if r['kind'] == 'missed'], ['expired'])
+        row, = [r for r in rows if r['kind'] == 'backfill']
+        self.assertEqual(row['status'], 'cancelled')
+        self.assertIn('维护', row['message'])
+
+    def test_downtime_backfill_rechecks_maintenance_at_process_launch(self):
+        run = operations.create_run(self.pid, source='backfill', downtime='latest', scheduled_time=str(self.first))
+        admission.set_maintenance(True, 0, 'hold', 'admin')
+        admission.set_maintenance(False, 1, '', 'admin')
+        with patch.object(execution.subprocess, 'Popen') as popen:
+            execution.execute_py(self.script, self.pid, run_id=run)
+            popen.assert_not_called()
+        self.assertEqual(operations.read_run(run)['status'], 'cancelled')
+
     def test_disabled_changed_or_maintenance_does_not_restart(self):
         self.configure(idempotent=True, missed_policy='latest')
         for changed in [dict(start_enabled=False),dict(config_record={'version':8}),dict(main_file_path='new')]:

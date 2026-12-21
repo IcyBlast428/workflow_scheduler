@@ -12,6 +12,53 @@ _log = logging.getLogger(__name__)
 _locks = tuple(threading.Lock() for _ in range(64))
 _order = recovery_files.ReplayOrder()
 _next_read_warning = 0
+_pending_lock = threading.Lock()
+_pending = {}
+_next_prune = 0
+
+
+def _track(root, key, pid):
+    with _pending_lock:
+        _pending[root, key] = pid
+
+
+def _forget(root, key):
+    with _pending_lock:
+        _pending.pop((root, key), None)
+
+
+def index_pending():
+    # Rebuild once on scheduler restart. New deferrals are tracked by submit().
+    root = directory()
+    for key in recovery_files.recovery_ids(root, None):
+        with _lock(key):
+            try:
+                item = _read(root, key)
+                _track(root, key, item['args'][1])
+            except FileNotFoundError:
+                continue
+            except Exception:
+                _log.error('Cannot index scheduled receipt: %s', key, exc_info=True)
+
+
+def blocked_tasks():
+    global _next_prune
+    root = directory()
+    with _pending_lock:
+        if not _pending:
+            return set()
+        # Discard receipts removed externally without stat() on every dispatch.
+        if time.monotonic() >= _next_prune:
+            _next_prune = time.monotonic() + 30
+            try:
+                present = set(recovery_files.recovery_ids(root, None))
+            except OSError:
+                pass
+            else:
+                for folder, key in list(_pending):
+                    if folder == root and key not in present:
+                        del _pending[folder, key]
+        return {pid for (folder, _), pid in _pending.items() if folder == root}
 
 
 def directory():
@@ -65,6 +112,7 @@ def _read(root, key):
 
 
 def _remove(root, key):
+    _forget(root, key)
     try:
         (root / (key + '.json')).unlink(missing_ok=True)
     except OSError:
@@ -98,6 +146,7 @@ def submit(item, persist):
             if not saved:
                 _log.critical('No durable receipt for scheduled firing %s', identifier(item))
                 raise
+            _track(root, key, item['args'][1])
             # Preserve any resolved parameters and the original expiry across a DB outage.
             if 'window' in item:
                 try:
@@ -112,7 +161,7 @@ def submit(item, persist):
 
 
 def recover(persist, limit=16):
-    """Run after normal dispatch, with bounded work and no wait on a live writer."""
+    """Replay a bounded batch without waiting on a live writer."""
     global _next_read_warning
     root = directory()
     deadline = time.monotonic() + .2
@@ -126,6 +175,7 @@ def recover(persist, limit=16):
             try:
                 item = _read(root, key)
             except FileNotFoundError:
+                _forget(root, key)
                 continue
             except Exception:
                 _order.defer(root, key)

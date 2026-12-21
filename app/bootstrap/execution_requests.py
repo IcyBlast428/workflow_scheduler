@@ -175,6 +175,27 @@ def enqueue_scheduled(job, planned):
     return schedule_spool.submit(item, _persist_scheduled)
 
 
+def _unverified_policy(db, pid, planned, policy):
+    # The first read failed. Never substitute settings changed after the firing.
+    row = db.execute('SELECT payload FROM settings WHERE key=?', ('task:' + pid,)).fetchone()
+    stored = json.loads(row[0]) if row else {}
+    if stored.get('revision', 0) != policy['revision']:
+        return True
+    return bool(stored and (not stored.get('updated_at') or stored['updated_at'] > planned))
+
+
+def _newer_dispatch(db, pid, planned):
+    # Only on recovery. Older installations may already have dispatched a later firing.
+    for raw, status in db.execute(
+            "SELECT payload,status FROM work_requests WHERE pid=? AND kind='scheduled' "
+            "AND status IN ('accepted','dispatching','unknown','reviewed') AND created_at>=?",
+            (pid, planned)):
+        other = json.loads(raw)
+        if other.get('scheduled_time', '') > planned:
+            return other, status
+    return None
+
+
 def _persist_scheduled(item, *, recovering):
     from app.bootstrap.task_packages import storage_root
     from pathlib import Path
@@ -183,6 +204,10 @@ def _persist_scheduled(item, *, recovering):
     planned = dt.datetime.fromisoformat(item['planned'])
     identifier = schedule_spool.identifier(item)
     policy = load('dispatch')
+    unresolved = recovering and 'window' not in item
+    if unresolved:
+        # A failed verification must not turn reconstructed values into a saved snapshot.
+        item = dict(item)
     if 'window' not in item:
         task_policy = load('task', pid)
         window = policy['max_wait_seconds']
@@ -232,6 +257,15 @@ def _persist_scheduled(item, *, recovering):
             status, message = ('rejected', '错峰偏移超过允许启动窗口，请调整任务错峰设置。')
         elif maintenance.get('enabled') or (recovering and (maintenance.get('updated_at') or '') >= item['planned']):
             status, message = ('cancelled', '维护期间的自动计划不补跑。')
+        elif unresolved and _unverified_policy(db, pid, item['planned'], task_policy):
+            context.pop('parameters', None)
+            status, message = 'rejected', '无法确认触发时的运行参数，已阻止自动补交。请核对原计划后手动补跑。'
+        elif recovering and (newer := _newer_dispatch(db, pid, item['planned'])):
+            later, later_status = newer
+            if later_status == 'accepted' and context.get('merge_key') and later.get('merge_key') == context['merge_key']:
+                status, message = 'merged', _merge_notice(later['scheduled_time'])
+            else:
+                status, message = 'rejected', '已有更新计划派发或待核对，已阻止旧计划逆序执行。请核对后手动补跑。'
         else:
             candidates = _merge_candidates(db, pid, context, now) if context.get('merge_key') and due <= now else []
             if candidates and max(candidates)[0] > str(planned):
@@ -321,18 +355,23 @@ def _dispatch(now):
     exclude_long = bool(long_limit and runnings.long_count() >= long_limit)
     # Rank before LIMIT so a critical job can pass a deep backlog. After a
     # minute past due all classes use the original FIFO order to prevent starvation.
-    long_filter = (" AND NOT EXISTS (SELECT 1 FROM settings t WHERE t.key='long_task:' || q.pid)"
+    filters = (" AND NOT EXISTS (SELECT 1 FROM settings t WHERE t.key='long_task:' || q.pid)"
                    if exclude_long else '')
+    blocked = sorted(schedule_spool.blocked_tasks())
+    if blocked:
+        # Filter before LIMIT so an outage for one task cannot starve other tasks.
+        placeholders = ','.join('?' for _ in blocked)
+        filters += f" AND (q.kind<>'scheduled' OR q.pid NOT IN ({placeholders}))"
     with admission.store() as db:
         rows = db.execute("""
             SELECT q.id,q.pid,q.kind,q.payload,q.expires_at,q.created_at
             FROM work_requests q LEFT JOIN settings p ON p.key='queue_priority:' || q.pid
             WHERE q.status='pending' AND q.due_at<=?
-            """ + long_filter + """
+            """ + filters + """
             ORDER BY CASE WHEN q.due_at<=? THEN 0 WHEN p.payload='1' THEN 1
                           WHEN p.payload='-1' THEN 3 ELSE 2 END,
                      q.due_at,q.created_at,q.id LIMIT 100
-        """, (str(now), str(now - dt.timedelta(seconds=60)))).fetchall()
+        """, (str(now), *blocked, str(now - dt.timedelta(seconds=60)))).fetchall()
     dispatched = 0
     # Keep bounded look-ahead for task/group fairness, but only dispatch the
     # available capacity. Global saturation must not rewrite every waiting row.
@@ -470,10 +509,15 @@ def _dispatch_loop():
         try:
             if periodic:
                 sample()
+            try:
+                if recover:
+                    schedule_spool.index_pending()
+                if periodic:
+                    schedule_spool.recover(_persist_scheduled)
+            except OSError:
+                logger.exception('Scheduled receipts unavailable, retaining database dispatch')
             dispatch(recover, sweep=periodic)
             recover = False
-            if periodic:
-                schedule_spool.recover(_persist_scheduled)
             monitor.pulse('dispatch')
         except Exception:
             monitor.pulse('dispatch', success=False)

@@ -104,6 +104,24 @@ class OperationalTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM wfs_audit WHERE action='dispatch_reconcile' AND target=?",
                                         (key,)).fetchone()[0], 1)
 
+    def test_direct_http_execution_rejects_retry_before_and_after_dispatch(self):
+        pid = 'direct-task'
+        self.configure(pid, idempotent=True, retry_enabled=True, retry_limit=1)
+        requests.enqueue(pid, 'retry', {'retry_attempt': 1}, 'automatic-retry')
+        url = '/api/taskinfo/call_task?pid=' + pid
+        with patch('app.api.task.views.call_task_once') as start:
+            def check_conflict():
+                result = self.client.post(url, json={'request_id':'manual_during_retry'}, headers=self.headers)
+                self.assertEqual(result.status_code, 400)
+                self.assertIn('自动重试', str(result.json))
+                start.assert_not_called()
+            check_conflict()
+            with patch.object(core, 'call_task_once', side_effect=lambda pid, **kw: operations.create_run(pid, source='retry')):
+                requests.dispatch()
+            row, = requests.snapshot(pid)
+            self.assertEqual(row['status'], 'accepted')
+            check_conflict()
+
     def test_direct_http_execution_records_real_key_and_retry_returns_same_execution(self):
         key = 'direct_http_request_001'
         def submit(pid, actor, context):

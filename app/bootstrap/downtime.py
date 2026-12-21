@@ -160,6 +160,12 @@ def reconcile(spec, plan, until, budget, *, spooled=None):
     return count
 
 
+def check_maintenance(planned):
+    state = admission.maintenance(fresh=True)
+    if state['enabled'] or (state.get('updated_at') or '') >= planned:
+        raise admission.PlanCancelled('停机补跑已跨过维护切换，取消旧请求。')
+
+
 def verify(spec, info, policy):
     from app.bootstrap.global_vars import ignores
     if (not spec or spec['pid'] in ignores or not spec.get('start_enabled') or not policy['idempotent']

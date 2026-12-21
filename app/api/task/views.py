@@ -811,17 +811,19 @@ class CallTask(Resource):
     def post(self):
         if _scheduler_control_enabled():
             return _proxy_scheduler_resource('/api/taskinfo/call_task')
+        from app.bootstrap.admission import manual_request, RetryConflict
         try:
             pid = request.args.get('pid')
             if not pid:
                 return error_msg('missing task pid')
-            from app.bootstrap.admission import manual_request
             import uuid
             actor = g.identity['username']
             key = (request.get_json(silent=True) or {}).get('request_id') or uuid.uuid4().hex
             result = manual_request(actor, pid, key,
                                     lambda: call_task_once(pid, actor=actor, context={'request_id': key}),
                                     direct=True)
+        except RetryConflict as exc:
+            return error_msg(str(exc)), 400
         except Exception as exc:
             return (error_msg('任务启动未确认：' + str(exc)), 409)
         return success_msg(result)

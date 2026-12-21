@@ -264,6 +264,10 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
             from app.bootstrap.dispatch_control import wait_for_launch
             def launch():
                 nonlocal launched
+                if current.get('downtime'):
+                    # wait_for_launch holds the admission lock through Popen.
+                    from app.bootstrap.downtime import check_maintenance
+                    check_maintenance(current['scheduled_time'])
                 if PID in runnings.cleanup_tasks().values():
                     raise LaunchCancelled('此前进程清理未确认，暂缓再次启动。')
                 child = subprocess.Popen(command, cwd=str(task_root), stdin=subprocess.DEVNULL,
@@ -342,7 +346,7 @@ def execute_py(path, PID, task_name='', dir_name='', timeout_seconds=0, group_na
         if current.get('source') == 'scheduled':
             from app.bootstrap.runtime_metrics import capacity_event
             capacity_event('expired')
-    except LaunchCancelled as exc:
+    except (LaunchCancelled, admission.PlanCancelled) as exc:
         state, output = -15, str(exc)
     except admission.MaintenanceClosed:
         state, output = SKIPPED, '维护模式：本次计划未启动，恢复后不会自动补跑。'

@@ -33,6 +33,93 @@ class StabilityTests(unittest.TestCase):
         self.assertEqual(len(list(schedule_spool.directory().glob('*.json'))), 1)
         self.assertFalse(queue.snapshot())
 
+    def _recover_pair(self, merge):
+        now = business_now().replace(hour=12)
+        older, newer = (now - dt.timedelta(seconds=n) for n in (30, 5))
+        if merge:
+            with patch.object(operational_policy, 'business_now', return_value=now-dt.timedelta(days=1)):
+                operational_policy.save('task', 'reports', dict(operational_policy.load('task', 'reports'),
+                                                               merge_pending=True), 'admin')
+        with (patch.object(queue, 'business_now', return_value=now),
+              patch('app.bootstrap.core.call_task_once', return_value='run') as start,
+              patch.object(queue, 'dispatch_ticks', return_value=[True, True])):
+            self.defer(older)
+            queue.enqueue_scheduled(self.job, newer)
+            # Restart with the receipt still outside the current replay batch.
+            with patch.object(schedule_spool, '_pending', {}), patch.object(schedule_spool, 'recover'):
+                queue._dispatch_loop()
+                start.assert_not_called()
+            queue._dispatch_loop()
+        calls = [call.kwargs['context']['scheduled_time'] for call in start.call_args_list]
+        self.assertEqual(calls, [str(newer)] if merge else [str(older), str(newer)])
+
+    def test_receipt_does_not_block_unrelated_tasks(self):
+        now = business_now()
+        self.defer(now - dt.timedelta(seconds=5))
+        queue.enqueue_scheduled(self.job, now)
+        queue.enqueue('other', 'manual', {}, 'admin')
+        with patch('app.bootstrap.core.call_task_once', return_value='unrelated') as start:
+            queue.dispatch()
+            self.assertEqual([c.args[0] for c in start.call_args_list], ['other'])
+        self.assertEqual(queue.snapshot('reports')[0]['status'], 'pending')
+
+    def test_recover_before_dispatch_preserves_fifo(self):
+        self._recover_pair(False)
+
+    def test_recover_before_dispatch_only_runs_latest_when_merged(self):
+        self._recover_pair(True)
+        self.assertCountEqual([r['status'] for r in queue.snapshot()], ['merged', 'accepted'])
+
+    def test_older_receipt_after_newer_dispatch_requires_review(self):
+        now = business_now()
+        self.defer(now - dt.timedelta(seconds=10))
+        with patch.object(schedule_spool, '_pending', {}), patch('app.bootstrap.core.call_task_once', return_value='run'):
+            queue.enqueue_scheduled(self.job, now)
+            queue.dispatch()
+        schedule_spool.recover(queue._persist_scheduled)
+        self.assertCountEqual([r['status'] for r in queue.snapshot()], ['rejected', 'accepted'])
+
+    def test_outage_before_read_does_not_adopt_later_parameters(self):
+        planned = business_now() - dt.timedelta(seconds=5)
+        self.defer(planned)
+        policy = operational_policy.load('task', 'reports')
+        operational_policy.save('task', 'reports', dict(policy, parameters={'region':'changed'}), 'admin')
+        with patch.object(queue, '_unverified_policy', side_effect=OSError('offline')), self.assertLogs(schedule_spool._log):
+            queue.enqueue_scheduled(self.job, planned)
+        schedule_spool.recover(queue._persist_scheduled)
+        row, = queue.snapshot()
+        self.assertEqual(row['status'], 'rejected')
+        self.assertNotIn('changed', row['context'])
+        self.assertIn('参数', row['message'])
+
+    def test_retry_conflict_blocks_new_direct_calls_but_not_receipt_replay(self):
+        pid = 'reports'
+        policy = operational_policy.load('task', pid)
+        operational_policy.save('task', pid, dict(policy, idempotent=True, retry_enabled=True, retry_limit=1), 'admin')
+        key = 'manual_request_first'
+        admission.manual_request('admin', pid, key, lambda: 'original', direct=True)
+        retry = queue.enqueue(pid, 'retry', dict(retry_attempt=1), 'automatic-retry', delay=60)
+        replay = admission.manual_request('admin', pid, key, self.fail, direct=True)
+        self.assertTrue(replay['replayed'])
+        with self.assertRaises(admission.RetryConflict):
+            admission.manual_request('admin', pid, 'manual_request_second', self.fail, direct=True)
+        queue.cancel(retry)
+        result = admission.manual_request('admin', pid, 'manual_request_second', lambda: 'ok', direct=True)
+        self.assertEqual(result['run_id'], 'ok')
+
+    def test_unconfirmed_cleanup_does_not_starve_new_history(self):
+        first = operations.create_run('cleanup')
+        operations.update_run(first, status='timed_out', state=-9, end_time=operations.now(),
+                              cleanup_pending=True, history_saved=True, process_id=123456)
+        second = operations.create_run('unrelated')
+        operations.update_run(second, status='success', state=0, end_time=operations.now())
+        with (patch.dict(os.environ, {'WFS_MAINTENANCE_BATCH':'1'}),
+              patch('app.bootstrap.process_guard.stopped', return_value=False)):
+            operations.maintenance()
+            operations.maintenance()
+        self.assertTrue(operations.read_run(first)['cleanup_pending'])
+        self.assertTrue(operations.read_run(second)['history_saved'])
+
     def test_outage_before_policy_read_and_duplicate_firing(self):
         planned = business_now()
         self.defer(planned)
@@ -145,6 +232,8 @@ class StabilityTests(unittest.TestCase):
             self.assertTrue(operations.read_run(run)['retry_pending'])
             self.assertEqual(journal.pending(operations._directory, 5)[0]['run_id'],run)
         self.assertFalse(queue.snapshot())
+        with self.assertRaises(admission.RetryConflict):
+            admission.manual_request('admin', pid, 'manual_before_retry', self.fail, direct=True)
         operations.maintenance()
         operations.maintenance()
         self.assertFalse(operations.read_run(run)['retry_pending'])
