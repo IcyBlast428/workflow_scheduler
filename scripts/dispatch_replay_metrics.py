@@ -9,8 +9,24 @@ from app.bootstrap import dispatch_control, runtime_metrics
 from app.bootstrap.dispatch_capacity import COUNTERS
 
 
+if os.name == 'nt':
+    import ctypes
+    from ctypes import wintypes
+
+    class _ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [('size', wintypes.DWORD), ('page_faults', wintypes.DWORD),
+                    ('peak_rss', ctypes.c_size_t), ('rss', ctypes.c_size_t),
+                    ('quota_and_pagefile', ctypes.c_size_t * 6)]
+
+
 def _rss_mib():
     try:
+        if os.name == 'nt':
+            stats = _ProcessMemoryCounters()
+            stats.size = ctypes.sizeof(stats)
+            if ctypes.windll.psapi.GetProcessMemoryInfo(wintypes.HANDLE(-1), ctypes.byref(stats), stats.size):
+                return round(stats.rss / 1048576, 2)
+            return None
         for line in Path('/proc/self/status').read_text(encoding='ascii').splitlines():
             if line.startswith('VmRSS:'):
                 return round(int(line.split()[1]) / 1024, 2)
@@ -28,6 +44,9 @@ class ReplayMetrics(runtime_metrics.Collector):
         # the benchmark itself would introduce linear growth in those readings.
         self.timings = {key: deque(maxlen=runtime_metrics.MAX_SAMPLES) if bounded else array('d') for key in (
             'database:pool_wait', 'queue:dispatch_wait', 'lock:admission', 'lock:journal', 'task:history_save')}
+        self.interval_samples = {}
+        self.interval_reasons = {}
+        self.protected_samples = 0
         self.cpu_samples = 0
         self.cpu_total = 0
         self.peak_cpu = self.peak_memory = None
@@ -64,6 +83,13 @@ class ReplayMetrics(runtime_metrics.Collector):
         # Same cadence and protection checks as execution_requests._dispatch_loop.
         dispatch_control.sample()
         state = dispatch_control.snapshot()
+        interval = state.get('start_interval_ms')
+        reason = state.get('interval_reason')
+        if interval:
+            self.interval_samples[interval] = self.interval_samples.get(interval, 0) + 1
+        if reason:
+            self.interval_reasons[reason] = self.interval_reasons.get(reason, 0) + 1
+        self.protected_samples += int(bool(state.get('resource_reason')))
         if not state['sample_error']:
             self.cpu_samples += 1
             self.cpu_total += state['cpu_percent']
@@ -79,6 +105,8 @@ class ReplayMetrics(runtime_metrics.Collector):
         children = (end.children_user + end.children_system
                     - self.baseline.children_user - self.baseline.children_system)
         return dict(samples=self.cpu_samples, host_cpu_peak_pct=self.peak_cpu,
+                    interval_samples=self.interval_samples, interval_reasons=self.interval_reasons,
+                    protected_samples=self.protected_samples,
                     host_cpu_mean_pct=round(self.cpu_total / self.cpu_samples, 2) if self.cpu_samples else None,
                     host_memory_peak_pct=self.peak_memory,
                     scheduler_rss_initial_mib=self.initial_rss,

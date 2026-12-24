@@ -33,6 +33,12 @@ test('queue shows scheduler capacity, minute totals and missing measurements', a
   await expect(page.getByRole('alert').filter({hasText:'积压预警'})).toContainText('80%');
   await page.getByRole('button',{name:'24 小时已合并 4 次'}).click();
   await expect(page.getByLabel('请求状态',{exact:true})).toHaveValue('merged');
+  Object.assign(report.limits, {interval_mode:'adaptive', adaptive_min_ms:250,
+    max_active:10, interval_reason:'主机负载偏高'});
+  await page.reload();
+  await expect(panel).toContainText('自适应间隔 1000 ms');
+  await expect(panel).toContainText('最短间隔 250 ms · 主机负载偏高');
+  await expect(panel).not.toContainText('1 个已结束的分钟');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
@@ -45,7 +51,13 @@ test('queue settings save, validate, reload and fit a narrow viewport', async ({
   const settings=page.locator('.dispatch-settings');
   await settings.locator('summary').click();
   await expect(settings.getByLabel('全局并发名额')).toHaveValue('4');
-  await settings.getByLabel('全局并发名额').fill('2');
+  await expect(settings.getByLabel('启动间隔模式')).toHaveValue('fixed');
+  await settings.getByLabel('相邻进程启动间隔').fill('750');
+  await settings.getByLabel('启动间隔模式').selectOption('adaptive');
+  await expect(settings.getByLabel('自适应最短间隔')).toHaveValue('250');
+  await expect(settings).toContainText('理论上限 240 次/分');
+  await settings.getByLabel('自适应最短间隔').selectOption('500');
+  await settings.getByLabel('全局并发名额').fill('10');
   await expect(settings.getByLabel('长任务并发上限')).toHaveValue('0');
   await expect(settings.getByLabel('数据盘最低剩余空间')).toHaveValue('0');
   await settings.getByLabel('长任务并发上限').fill('1');
@@ -54,7 +66,17 @@ test('queue settings save, validate, reload and fit a narrow viewport', async ({
   await settings.getByRole('button',{name:'保存排队策略'}).click();
   await expect(settings.getByRole('status').filter({hasText:'排队策略已保存'})).toBeVisible();
   await page.reload();await settings.locator('summary').click();
-  await expect(settings.getByLabel('全局并发名额')).toHaveValue('2');
+  await expect(settings.getByLabel('全局并发名额')).toHaveValue('10');
+  await expect(settings.getByLabel('启动间隔模式')).toHaveValue('adaptive');
+  await expect(settings.getByLabel('自适应最短间隔')).toHaveValue('500');
+  await expect(settings.getByLabel('CPU 高负载阈值')).toHaveValue('85');
+  await expect(settings).toContainText('理论上限 120 次/分');
+  await page.setViewportSize({width:390,height:844});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await settings.getByLabel('自适应最短间隔').selectOption('250');
+  await settings.getByLabel('启动间隔模式').selectOption('fixed');
+  await expect(settings.getByLabel('相邻进程启动间隔')).toHaveValue('750');
+  await settings.getByLabel('相邻进程启动间隔').fill('1000');
   await expect(settings.getByLabel('长任务并发上限')).toHaveValue('1');
   await expect(settings.getByLabel('排队容量使用率')).toHaveValue('90');
   await expect(settings.getByLabel('数据盘最低剩余空间')).toHaveValue('256');
@@ -67,6 +89,10 @@ test('queue settings save, validate, reload and fit a narrow viewport', async ({
   await settings.getByLabel('全局并发名额').fill('4');
   await settings.getByRole('button',{name:'保存排队策略'}).click();
   await page.setViewportSize({width:390,height:844});
+  await expect(settings.getByRole('status').filter({hasText:'排队策略已保存'})).toBeVisible();
+  await page.reload();await settings.locator('summary').click();
+  await expect(settings.getByLabel('启动间隔模式')).toHaveValue('fixed');
+  await expect(settings.getByLabel('相邻进程启动间隔')).toHaveValue('1000');
   await expect(settings.getByRole('button',{name:'保存排队策略'})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   expect(faults).toEqual([]);

@@ -83,7 +83,7 @@ for (const [width, height] of [[1366, 900], [820, 1000], [390, 844]]) {
     await expect(page.locator('.task-row-id').last()).toHaveText(last.id);
     const views = page.getByRole('group', { name: '任务视图' });
     for (const [label, selector, shot] of [
-      ['列表', '.task-table tbody tr', 'list'], ['卡片', '.task-card', 'cards'], ['网格', '.task-grid-item', 'grid'],
+      ['列表', '.task-table tbody tr', 'list'], ['卡片', '.task-card', 'cards'],
     ]) {
       await views.getByRole('button', { name: label, exact: true }).click();
       const rows = page.locator(selector);
@@ -114,13 +114,11 @@ for (const [width, height] of [[1366, 900], [820, 1000], [390, 844]]) {
     const search = page.locator('#taskname');
     await search.fill('第100项');
     await search.press('Enter');
-    const match = page.locator('.task-grid-item');
+    const match = page.locator('.task-card');
     await expect(match).toHaveCount(1);
     await expect(match).toContainText(last.name);
-    await match.getByRole('button', { name: '更多', exact: true }).click();
-    await page.locator('.action-menu').getByRole('button', { name: '近 7 天执行记录' }).click();
-    await expect(page.getByLabel('任务编号', { exact: true })).toHaveValue(last.id);
-
+    await expect(match.locator('.task-actions > button')).toHaveText(['手动执行', '暂停调度', '更多']);
+    await page.goto('/#matrix?tab=recent');
     const tabs = page.getByRole('navigation', { name: '任务执行分栏' });
     await tabs.getByRole('button', { name: '最近结果' }).click();
     const recent = page.locator('.recent-executions');

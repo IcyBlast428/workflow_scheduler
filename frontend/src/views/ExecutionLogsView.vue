@@ -142,6 +142,8 @@ async function remove(key, event) {
 <style scoped>
 .execution-records-panel { overflow: clip; }
 .filter-grid.record-filters {
+  row-gap: 6px;
+  padding-bottom: 6px;
   grid-template-columns: minmax(135px, 1.3fr) minmax(110px, .8fr) repeat(2, minmax(128px, .8fr)) auto;
 }
 .record-filters .input, .record-filters .select { min-width: 0; width: 100%; }
@@ -152,7 +154,7 @@ async function remove(key, event) {
 .record-advanced, .record-updates { grid-area: 1 / 1; }
 .record-advanced summary {
   width: fit-content;
-  padding-block: 8px;
+  padding-block: 6px;
   color: var(--muted-strong);
   cursor: pointer;
   font-size: 13px;

@@ -1,11 +1,16 @@
 """Single scheduler process: admission smoothing plus a final process-start gate."""
+import math
 import threading
 import time
 import shutil
+from app.bootstrap.launch_pacing import AdaptivePacing, STALE_SECONDS, ample_headroom, high_load
 from app.bootstrap.operational_policy import load
 
 _lock=threading.Lock()
 _next_start=0.0
+_last_start = None
+_last_adaptive = False
+_pacing = AdaptivePacing()
 _MAX_LAUNCH_WAIT = 0.1
 _sample_at=0.0
 _high_samples=0
@@ -40,27 +45,60 @@ def _measure():
     return round(cpu,1),memory
 
 
+def _interval(policy, now):
+    if policy.get('interval_mode') == 'adaptive':
+        return _pacing.current(policy, now)
+    return policy['start_interval_ms'], ''
+
+
+def _extend_wait(policy, interval):
+    # An earlier promise still applies after changing modes. Slowdowns apply
+    # to workers already waiting, including a switch back to a long fixed gap.
+    global _next_start
+    if _last_start is not None and (_last_adaptive or policy.get('interval_mode') == 'adaptive'):
+        _next_start = max(_next_start, _last_start + interval / 1000)
+
+
 def sample():
-    """Called once a second by the dispatcher; reuse native Linux/Windows readers."""
-    global _sample_at,_high_samples,_low_samples,_blocked,_cpu,_memory,_error
-    policy=load('dispatch')
+    """Update feedback once per dispatcher tick. Never perform I/O under the gate lock."""
+    global _cpu, _memory, _sample_at, _error, _blocked, _high_samples, _low_samples
     from app.bootstrap.runtime_metrics import capacity_event
-    capacity_event('observe', limits={'start_interval_ms': policy['start_interval_ms'], 'max_active': effective_max(policy)})
+    policy = load('dispatch')
+    adaptive = policy.get('interval_mode') == 'adaptive'
     try:
-        cpu,memory=_measure()
-        with _lock:
-            _cpu,_memory,_sample_at,_error=cpu,memory,time.monotonic(),''
-            # 连续样本加恢复余量形成滞回，避免负载在阈值附近波动时反复开关。
-            high=cpu>=policy['cpu_high'] or memory>=policy['memory_high']
-            low=cpu<policy['cpu_high']-10 and memory<policy['memory_high']-5
-            _high_samples=_high_samples+1 if high else 0
-            _low_samples=_low_samples+1 if low else 0
-            if _high_samples>=3: _blocked=True
-            if _low_samples>=3: _blocked=False
+        cpu, memory = _measure()
+        if not all(math.isfinite(value) and 0 <= value <= 100 for value in (cpu, memory)):
+            raise ValueError('invalid load')
     except Exception:
-        with _lock:
-            _error='负载采样不可用或正在预热'
-            _high_samples=_low_samples=0
+        cpu = memory = None
+    pool_busy = False
+    if adaptive:
+        from app.bootstrap.platform_pool import launch_pressure
+        pool_busy = launch_pressure(time.monotonic())
+    with _lock:
+        now = time.monotonic()
+        if cpu is None:
+            _error = '负载采样不可用或正在预热'
+            _high_samples = _low_samples = 0
+        else:
+            _cpu, _memory, _sample_at, _error = cpu, memory, now, ''
+            high = high_load(policy, cpu, memory)
+            low = ample_headroom(policy, cpu, memory)
+            _high_samples = _high_samples + 1 if high else 0
+            _low_samples = _low_samples + 1 if low else 0
+            if _high_samples >= 3:
+                _blocked = True
+            if _low_samples >= 3:
+                _blocked = False
+        if adaptive:
+            _pacing.observe(policy, now, cpu, memory, blocked=bool(_resource_reason(policy)), pool_busy=pool_busy)
+        interval, explanation = _interval(policy, now)
+        _extend_wait(policy, interval)
+    limits = dict(start_interval_ms=interval, max_active=effective_max(policy))
+    if adaptive:
+        limits.update(interval_mode='adaptive', adaptive_min_ms=policy['adaptive_min_ms'],
+                      interval_reason=explanation)
+    capacity_event('observe', limits=limits)
 
 
 def sample_disk(limit):
@@ -92,7 +130,7 @@ def _resource_reason(policy):
         if _disk_blocked and _disk_limit == policy['disk_min_mb']:
             return '等待数据盘剩余空间连续 3 次达标。'
     if policy['load_protection']:
-        if _error or time.monotonic()-_sample_at>5: return '等待有效的主机负载采样。'
+        if _error or time.monotonic()-_sample_at>STALE_SECONDS: return '等待有效的主机负载采样。'
         if _blocked: return '主机负载持续偏高，暂缓启动；恢复后继续派发。'
     return ''
 
@@ -108,13 +146,21 @@ def reason(policy=None,include_interval=True):
 
 def reserve_launch():
     """在单调时钟上原子占用下一个启动时刻，与执行并发名额分开控制。"""
-    global _next_start
-    policy=load('dispatch')
+    global _next_start, _last_start, _last_adaptive
+    policy = load('dispatch')
     with _lock:
-        if _resource_reason(policy): return False
-        now=time.monotonic()
-        if now<_next_start: return False
-        _next_start=now+policy['start_interval_ms']/1000
+        if _resource_reason(policy):
+            return False
+        now = time.monotonic()
+        interval, _ = _interval(policy, now)
+        # Re-evaluate stale data and policy changes at the final, atomic check.
+        _extend_wait(policy, interval)
+        if now < _next_start:
+            _pacing.demand_at = now
+            return False
+        _last_start = now
+        _last_adaptive = policy.get('interval_mode') == 'adaptive'
+        _next_start = now + interval / 1000
         return True
 
 
@@ -133,7 +179,9 @@ def snapshot():
     policy=load('dispatch')
     from app.bootstrap.global_vars import runnings
     with _lock:
-        value=dict(cpu_percent=_cpu,memory_percent=_memory,sample_error=_error,
+        interval, explanation = _interval(policy, time.monotonic())
+        value=dict(interval_mode=policy.get('interval_mode', 'fixed'), start_interval_ms=interval,
+                   interval_reason=explanation, cpu_percent=_cpu,memory_percent=_memory,sample_error=_error,
                    disk_free_mb=_disk_free_mb if time.monotonic()-_disk_at <= 10 else None,
                    disk_min_mb=policy.get('disk_min_mb', 0), resource_reason=_resource_reason(policy))
     return dict(value,reason=reason(policy),active=runnings.count(),
@@ -144,7 +192,10 @@ def snapshot():
 def _interval_wait():
     """Recheck long waits in slices and sleep only the remainder near a launch."""
     with _lock:
-        return min(_MAX_LAUNCH_WAIT, max(0.0, _next_start - time.monotonic()))
+        now = time.monotonic()
+        if now < _next_start:
+            _pacing.demand_at = now
+        return min(_MAX_LAUNCH_WAIT, max(0.0, _next_start - now))
 
 
 def wait_for_launch(reservation,deadline='',launch=lambda:None):

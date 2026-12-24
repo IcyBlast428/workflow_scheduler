@@ -1,12 +1,12 @@
 <template>
   <div class="gitlab-review-layout">
-    <section class="surface-card gitlab-update-list" aria-label="代码更新列表">
+    <section class="surface-card gitlab-update-list" aria-label="代码差异列表">
       <div class="review-heading"><h3>代码差异</h3><span>{{ filtered.length }} 项</span></div>
       <div class="gitlab-filters">
         <button v-for="choice in filters" :key="choice.id" class="btn" :aria-pressed="filter === choice.id"
           @click="filter = choice.id">{{ choice.label }} {{ state[choice.count] ?? 0 }}</button>
       </div>
-      <input type="search" v-model="query" class="input" aria-label="搜索代码更新" placeholder="分支、任务编号或提交 SHA" />
+      <input type="search" v-model="query" class="input" aria-label="搜索代码差异" placeholder="分支、任务编号或提交 SHA" />
       <div v-if="filtered.length" class="review-items" ref="list">
         <button v-for="item in filtered" :key="item.id" class="gitlab-update-row"
           :aria-pressed="selected?.id === item.id" :class="{ selected: selected?.id === item.id }"

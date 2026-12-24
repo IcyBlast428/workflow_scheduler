@@ -84,9 +84,9 @@ def store():
         yield db
 
 def _read_policy(key):
-    with store() as db:
-        row = db.execute('SELECT payload FROM settings WHERE key=?', (key,)).fetchone()
-    return json.loads(row[0]) if row else None
+    from app.bootstrap.auxiliary_store import read_setting
+    raw = read_setting(key)
+    return json.loads(raw) if raw is not None else None
 
 
 def policy(key, default, *, fresh=False):
@@ -204,16 +204,14 @@ def manual_request(actor, pid, key, submit, *, direct=False):
         closed = maintenance()['enabled']
         with store() as db:
             db.execute('BEGIN')
-            row = db.execute('SELECT pid,status,run_id,message FROM receipts WHERE actor=? AND key=?', (actor, key)).fetchone()
+            from app.bootstrap.receipt_retention import lookup
+            row = lookup(db, actor, key)
             if row:
                 if row[0] != pid:
                     raise RuntimeError('请求编号已用于其他任务。')
                 if row[1] == 'accepted':
                     return dict(run_id=row[2], replayed=True, message='已找到原执行记录')
                 raise RuntimeError(row[3] or '原请求结果待核对，请查看执行记录；不会重复启动。')
-            from app.bootstrap.receipt_retention import EXPIRED_MESSAGE, retired
-            if retired(db, actor, key):
-                raise RuntimeError(EXPIRED_MESSAGE)
             created = str(business_now())
             maintenance_message = '平台处于维护模式，暂不接受新的执行。'
             if direct and not closed:

@@ -9,7 +9,15 @@
               <span class="two-lines">{{ row.name || row.id }}</span>
             </button>
           </h3>
-          <div class="task-card-id mono" :title="row.id">{{ row.id }}</div>
+          <div class="task-card-context">
+            <span class="task-card-id mono" :title="row.id">{{ row.id }}</span>
+            <div v-if="row.group_name" class="task-card-group" :title="row.group_name">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M1.5 4a1 1 0 0 1 1-1h4l1.7 2h5.3a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1Z" />
+              </svg>
+              <span>{{ row.group_name }}</span>
+            </div>
+          </div>
         </div>
         <button type="button" class="task-card-favorite" :disabled="busy" :aria-pressed="favorite"
           :aria-label="`${favorite ? '取消收藏' : '收藏'}任务 ${row.id}`" :title="favorite ? '取消收藏' : '收藏'"
@@ -54,12 +62,6 @@
       </div>
 
       <footer class="task-card-footer">
-        <div v-if="row.group_name" class="task-card-group" :title="row.group_name">
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M1.5 4a1 1 0 0 1 1-1h4l1.7 2h5.3a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1Z" />
-          </svg>
-          <span>{{ row.group_name }}</span>
-        </div>
         <TaskRowActions v-bind="actionProps(row)" v-on="actionListeners" />
       </footer>
     </li>
@@ -96,20 +98,19 @@ const cards = computed(() => props.rows.map(row => {
 .task-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 302px), 1fr));
-  gap: 14px;
+  gap: var(--page-gap);
   margin: 0;
-  padding: 16px var(--panel-padding);
+  padding: var(--page-gap);
   list-style: none;
   background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 .task-card {
-  container: task-card / inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  gap: 14px;
-  padding: 16px;
+  gap: 10px;
+  padding: var(--panel-padding);
   border: 1px solid var(--line);
   border-radius: var(--panel-radius);
   background: var(--panel);
@@ -126,7 +127,7 @@ const cards = computed(() => props.rows.map(row => {
   flex: none; width: 16px; height: 16px; fill: none;
   stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
 }
-.task-card-head, .task-card-footer, .task-card-group, .task-card-tags, .task-card-error {
+.task-card-head, .task-card-context, .task-card-group, .task-card-tags, .task-card-error {
   display: flex; align-items: center; gap: 8px;
 }
 .task-card-head { align-items: flex-start; }
@@ -142,7 +143,9 @@ h3 { font-size: 16px; line-height: 1.4; color: var(--ink-strong); }
 .task-card-id, .task-card-group span, .task-card-tags span {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.task-card-id { color: var(--muted); }
+.task-card-context { color: var(--muted); font-size: 12px; gap: 12px; }
+.task-card-id { min-width: 0; }
+.task-card-group { min-width: 0; max-width: 50%; gap: 5px; }
 .task-card-favorite {
   display: grid; place-items: center; flex: none;
   width: 36px; height: 36px; margin: -2px -4px 0 0;
@@ -156,7 +159,7 @@ h3 { font-size: 16px; line-height: 1.4; color: var(--ink-strong); }
 
 .task-card-facts {
   display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
-  gap: 11px 10px; overflow-wrap: anywhere;
+  gap: 8px 10px; overflow-wrap: anywhere;
 }
 dt { margin-bottom: 3px; color: var(--muted); font-size: 12px; }
 dd { font-size: 13px; line-height: 20px; }
@@ -177,20 +180,14 @@ dd { font-size: 13px; line-height: 20px; }
   color: var(--muted-strong); background: var(--tag-info-bg); font-size: 12px;
 }
 .task-card-tags .remaining-tags { flex: none; }
-.task-card-footer { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
-.task-card-group { min-width: 0; gap: 5px; color: var(--muted); font-size: 12px; }
-.task-card-footer :deep(.task-actions) { flex: none; margin-inline-start: auto; }
-.task-card-footer :deep(.task-actions > .btn) { min-width: 0; min-height: 34px; padding: 6px 10px; font-size: 13px; }
-.task-card-footer :deep(.task-actions > .history-link) { padding-inline: 0; }
+.task-card-footer { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
+.task-card-footer :deep(.task-actions) { gap: 6px; flex-wrap: wrap; }
+.task-card-footer :deep(.task-actions > .btn) { min-width: 0; min-height: 32px; padding: 5px 8px; font-size: 13px; }
+.task-card-footer :deep(.task-actions > [aria-haspopup]) { margin-inline-start: auto; }
 .task-card-footer :deep(.run-once) { color: var(--brand-strong); border-color: transparent; background: var(--accent-soft); }
 .task-card-footer :deep(.run-once:enabled:hover) { border-color: var(--brand); }
-@container task-card (max-width: 268px) {
-  .task-card-footer { flex-wrap: wrap; }
-  .task-card-group { width: 100%; }
-}
 @media (max-width: 600px) {
-  .task-cards { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
-  .task-card { padding: 14px; }
+  .task-cards { grid-template-columns: minmax(0, 1fr); }
   .task-name-link { min-height: 36px; }
   .task-card-favorite { width: 40px; height: 40px; }
   .task-card-footer :deep(.task-actions > .btn) { min-height: 40px; }

@@ -63,6 +63,7 @@ async function openHistory(page, { blockTrial = false, failRefresh = false } = {
   });
   await page.goto('/#matrix?pid=' + pid + '&detail=history');
   const dialog = page.locator('.task-workbench');
+  await dialog.locator('.version-list li').filter({hasText:'candidate-owner'}).getByRole('button',{name:'查看版本'}).click();
   const preview = dialog.getByLabel('发布版本预览');
   await expect(preview).toBeVisible();
   const button = name => dialog.getByRole('button', { name, exact: true });
@@ -72,8 +73,9 @@ async function openHistory(page, { blockTrial = false, failRefresh = false } = {
 test('drafts follow their version, rollback is confirmed and a failed refresh never replays the write', async ({ page }) => {
   const { dialog, preview, button, actions } = await openHistory(page, { failRefresh: true });
   const reason = preview.getByLabel('发布说明', { exact: true });
-  const find = dialog.getByRole('searchbox', { name: '搜索代码版本' });
+  const find = dialog.getByRole('searchbox', { name: '搜索版本' });
   const choose = async query => {
+    await button('返回版本列表').click();
     await find.fill(query);
     await expect(button('查看版本')).toHaveCount(1);
     await button('查看版本').click();

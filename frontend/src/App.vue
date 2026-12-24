@@ -193,7 +193,6 @@
         </div>
         <div v-if="canManage && (view === 'tasks' || hasBackendWarning)" class="top-actions">
           <button v-if="hasBackendWarning" class="btn warning" @click="switchView('systemLogs')">查看平台事件</button>
-          <button v-if="view === 'tasks'" type="button" class="btn primary" @click="switchView('packages')"><span aria-hidden="true">＋</span>接入任务</button>
           <MaintenanceControl v-if="view === 'tasks'" :confirm="requestConfirm" />
         </div>
         <div class="topbar-tools">
@@ -293,7 +292,6 @@
             @select="toggleSelected"
             @detail="detailPid = $event"
             @execution="openActiveExecution"
-            @history="openTaskHistory({pid: $event.id})"
             @action="editTask"
             @pause="pauseTask"
             @call="handleCallTask"
@@ -371,7 +369,9 @@
   <ToastStack ref="toastStack" />
 
   <ConfirmDialog :model-value="confirmState" @resolve="resolveConfirm" />
-  <TaskReleaseDialog v-if="packagePid && (canManage || user.roles.includes('maintainer'))" :pid="packagePid" :allow-operations="canManage" :confirm="requestConfirm" @execution="openExecution" @close="packagePid = ''" @changed="refreshPackageTasks" />
+  <TaskReleaseDialog v-if="packageDialog && canPublish" :pid="packageDialog.pid" :reinstall="packageDialog.reinstall"
+    :allow-operations="canManage" :confirm="requestConfirm" @execution="openExecution"
+    @close="packageDialog = null" @changed="refreshPackageTasks" />
   <TaskDetailDialog
     v-if="detailPid"
     ref="taskDetail"
@@ -380,6 +380,7 @@
     :confirm="requestConfirm"
     :can-manage="canManage"
     @close="detailPid = ''"
+    @reinstall="openReinstall"
     @confirm-restore="confirmRestore"
   />
   <ExecutionDialog
@@ -507,7 +508,7 @@ const view = ref(initialRoute.view);
 const matrixTab = ref(initialRoute.params.get('tab') || 'logs');
 const queueFilter = ref(null);
 let queueValues = {};
-const packagePid = ref('');
+const packageDialog = ref(null);
 // Keep the directory draft when returning from code review, never across sessions.
 const starterDraft = ref({});
 watch(token, () => { starterDraft.value = {}; });
@@ -813,7 +814,7 @@ async function handleLogout() {
   token.value = '';
   workspaceReady.value = false;
   user.roles = [];
-    packagePid.value = '';
+  packageDialog.value = null;
   detailPid.value = '';
   closeExecution();
   scheduleDialog.open = false;
@@ -841,8 +842,15 @@ async function switchView(nextView, params = {}) {
 
 function openPackages(pid) {
   detailPid.value = '';
-  if (pid) packagePid.value = pid;
+  if (pid) packageDialog.value = { pid };
   else switchView('packages');
+}
+async function openReinstall(pid) {
+  if (!pid || !canPublish.value || packageDialog.value) return;
+  const session = token.value;
+  if (!await confirmUnsaved(requestConfirm) || session !== token.value || !canPublish.value) return;
+  detailPid.value = '';
+  packageDialog.value = { pid, reinstall: true };
 }
 async function refreshPackageTasks() {
   await Promise.all([loadTasks(), loadGroups()]);
@@ -1085,7 +1093,7 @@ onUnmounted(() => {
 <style scoped>
 .skip-navigation { position: fixed; inset: 10px auto auto 12px; z-index: 99; transform: translateY(-180%); }
 .skip-navigation:focus { transform: none; }
-.content { scroll-margin-top: 65px; }
+.content { scroll-margin-top: var(--topbar-height); }
 .content:focus { outline: none; }
 .content:focus-visible { outline: 2px solid var(--brand); outline-offset: -3px; }
 #login-error { overflow-wrap: anywhere; }
@@ -1107,10 +1115,18 @@ onUnmounted(() => {
   .dashboard-updated { display: none; }
 }
 .topbar-tools { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: var(--control-height); }
-@media (max-width: 980px) {
+@media (min-width: 601px) and (max-width: 980px) {
+  .topbar { flex-direction: row; align-items: center; }
+  .topbar > .top-actions { justify-content: flex-end; }
+}
+@media (max-width: 600px) {
   .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .topbar > .topbar-tools { grid-column: 2; grid-row: 1; }
   .topbar > .top-actions { grid-column: 1 / -1; grid-row: 2; justify-content: flex-end; }
+  .topbar:has(> .top-actions > .maintenance-control:only-child):not(:has(.maintenance-notice)) {
+    display: flex;
+    flex-direction: row;
+  }
 }
 .asset-recovery{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:1200;width:min(560px,calc(100vw - 32px));box-sizing:border-box;padding:20px;border:1px solid var(--warning,#d4af65);border-radius:12px;background:var(--panel,#171717);color:var(--ink,#fff);box-shadow:var(--shadow);display:grid;gap:12px}.asset-recovery p{margin:0;line-height:1.6}.asset-recovery .btn{justify-self:start}
 </style>

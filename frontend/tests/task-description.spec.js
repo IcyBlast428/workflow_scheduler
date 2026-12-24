@@ -1,5 +1,4 @@
 import { expect, test } from '@playwright/test';
-import { openTaskDetailMore } from './navigation-helpers.js';
 
 const ok = data => ({ json: { code: 20000, data } });
 const original = { text: '汇总每日订单。', source: 'ai', revision: 1, code_version: 'v1', can_edit: true };
@@ -70,7 +69,7 @@ test('an author can review AI text, edit it and reconcile a concurrent update wi
   const authored = '读取已付款订单，按门店汇总后写入日报。';
   await editor.fill(authored);
   description = { ...original, text: '其他作者补充了输出表。', revision: 2, source: 'manual' };
-  await (await openTaskDetailMore(page)).getByRole('button', { name: '刷新详情' }).click();
+  await page.locator('.task-workbench').getByRole('button', { name: '刷新详情' }).click();
   await expect(editor).toHaveValue(authored);
   await section.getByRole('button', { name: '保存说明' }).click();
   await expect(section.getByRole('alert')).toContainText(description.text);

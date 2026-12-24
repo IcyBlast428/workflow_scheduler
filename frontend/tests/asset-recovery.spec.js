@@ -18,7 +18,7 @@ test('resource recovery asks before discarding an edited form',async({page})=>{
 test('all workspace navigation routes load fresh assets',async({page})=>{
  const errors=[];const missing=[];page.on('pageerror',e=>errors.push(e.message));page.on('response',r=>{if(r.url().includes('/static/')&&r.status()>=400)missing.push(r.url());});
  await login(page);
- for(const [label,selector] of [['任务列表','.task-table'],['执行队列','.execution-queue'],['执行矩阵','.matrix-summary'],['执行记录','.execution-records-pane .filter-grid'],['平台事件','#system-log-id'],['任务示例','.task-examples'],['依赖仓库','.repository-settings'],['系统管理','.admin-panel'],['代码更新','.gitlab-workspace'],['数据库连接','.connection-panel'],['总览','.dashboard-resources']]){
+ for(const [label,selector] of [['任务列表','.task-table'],['执行队列','.execution-queue'],['执行矩阵','.matrix-summary'],['执行记录','.execution-records-pane .filter-grid'],['平台事件','#system-log-id'],['任务示例','.task-examples'],['依赖仓库','.repository-settings'],['系统管理','.admin-panel'],['任务更新','.gitlab-workspace'],['数据库连接','.connection-panel'],['总览','.dashboard-resources']]){
   await navigate(page,label);await expect(page.locator(selector)).toBeVisible();
  }
  expect(errors).toEqual([]);expect(missing).toEqual([]);

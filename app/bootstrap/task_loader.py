@@ -62,7 +62,19 @@ def resolve_main_file(task_dir, main_file):
     if not main_file:
         raise ValueError('MAIN_FILE is required')
 
-    task_dir = Path(task_dir).resolve()
+    task_dir = Path(task_dir)
+    # A fully resolved direct entry with its canonical parent already in hand
+    # needs no second walk of the same directory. Retain the general checks
+    # (and their errors) for links, nested files and noncanonical roots.
+    if (task_dir.is_absolute() and isinstance(main_file, str)
+            and re.fullmatch(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.py', main_file)):
+        try:
+            direct = (task_dir / main_file).resolve(strict=True)
+            if direct.parent == task_dir and direct.is_file():
+                return direct
+        except (OSError, RuntimeError):
+            pass
+    task_dir = task_dir.resolve()
     main_path = (task_dir / main_file).resolve()
     try:
         # 防止通过 ../ 跳出任务目录，只允许任务执行自己的目录内文件。
@@ -105,10 +117,8 @@ def iter_task_directories(task_root=TASK_DIR):
             yield group_dir.name, task_dir.name, task_dir
 
 
-def _load_task_config_records():
-    from app.bootstrap.database import GaussDB
-    with GaussDB() as db:
-        return db.execute_query_sql("""SELECT pid, group_name, folder_name, task_name, main_file, enabled,
+def _load_task_config_records(db):
+    return db.execute_query_sql("""SELECT pid, group_name, folder_name, task_name, main_file, enabled,
             max_instances, timeout_seconds, trigger_type, schedule_type, schedule_json,
             trigger_json, updated_at, version, updated_by FROM wfs_task_config ORDER BY updated_at DESC""",return_json=True)
 
@@ -117,9 +127,13 @@ def build_task_pid(group_name, folder_name):
     return '{}__{}'.format(group_name, folder_name)
 
 
-def _record_maps():
+def _record_maps(db=None):
+    if db is None:
+        from app.bootstrap.database import GaussDB
+        with GaussDB() as connection:
+            return _record_maps(connection)
     by_pid = {}
-    for row in _load_task_config_records():
+    for row in _load_task_config_records(db):
         # PID 是任务配置唯一主键，不再按旧的 folder_name 或 group/folder 做兜底匹配。
         pid = row.get('pid')
         if pid and pid not in by_pid:
@@ -154,7 +168,7 @@ def _apply_record(spec, record):
 
 
 def load_task_spec(group_name, folder_name, task_dir, records_by_pid=None, pid_override=None,
-                   *, main_file=None, main_file_options=None, task_name=''):
+                    *, main_file=None, main_file_options=None, task_name='', defer_entry=False):
     task_dir = Path(task_dir)
     if main_file is None:
         main_file = infer_main_file(task_dir).strip()
@@ -207,20 +221,40 @@ def load_task_spec(group_name, folder_name, task_dir, records_by_pid=None, pid_o
     if spec['pid'] and not PID_PATTERN.match(spec['pid']):
         spec['error'] = 'PID must use letters, numbers, hyphen or underscore'
 
-    try:
-        spec['main_file_path'] = resolve_main_file(task_dir, spec.get('main_file'))
-    except Exception as exc:
-        spec['main_file_error'] = str(exc)
-
+    if not defer_entry:
+        _resolve_entry(spec)
     return spec
 
 
-@dataclass(frozen=True)
+def _resolve_entry(spec):
+    try:
+        spec['main_file_path'] = resolve_main_file(spec['task_dir'], spec.get('main_file'))
+    except Exception as exc:
+        spec['main_file_error'] = str(exc)
+        if spec.get('managed') and not spec['error']:
+            spec['error'] = spec['main_file_error']
+
+
+@dataclass
 class _TaskCatalog:
     created: float
     specs: list
     by_pid: dict
     revision: str | None
+    complete: bool = False
+
+    def resolve(self, pid):
+        # Under _cache_lock. Only completed entries escape the lock and those
+        # are never mutated again. List and dispatch share the same snapshot.
+        if self.complete:
+            return
+        rows = self.specs if pid is None else (self.by_pid.get(pid),)
+        for spec in rows:
+            if (spec and spec.get('managed') and spec.get('main_file_path') is None
+                    and not spec.get('main_file_error')):
+                _resolve_entry(spec)
+        if pid is None:
+            self.complete = True
 
 
 _cache = {}
@@ -232,18 +266,21 @@ def invalidate_task_cache():
         _cache.clear()
 
 
-def _task_catalog(task_root, max_age, revision=None):
-    """列表和索引随同一份快照发布、失效。发布后内部数据不再修改，读取方在锁外复制。"""
+def _task_catalog(task_root, max_age, revision=None, *, pid=None):
+    """Share registry, configuration and version checks. Resolve only requested entries."""
     task_root = TASK_DIR if task_root is None else task_root
     key = str(task_root)
     with _cache_lock:
         cached = _cache.get(key)
         if (cached and (revision is None or cached.revision == revision)
                 and time.monotonic() - cached.created < max_age):
+            cached.resolve(pid)
             return cached
         specs = _discover_task_specs(task_root)
         by_pid = _index_task_specs(specs)
-        catalog = _TaskCatalog(time.monotonic(), specs, by_pid, revision)
+        catalog = _TaskCatalog(0, specs, by_pid, revision)
+        catalog.resolve(pid)
+        catalog.created = time.monotonic()
         _cache[key] = catalog
         return catalog
 
@@ -255,15 +292,14 @@ def discover_task_specs(task_root=None, *, max_age=3, revision=None):
 
 def get_task_spec(pid, task_root=None, *, max_age=3):
     """单次派发只复制目标任务，未发布或已删除的任务返回 None。"""
-    spec = _task_catalog(task_root, max_age).by_pid.get(pid)
+    spec = _task_catalog(task_root, max_age, pid=pid).by_pid.get(pid)
     return copy.deepcopy(spec) if spec is not None else None
 
 
 def _discover_task_specs(task_root=TASK_DIR):
-    records_by_pid = _record_maps()
     from app.bootstrap.task_packages import discovery
     # 调度依据版本注册表，不把工作区任意新目录视为已发布任务。
-    return discovery(records_by_pid)
+    return discovery(defer_entry=True)
 
 
 def _index_task_specs(specs):

@@ -113,4 +113,9 @@ onBeforeUnmount(() => {
 }
 .maintenance-panel > .filter-actions, .maintenance-panel > .filter-actions > strong, .maintenance-panel > ul { flex-basis: 100%; }
 .maintenance-details > input { min-width: 0; }
+@media (max-width: 600px) {
+  /* Anchor to the full toolbar so the theme button cannot push the panel off-screen. */
+  .maintenance-control { position: static; }
+  .maintenance-panel { inset-block-start: calc(100% + 4px); inset-inline-end: 12px; }
+}
 </style>

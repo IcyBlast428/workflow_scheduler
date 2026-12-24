@@ -1,11 +1,11 @@
 /* Workspace shell and task table. */
 @media(min-width:981px) {
   .app-shell.nav-expanded { grid-template-columns: 212px minmax(0,1fr); }
-  .nav-expanded .brand { justify-content: flex-start; gap: 11px; padding-inline: 20px; }
+  .nav-expanded .brand { justify-content: flex-start; gap: 10px; padding-inline: 16px; }
   .nav-expanded .brand-copy { display: block; min-width: 0; }
   .nav-expanded .brand h1 { font-size: 16px; overflow-wrap: anywhere; }
   .nav-expanded .brand-copy > span { font-size: 11px; color: var(--muted); letter-spacing: .15px; }
-  .nav-expanded .nav-button { display: flex; align-items: center; justify-content: flex-start; gap: 12px; padding: 10px 16px; }
+  .nav-expanded .nav-button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 8px 14px; }
   .nav-expanded .nav-label { position: static; width: auto; height: auto; clip: auto; overflow: visible; font-size: 14px; }
   .nav-expanded .user-menu-sidebar .user-chip { display: flex; padding: 10px 14px; gap: 10px; min-height: 48px; }
   .nav-expanded .user-menu-sidebar .user-name { flex: 1; text-align: left; font-size: 13px; }
@@ -20,15 +20,15 @@
   .sidebar > .nav { grid-column: 1 / -1; grid-row: 2; }
   .sidebar .mobile-menu { top: 16px; right: 14px; z-index: 2; }
   .sidebar.open .nav { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .sidebar.open .nav-button { display: flex; justify-content: flex-start; gap: 12px; padding: 10px 16px; }
+  .sidebar.open .nav-button { display: flex; justify-content: flex-start; gap: 10px; padding: 8px 14px; }
   .sidebar.open .nav-label { position: static; width: auto; height: auto; clip: auto; overflow: visible; font-size: 14px; }
-  .topbar { padding: 14px 16px; gap: 12px; }
+  .topbar { padding: 8px var(--panel-padding); gap: 8px; }
   .top-actions { gap: 8px 12px; }
 }
 .task-table th:first-child, .task-table .task-name-cell { position: sticky; left: 0; z-index: 1; background: var(--panel); }
 .task-table th:last-child, .task-table .action-cell { position: sticky; right: 0; z-index: 2; background: var(--panel); box-shadow: -7px 0 12px -12px var(--table-edge-shadow); }
 .task-table .task-actions { display: flex; gap: 6px; justify-content: flex-start; flex-wrap: nowrap; }
-.task-table .task-actions > .btn { min-width: 0; min-height: 34px; padding: 6px 10px; white-space: nowrap; font-size: 13px; }
+.task-table .task-actions > .btn { min-width: 0; min-height: 32px; padding: 5px 8px; white-space: nowrap; font-size: 13px; }
 .task-table tbody td { vertical-align: middle; }
 .task-table tbody tr:has(.task-identity > input:checked) { background: var(--accent-soft); }
 .task-table tbody tr { background: var(--panel); }
@@ -54,7 +54,7 @@
   background: var(--panel);
   border-color: var(--brand);
 }
-.task-table thead th, .task-table thead th:first-child, .task-table thead th:last-child { background: var(--table-head); color: var(--muted-strong); font-size: 13px; font-weight: 600; padding-block: 13px; }
+.task-table thead th, .task-table thead th:first-child, .task-table thead th:last-child { background: var(--table-head); color: var(--muted-strong); font-size: 13px; font-weight: 600; padding-block: 9px; }
 .task-name-copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
 .task-table .task-name-link { font-size: 16px; line-height: 24px; }
 .task-table .task-identity { align-items: flex-start; min-height: 0; }
@@ -64,7 +64,7 @@
 .task-name-link { background: none; border: 0; padding: 0; font: inherit; color: var(--ink); font-weight: 600; text-align: left; cursor: pointer; }
 .task-name-link:hover { text-decoration: underline; text-underline-offset: 4px; }
 .task-identity { align-items: center; gap: 7px; }
-.action-menu { position: fixed; z-index: 90; display: grid; gap: 4px; width: 180px; max-height: calc(100dvh - 16px); overflow-y: auto; background-color: var(--panel); padding: 8px; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--menu-shadow); }
+.action-menu { position: fixed; z-index: 90; display: grid; gap: 4px; width: 180px; max-height: calc(100dvh - 16px); overflow-y: auto; background-color: var(--panel); padding: 8px; border: 1px solid var(--line); border-radius: var(--panel-radius); box-shadow: var(--menu-shadow); }
 .action-menu > button { text-align: left; justify-content: flex-start; border-color: transparent; }
 .action-menu > .btn:not(.danger, .warning, .primary):enabled:hover {
   background: var(--brand-soft);
@@ -73,7 +73,7 @@
   box-shadow: none;
 }
 .action-menu > button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
-.nav-tooltip { position: fixed; z-index: 600; pointer-events: none; transform: translateY(-50%); padding: 9px 12px; border-radius: 9px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); box-shadow: var(--tooltip-shadow); font-size: 12px; }
+.nav-tooltip { position: fixed; z-index: 600; pointer-events: none; transform: translateY(-50%); padding: 7px 10px; border-radius: var(--radius); color: var(--ink); background: var(--panel); border: 1px solid var(--line); box-shadow: var(--tooltip-shadow); font-size: 12px; }
 
 @media (prefers-reduced-motion: no-preference) {
   /* Only animate the incoming view. Refreshing data leaves its root mounted. */
@@ -146,7 +146,7 @@
 /* Prioritize task identity and state on narrow screens without duplicating actions. */
 .mobile-task-status{display:none}
 @media(max-width:560px){
-.task-table{min-width:0;width:100%;table-layout:auto}.task-table colgroup,.task-table thead{display:none}.task-table tbody,.task-table tr{display:block}.task-table tbody tr{padding:14px;border-bottom:1px solid var(--line)}.task-table tr>td{display:none}.task-table tr>.task-name-cell,.task-table tr>.action-cell{display:block;position:static;width:auto;max-width:none;padding:0;border:0;box-shadow:none}.task-table .task-name-copy{width:100%}.task-table .task-name-link{white-space:normal}.task-table .action-cell{margin-top:12px}.task-table .mobile-task-status{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.mobile-task-status small{color:var(--muted);overflow-wrap:anywhere}.mobile-task-status small:last-child{flex-basis:100%}.task-table .task-actions{flex-wrap:wrap}
+.task-table{min-width:0;width:100%;table-layout:auto}.task-table colgroup,.task-table thead{display:none}.task-table tbody,.task-table tr{display:block}.task-table tbody tr{padding:var(--panel-padding);border-bottom:1px solid var(--line)}.task-table tr>td{display:none}.task-table tr>.task-name-cell,.task-table tr>.action-cell{display:block;position:static;width:auto;max-width:none;padding:0;border:0;box-shadow:none}.task-table .task-name-copy{width:100%}.task-table .task-name-link{white-space:normal}.task-table .action-cell{margin-top:12px}.task-table .mobile-task-status{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.mobile-task-status small{color:var(--muted);overflow-wrap:anywhere}.mobile-task-status small:last-child{flex-basis:100%}.task-table .task-actions{flex-wrap:wrap}
 }
 
 /* Consistent focus and neutral secondary controls across workspaces. */

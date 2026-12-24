@@ -1,16 +1,16 @@
 import {test,expect} from '@playwright/test';
-import {detailTab, openTaskDetailMore} from './navigation-helpers.js';
+import {detailTab} from './navigation-helpers.js';
 async function login(page,hash='tasks',username='admin'){
  await page.goto('/#'+hash);await page.getByLabel('用户名',{exact:true}).fill(username);await page.getByLabel('密码',{exact:true}).fill('browser-test-password');await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('.app-shell')).toBeVisible();
 }
 const slow=page=>page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'});
 
-test('task grid keeps card content in bounds and batch controls in list view', async ({ page }) => {
+test('task cards keep content in bounds and batch controls in list view', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
-  const longName = '一段会自动换行且显示不全时保留完整提示的任务名称 WorkflowSchedulerGridLayout';
+  const longName = '一段会自动换行且显示不全时保留完整提示的任务名称 WorkflowSchedulerCardLayout';
   const items = Array.from({ length: 11 }, (_, index) => ({
     id: `view-demo-${index}`,
-    name: index === 0 ? longName : `网格示例 ${index}`,
+    name: index === 0 ? longName : `任务示例 ${index}`,
     tags: index === 0 ? ['批处理', '日常'] : [],
     schedule_configured: true,
     schedule_enabled: index === 1 || index === 3,
@@ -31,33 +31,30 @@ test('task grid keeps card content in bounds and batch controls in list view', a
   await selected.check();
   const batchToolbar = page.locator('.batch-toolbar');
   await expect(batchToolbar).toBeVisible();
-  await view.getByRole('button', { name: '网格', exact: true }).click();
-  const grid = page.locator('.task-grid');
-  const cards = grid.locator('.task-grid-item');
+  await view.getByRole('button', { name: '卡片', exact: true }).click();
+  await expect(view.getByRole('button')).toHaveText(['列表', '卡片']);
+  const cards = page.locator('.task-card');
   await expect(cards).toHaveCount(10);
   await expect(page.locator('.list-settings')).toHaveCount(0);
-  await expect(grid.getByRole('checkbox')).toHaveCount(0);
+  await expect(cards.getByRole('checkbox')).toHaveCount(0);
   await expect(batchToolbar).toHaveCount(0);
-  for (const [index, resultTone, scheduleTone, scheduleLabel, resultLabel] of [
-    [0, 'success', 'warning', '未启用', '成功'],
-    [1, 'danger', 'success', '调度已启用', '失败（1）'],
-    [2, 'info', 'danger', '配置错误', '暂无记录'],
-    [3, 'info', 'warning', '已暂停', '已跳过'],
+  for (const [index, resultTone, scheduleTone, scheduleLabel] of [
+    [0, 'success', 'info', '未启用'],
+    [1, 'danger', 'success', '调度已启用'],
+    [2, 'info', 'danger', '配置错误'],
+    [3, 'info', 'info', '已暂停'],
   ]) {
     const card = cards.nth(index);
     await expect(card).toHaveAttribute('data-result', resultTone);
     await expect(card).toHaveAttribute('data-schedule-tone', scheduleTone);
-    await expect(card).toHaveAttribute('title', `调度状态：${scheduleLabel}\n最近结果：${resultLabel}`);
+    await expect(card.locator('.task-card-status')).toHaveText(scheduleLabel);
   }
-  await expect(grid.locator('.task-grid-result')).toHaveCount(0);
-  await expect(grid.locator('.task-grid-state')).toHaveCount(0);
-  await expect(cards.first()).not.toHaveCSS('--task-schedule-accent', 'transparent');
-  await expect(cards.nth(1)).toHaveCSS('--task-schedule-accent', 'transparent');
-  await expect(cards.first().locator('.task-grid-time')).toBeEmpty();
-  await expect(cards.nth(1).locator('.task-grid-time > time')).toHaveText('2026-11-30 18:30:00');
+  await expect(cards.first().locator('.task-card-next')).toHaveText('未安排');
+  await expect(cards.nth(1).locator('.task-card-next time')).toHaveAttribute('title', '2026-11-30 18:30:00');
   await expect(cards.first().locator('.task-name-link')).toHaveAttribute('title', longName);
   await expect(cards.first().getByRole('button', { name: '手动执行', exact: true })).toBeVisible();
-  await expect(cards.nth(1).getByRole('button', { name: '手动执行', exact: true })).toBeVisible();
+  await expect(cards.nth(1).locator('.task-actions > button')).toHaveText(['手动执行','暂停调度','更多']);
+  await expect(cards.getByRole('button', {name:'重装依赖'})).toHaveCount(0);
   await expect(cards.nth(1).getByRole('button', { name: '查看异常', exact: true })).toHaveCount(0);
   await expect(cards.nth(2).getByRole('button', { name: '详情', exact: true })).toHaveCount(0);
   await cards.first().getByRole('button', { name: '更多', exact: true }).click();
@@ -66,51 +63,39 @@ test('task grid keeps card content in bounds and batch controls in list view', a
   await expect(menu.getByRole('button', { name: '最新输出', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
-  const checkSquare = async () => {
-    const { x, y, width, height } = await cards.first().boundingBox();
-    expect(Math.abs(width - height)).toBeLessThanOrEqual(1);
-    expect(width).toBeCloseTo(120, 0);
-    for (const button of await cards.first().locator('.task-actions > button').all()) {
-      const bounds = await button.boundingBox();
-      expect(bounds.x).toBeGreaterThan(x);
-      expect(bounds.x + bounds.width).toBeLessThan(x + width);
-      expect(bounds.y + bounds.height).toBeLessThan(y + height);
-    }
-  };
-  const checkContent = async () => {
+  const checkContent = async expectedActions => {
     const card = cards.first();
     const bounds = await card.boundingBox();
-    const time = await card.locator('.task-grid-time').boundingBox();
-    const name = await card.locator('.task-grid-name').boundingBox();
-    const actions = await card.locator('.task-actions').boundingBox();
-    expect(time.height).toBe(14);
-    expect(time.x - bounds.x).toBeGreaterThanOrEqual(9);
-    expect(name.x).toBe(time.x);
-    expect(name.y).toBeGreaterThanOrEqual(time.y + time.height);
-    expect(name.height).toBe(32);
-    expect(name.width).toBeLessThanOrEqual(time.width);
-    expect(name.y + name.height).toBeLessThan(actions.y);
+    const name = await card.locator('.task-name-link').boundingBox();
+    const actions = card.locator('.task-actions > button');
+    await expect(actions).toHaveText(expectedActions);
+    for (const button of await actions.all()) {
+      const rect = await button.boundingBox();
+      expect(rect.x).toBeGreaterThan(bounds.x);
+      expect(rect.x + rect.width).toBeLessThan(bounds.x + bounds.width);
+      expect(rect.y).toBeGreaterThan(name.y + name.height);
+      expect(rect.y + rect.height).toBeLessThan(bounds.y + bounds.height);
+    }
   };
-  await checkSquare();
-  await checkContent();
+  await checkContent(['手动执行', '更多']);
   await page.getByRole('button', { name: '下一页', exact: true }).click();
   await expect(cards).toHaveCount(1);
-  await checkSquare();
+  await expect(cards.first().locator('.task-card-status')).toHaveText('配置错误');
+  await checkContent(['更多']);
   await expect(batchToolbar).toHaveCount(0);
   await view.getByRole('button', { name: '列表', exact: true }).click();
-  await expect(page.locator('.task-table')).toContainText('网格示例 10');
+  await expect(page.locator('.task-table')).toContainText('任务示例 10');
   await expect(batchToolbar.locator('.selection-count')).toContainText('其他页 1 项');
   await page.getByRole('button', { name: '上一页', exact: true }).click();
   await expect(selected).toBeChecked();
   await expect(page.locator('.task-table')).toHaveClass(/compact/);
 
-  await view.getByRole('button', { name: '网格', exact: true }).click();
+  await view.getByRole('button', { name: '卡片', exact: true }).click();
   await page.reload();
-  await expect(view.getByRole('button', { name: '网格', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(view.getByRole('button', { name: '卡片', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(cards).toHaveCount(10);
   await page.setViewportSize({ width: 390, height: 844 });
-  await checkSquare();
-  await checkContent();
+  await checkContent(['手动执行', '更多']);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
@@ -139,9 +124,19 @@ test('phone task list shows a full task before scrolling and reveals operational
   const services = page.locator('.topbar').getByLabel('执行维护模式');
   const trigger = services.getByRole('button', {name:'维护操作', exact:true});
   await expect(trigger).toBeVisible();
+  const title = page.locator('.topbar h2');
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    const heading = await title.boundingBox(), action = await trigger.boundingBox();
+    expect(Math.abs(heading.y + heading.height / 2 - action.y - action.height / 2)).toBeLessThan(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
   await trigger.click();
   const controls = services.locator('.maintenance-panel');
   await expect(controls).toContainText('执行接收正常');
+  const panel = await controls.boundingBox();
+  expect(panel.x).toBeGreaterThanOrEqual(0);
+  expect(panel.x + panel.width).toBeLessThanOrEqual(390);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await services.getByRole('button', {name:'收起维护', exact:true}).click();
   await expect(controls).toBeHidden();
@@ -322,8 +317,9 @@ test('narrow batch actions keep task rows in place and are reachable by keyboard
 
 test('task detail keeps common tabs visible and restores deep links and unsaved edits',async({page})=>{
  await login(page);await slow(page).locator('.task-name-link').click();const dialog=page.locator('.task-workbench');
- await expect(dialog.getByRole('tab')).toHaveText(['说明与配置','执行与输出','查看代码']);
- await expect(dialog.getByRole('button',{name:'版本历史',exact:true})).toBeHidden();
+ await expect(dialog.getByRole('tab')).toHaveText(['说明与配置','执行与输出','查看代码','版本历史','DDL 与标签','操作记录']);
+ await expect(dialog.getByRole('button',{name:'刷新详情',exact:true})).toBeVisible();
+ await expect(dialog.locator('.detail-toolbar summary')).toHaveCount(0);
  await detailTab(page,'查看代码');await expect(page).toHaveURL(/detail=source/);await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');
  await page.reload();await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');
  await detailTab(page,'说明与配置');await expect(page).toHaveURL(/detail=description/);await page.goBack();await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');
@@ -379,5 +375,5 @@ test('overview shows current resource usage and task counters on a phone', async
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 test('viewer workbench on mobile exposes only permitted groups and no overflow',async({page})=>{
- await page.setViewportSize({width:390,height:844});await login(page,'tasks','browser-viewer');await slow(page).locator('.task-name-link').click();const dialog=page.locator('.task-workbench');await expect(dialog.getByRole('tab')).toHaveText(['说明与配置','执行记录']);await detailTab(page,'执行记录');await expect(dialog.getByRole('tab',{name:'执行记录',exact:true})).toHaveAttribute('aria-selected','true');const more=await openTaskDetailMore(page);await expect(more.getByRole('button')).toHaveText(['刷新详情']);await more.locator('summary').click();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);const bounds=await dialog.boundingBox();expect(bounds.y).toBeGreaterThanOrEqual(0);expect(bounds.y+bounds.height).toBeLessThanOrEqual(844);await page.screenshot({path:'test-results/ui-viewer-mobile.png'});
+ await page.setViewportSize({width:390,height:844});await login(page,'tasks','browser-viewer');await slow(page).locator('.task-name-link').click();const dialog=page.locator('.task-workbench');await expect(dialog.getByRole('tab')).toHaveText(['说明与配置','执行记录']);await detailTab(page,'执行记录');await expect(dialog.getByRole('tab',{name:'执行记录',exact:true})).toHaveAttribute('aria-selected','true');await expect(dialog.getByRole('button',{name:'刷新详情'})).toBeVisible();await expect(dialog.getByRole('button',{name:'重装依赖'})).toHaveCount(0);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);const bounds=await dialog.boundingBox();expect(bounds.y).toBeGreaterThanOrEqual(0);expect(bounds.y+bounds.height).toBeLessThanOrEqual(844);await page.screenshot({path:'test-results/ui-viewer-mobile.png'});
 });

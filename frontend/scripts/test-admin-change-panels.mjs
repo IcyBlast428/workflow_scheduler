@@ -202,7 +202,7 @@ try {
       else delete globalThis[key];
     }
   }
-  console.log('Code Updates shows all task change kinds and respects scoped access; admin sections load independently.');
+  console.log('Task Updates shows all task change kinds and respects scoped access; admin sections load independently.');
   console.log('Recent-result counts default to 10 and persist per account with safe storage fallback.');
 } finally {
   await Promise.all(temporary.map(path => unlink(path)));

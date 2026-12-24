@@ -1,4 +1,4 @@
-import {detailTab, navigate, openTaskDetailMore} from './navigation-helpers.js';
+import {detailTab, navigate} from './navigation-helpers.js';
 import { test,expect } from '@playwright/test';
 async function login(page,route='tasks',user='admin'){
  await page.goto('/#'+route);await page.getByLabel('用户名',{exact:true}).fill(user);await page.getByLabel('密码',{exact:true}).fill('browser-test-password');await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('.app-shell')).toBeVisible();
@@ -6,7 +6,7 @@ async function login(page,route='tasks',user='admin'){
 test('runtime retry requires explicit idempotence and persists parameters',async({page})=>{
  await login(page);await page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'}).locator('.task-name-link').click();
  const dialog = page.getByRole('dialog');
- await expect((await openTaskDetailMore(page)).getByRole('button',{name:'运行策略',exact:true})).toHaveCount(0);
+ await expect(dialog.getByRole('tab',{name:'运行策略',exact:true})).toHaveCount(0);
  const policy = dialog.locator('summary').filter({hasText:'试运行设置与执行请求'});
  const pane = dialog.getByLabel('任务运行策略');
  await detailTab(page, '版本历史');
@@ -80,11 +80,12 @@ test('connection disable and deletion require explicit confirmation',async({page
  await login(page,'connections');await page.getByRole('button',{name:/lifecycle_browser/}).click();await page.getByRole('button',{name:'停用连接',exact:true}).click();await page.locator('.confirm-modal').getByRole('button',{name:'确认操作',exact:true}).click();await expect(page.getByRole('button',{name:'启用连接',exact:true})).toBeVisible();await page.getByLabel('删除连接确认').fill('lifecycle_browser');await page.getByRole('button',{name:'删除已停用连接',exact:true}).click();await page.locator('.confirm-modal').getByRole('button',{name:'确认操作',exact:true}).click();await expect(page.getByLabel('连接标识',{exact:true})).toHaveValue('');
 });
 test('maintainer controls are scoped to assigned tasks',async({page})=>{
- await login(page,'tasks','browser-maintainer');const assigned=page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'});const other=page.locator('.task-table tbody tr').filter({hasText:'acceptance__outputs'});await expect(assigned.getByRole('button',{name:'手动执行',exact:true})).toBeVisible();await expect(other.getByRole('button',{name:'手动执行',exact:true})).toHaveCount(0);await assigned.locator('.task-name-link').click();await detailTab(page,'查看代码');await expect(page.getByRole('tab',{name:'查看代码',exact:true})).toBeVisible();await expect((await openTaskDetailMore(page)).getByRole('button',{name:'连接授权',exact:true})).toHaveCount(0);expect((await page.request.get('/api/admin/users')).status()).toBe(403);
+ await login(page,'tasks','browser-maintainer');const assigned=page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'});const other=page.locator('.task-table tbody tr').filter({hasText:'acceptance__outputs'});await expect(assigned.getByRole('button',{name:'手动执行',exact:true})).toBeVisible();await expect(other.getByRole('button',{name:'手动执行',exact:true})).toHaveCount(0);await assigned.locator('.task-name-link').click();await detailTab(page,'查看代码');await expect(page.getByRole('tab',{name:'查看代码',exact:true})).toBeVisible();await expect(page.getByRole('tab',{name:'连接授权',exact:true})).toHaveCount(0);expect((await page.request.get('/api/admin/users')).status()).toBe(403);
  await page.goto('/#tasks?pid=acceptance__slow&detail=versions');
  await expect(page).toHaveURL(/detail=history/);
- const history = page.getByRole('region', {name:'版本历史', exact:true});
- await expect(history.getByRole('button', {name:'恢复此配置', exact:true}).first()).toBeEnabled();
+ const history = page.getByRole('tabpanel', {name:'版本历史', exact:true});
+ await expect(history.locator('.version-list')).toContainText('调度配置');
+ await expect(history.getByRole('button', {name:'重装依赖'})).toHaveCount(0);
  await expect(history.getByRole('button', {name:'查看版本', exact:true})).toHaveCount(0);
 });
 test('notification and backup evidence are visible in operations workspace',async({page})=>{

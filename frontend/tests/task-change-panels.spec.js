@@ -22,13 +22,13 @@ async function pendingTask(page) {
   return () => reads;
 }
 
-test('pending GitLab changes open from Code Updates instead of the task list footer', async ({ page }) => {
+test('pending GitLab changes open from Task Updates', async ({ page }) => {
   const reads = await pendingTask(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await login(page, 'tasks');
   await expect(page.locator('.task-table')).toBeVisible();
   await expect(page.getByRole('button', { name: '查看连接与检查状态', exact: true })).toHaveCount(0);
-  await page.getByRole('navigation', { name: '工作区导航' }).getByRole('button', { name: '代码更新', exact: true }).click();
+  await page.getByRole('navigation', { name: '工作区导航' }).getByRole('button', { name: '任务更新', exact: true }).click();
   await expect(page).toHaveURL(/#gitlab$/);
   const pending = page.getByRole('region', { name: '待审查任务', exact: true });
   await expect(pending).toContainText('新任务检查');

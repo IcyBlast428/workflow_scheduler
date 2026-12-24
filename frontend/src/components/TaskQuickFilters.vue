@@ -88,9 +88,9 @@ function apply(item) {
 
 <style scoped>
 .quick-row, .quick-options, .saved-list, form, button { display: flex; align-items: center; }
-.quick-row { gap: 8px; padding: 0 var(--panel-padding) 10px; border-bottom: 1px solid var(--line); }
+.quick-row { gap: 8px; padding: 0 var(--panel-padding) 6px; border-bottom: 1px solid var(--line); }
 .quick-options { flex-wrap: wrap; gap: 3px; }
-button:not(.btn) { background: transparent; color: var(--muted-strong); font-size: 13px; border: 0; border-radius: 7px; min-height: 30px; padding: 4px 10px; gap: 6px; }
+button:not(.btn) { background: transparent; color: var(--muted-strong); font-size: 13px; border: 0; border-radius: var(--radius); min-height: 30px; padding: 4px 10px; gap: 6px; }
 button:not(.btn):hover { color: var(--ink-strong); background: var(--row-hover); }
 button:is([aria-pressed=true], [aria-expanded=true]) { color: var(--brand-strong); background: var(--brand-soft); font-weight: 600; }
 i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }

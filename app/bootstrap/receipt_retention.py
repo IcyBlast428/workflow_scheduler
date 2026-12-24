@@ -33,14 +33,45 @@ def _decode(payload):
     return {raw[i:i + 32] for i in range(0, len(raw), 32)}
 
 
+def _contains(db, digest, payload):
+    path = digest.hex()
+    length = 2
+    while payload == _BRANCH:
+        if length >= len(path):
+            raise ValueError('Invalid receipt digest tree')
+        length += 1
+        payload = _bucket(db, path[:length])
+    return digest in _decode(payload)
+
+
 def retired(db, actor, key):
     digest = _digest(actor, key)
-    path = digest.hex()
-    for length in range(2, len(path) + 1):
-        payload = _bucket(db, path[:length])
-        if payload != _BRANCH:
-            return digest in _decode(payload)
-    raise ValueError('Invalid receipt digest tree')
+    return _contains(db, digest, _bucket(db, digest.hex()[:2]))
+
+
+def lookup(db, actor, key):
+    """Read the live receipt and first digest bucket under the same admission lock."""
+    digest = _digest(actor, key)
+    pid, status, run_id, message, bucket = db.execute("""
+        SELECT r.pid,r.status,r.run_id,r.message,s.payload
+        FROM (SELECT 1 AS marker) probe
+        LEFT JOIN receipts r ON r.actor=? AND r.key=?
+        LEFT JOIN settings s ON s.key=?
+    """, (actor, key, _PREFIX + digest.hex()[:2])).fetchone()
+    if status is not None:
+        return pid, status, run_id, message
+    if _contains(db, digest, bucket or ''):
+        raise RuntimeError(EXPIRED_MESSAGE)
+    return None
+
+
+def any_retired(db, actor, keys):
+    """Batch the first level only. A split bucket still uses the full lookup."""
+    digests = [_digest(actor, key) for key in keys]
+    buckets = {_PREFIX + digest.hex()[:2] for digest in digests}
+    marks = ','.join('?' for _ in buckets)
+    roots = dict(db.execute(f'SELECT key,payload FROM settings WHERE key IN ({marks})', tuple(buckets)))
+    return any(_contains(db, digest, roots.get(_PREFIX + digest.hex()[:2], '')) for digest in digests)
 
 
 def _write(db, prefix, payload):

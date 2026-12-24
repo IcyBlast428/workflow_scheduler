@@ -120,8 +120,9 @@ test('time edits invalidate late previews immediately and closing cancels the de
   await time.fill('12:00');
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
   await page.getByRole('button', { name: '放弃修改', exact: true }).click();
-  await expect(dialog).toBeHidden();
+  // Advance the frozen clock for Vue's leave transition and the pending debounce.
   await page.clock.runFor(350);
+  await expect(dialog).toBeHidden();
   expect(times).toEqual(['10:00', '11:00']);
 });
 
@@ -169,15 +170,15 @@ test('rule validation, preset switching, mobile navigation and disabled previews
   await panel.getByRole('button', { name: '查看全部 8 次' }).click();
   await expect(panel.locator('.preview-time')).toHaveCount(8);
   await page.setViewportSize({ width: 320, height: 568 });
-  await dialog.getByRole('button', { name: '执行预览', exact: true }).click();
-  await expect(panel).toBeFocused();
+  await expect(dialog.getByRole('button', {name:/^(任务设置|调度规则|执行预览)$/})).toHaveCount(0);
+  await panel.locator('.preview-time').first().scrollIntoViewIfNeeded();
   await expect(panel.locator('.preview-time').first()).toBeInViewport();
-  await dialog.getByRole('button', { name: '调度规则', exact: true }).click();
-  await expect(dialog.locator('.schedule-editor')).toBeFocused();
+  await dialog.locator('.rule-heading').scrollIntoViewIfNeeded();
+  await expect(dialog.locator('.rule-heading')).toBeInViewport();
   await expect(save).toBeInViewport();
   const layout = dialog.locator('.schedule-layout');
   expect(await layout.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({ path: 'test-results/schedule-mobile.png' });
-  await dialog.getByRole('button', { name: '任务设置', exact: true }).click();
+  await dialog.locator('#task-name').scrollIntoViewIfNeeded();
   await expect(dialog.locator('#task-name')).toBeInViewport();
 });

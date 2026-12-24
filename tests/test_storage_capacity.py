@@ -170,4 +170,9 @@ class StorageCapacityTests(unittest.TestCase):
             self.assertEqual(receipts.run(7), 2)
         with admission.store() as db:
             self.assertTrue(all(receipts.retired(db, 'actor', key) for key in keys))
+            self.assertTrue(receipts.any_retired(db, 'actor', ['never-used', *keys]))
+            self.assertFalse(receipts.any_retired(db, 'other', keys))
+            self.assertIsNone(receipts.lookup(db, 'other', keys[0]))
+            with self.assertRaisesRegex(RuntimeError, '已过保留期'):
+                receipts.lookup(db, 'actor', keys[0])
             self.assertEqual(db.execute('SELECT COUNT(*) FROM receipts').fetchone()[0], 0)

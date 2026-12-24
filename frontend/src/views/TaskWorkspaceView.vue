@@ -12,7 +12,7 @@
       </li></ul>
     </details>
     <div ref="resultStart" class="result-start" tabindex="-1" role="group" :aria-label="'任务结果，第 ' + tasks.params.currentPage + ' 页'"></div>
-    <div class="list-control-lane" :class="{ 'is-grid': view === 'grid', 'is-selecting': selecting }">
+    <div class="list-control-lane" :class="{ 'is-selecting': selecting }">
       <div class="task-view-switch" role="group" aria-label="任务视图" :inert="narrow && selecting">
         <button ref="listViewButton" type="button" :aria-pressed="view === 'list'" @click="view = 'list'">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h10" /></svg>
@@ -21,10 +21,6 @@
         <button type="button" :aria-pressed="view === 'cards'" @click="view = 'cards'">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4.5 6h7m-7 3h4"/></svg>
           卡片
-        </button>
-        <button type="button" :aria-pressed="view === 'grid'" @click="view = 'grid'">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="4" height="4" rx=".6" /><rect x="10" y="2" width="4" height="4" rx=".6" /><rect x="2" y="10" width="4" height="4" rx=".6" /><rect x="10" y="10" width="4" height="4" rx=".6" /></svg>
-          网格
         </button>
       </div>
       <span v-if="tasks.loaded && !selecting" class="result-count">{{ tasks.total }} 个任务</span>
@@ -104,7 +100,6 @@
       @favorite="$emit('favorite', $event)"
       @select="$emit('select', $event)"
       @selection="$emit('selection', $event)"
-      @history="$emit('history', $event)"
       @tag="$emit('filter', 'tag', $event)"
       @detail="$emit('detail', $event.id)"
       @execution="$emit('execution', $event)"
@@ -115,7 +110,6 @@
     />
     <Pagination
       ref="pager" label="任务分页"
-      :class="{ 'task-pagination-grid': view === 'grid' }"
       :busy="tasks.loading"
       :page="tasks.params.currentPage"
       :page-size="tasks.params.pagesize"
@@ -156,7 +150,6 @@ const emit = defineEmits([
   'page-size',
   'batch',
   'selection',
-  'history',
   'restore-list',
   'retry',
   'filter',
@@ -182,7 +175,7 @@ watch(preferenceKey, key => {
   const saved = readPreference(key, {});
   tablePreferences.value = {
     density: saved.density === 'compact' ? 'compact' : 'standard',
-    view: ['grid', 'cards'].includes(saved.view) ? saved.view : 'list',
+    view: saved.view === 'cards' ? 'cards' : 'list',
     columns: optionalColumns.filter(({ key }) => key === 'recent' && !saved.recentConfigured ||
       Array.isArray(saved.columns) && saved.columns.includes(key)).map(option => option.key),
   };
@@ -244,7 +237,7 @@ const hasFilters = computed(() => props.onlyFavorites ||
 .batch-failures button, .return-selection { border: 0; background: transparent; color: inherit; padding: 0; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .return-selection { margin-left: auto; font-size: 13px; color: var(--brand-strong); min-height: 36px; }
 .result-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-.result-start { height: 0; scroll-margin-top: 65px; outline: none; }
+.result-start { height: 0; scroll-margin-top: var(--topbar-height); outline: none; }
 .result-start:focus-visible + .list-control-lane { box-shadow: inset 0 -2px var(--brand); }
 .page-link {
   display: inline-flex;
@@ -268,23 +261,20 @@ const hasFilters = computed(() => props.onlyFavorites ||
   flex-wrap: wrap;
   align-items: center;
   gap: 0 16px;
-  min-height: 58px;
-  padding-inline: 20px;
+  min-height: 48px;
+  padding-inline: var(--panel-padding);
   position: sticky;
-  top: 65px;
+  top: var(--topbar-height);
   z-index: 4;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
-.list-control-lane.is-grid { min-height: 50px; }
 .list-settings, .batch-toolbar { flex: 1; min-width: 0; }
 .list-view-toolbar { padding-block: 4px; }
 .list-view-toolbar .filter-actions { justify-content: flex-end; gap: 16px; }
 .list-view-toolbar :deep(.column-options) { inset-inline: auto 0; }
 .batch-toolbar { justify-content: space-between; gap: 6px 12px; padding: 4px 0; border-bottom: 0; }
 .selection-count strong { color: var(--brand-strong); }
-.task-pagination-grid { padding-block: 7px; }
-.task-pagination-grid :deep(.pagination-controls > :is(.btn, .select)) { min-height: 32px; padding-block: 4px; }
 .task-view-switch {
   display: inline-flex;
   flex: none;
@@ -302,7 +292,7 @@ const hasFilters = computed(() => props.onlyFavorites ||
   min-height: 28px;
   padding: 3px 9px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 3px;
   background: transparent;
   color: var(--muted-strong);
   font-size: 13px;
@@ -383,7 +373,7 @@ const hasFilters = computed(() => props.onlyFavorites ||
     font-size: 13px;
     cursor: pointer;
   }
-  .list-control-lane, .list-control-lane.is-grid { min-height: 50px; padding-inline: 14px; }
+  .list-control-lane { min-height: 50px; }
   .list-settings > summary { padding-inline: 0; text-align: right; }
   .list-control-lane { gap: 0 8px; }
   .list-settings { min-width: 72px; }
@@ -393,12 +383,11 @@ const hasFilters = computed(() => props.onlyFavorites ||
   .task-view-switch > button { min-height: 32px; }
   .selection-count { white-space: normal; }
   .return-selection { font-size: 12px; }
-  .task-pagination-grid :deep(.pagination-controls > :is(.btn, .select)) { min-height: 36px; }
   /* Keep the open or closed settings row in layout while its batch actions take over. */
   .is-selecting > :is(.task-view-switch, .list-settings) { visibility: hidden; }
   .batch-toolbar {
     position: absolute;
-    inset-inline: 14px;
+    inset-inline: var(--panel-padding);
     gap: 8px;
     padding-block: 4px;
   }

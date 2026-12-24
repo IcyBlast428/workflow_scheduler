@@ -97,6 +97,24 @@ class RunningState:
         with self._lock:
             return len(self._long)
 
+    def _group_reason(self, group, capacity):
+        if capacity and sum(name == group for name in self._groups.values()) >= capacity:
+            return f'任务分组 {group} 的并发名额已满，本次计划跳过。'
+        return ''
+
+    def group_wait_reason(self, group, capacity, pids, max_active):
+        """A prediction must not block a claim that may itself be reading policy."""
+        if not self._lock.acquire(blocking=False):
+            return ''
+        try:
+            if (len(self._reservations) >= max_active
+                    or any(pid in pids for pid in self._cleanup.values())
+                    or any(pid in pids for item in self._reservations for pid in item)):
+                return ''
+            return self._group_reason(group, capacity)
+        finally:
+            self._lock.release()
+
     def _capacity_limit_reason(self, pid, limit, group_name, long_task):
         from app.bootstrap.dispatch_control import effective_max
         from app.bootstrap.operational_policy import load, quota
@@ -111,9 +129,7 @@ class RunningState:
         if sum(pid in item for item in self._reservations) >= limit:
             return '此任务的并发名额已满，本次调度跳过。'
         if group_name:
-            capacity = quota(group_name)
-            if capacity and sum(group == group_name for group in self._groups.values()) >= capacity:
-                return f'任务分组 {group_name} 的并发名额已满，本次计划跳过。'
+            return self._group_reason(group_name, quota(group_name))
         return ''
 
     def claim(self, pid, limit=1, group_name='', *, long_task=False):

@@ -117,7 +117,8 @@ def example_package():
     prefix = _starter_prefix(*g.starter_parts) if hasattr(g, 'starter_parts') else ''
     root = Path(__file__).resolve().parents[2] / 'examples/tasks' / examples[kind]
     result = io.BytesIO()
-    with zipfile.ZipFile(result, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+    # Extracted examples can have a 1980 timestamp that falls in 1979 in local time.
+    with zipfile.ZipFile(result, 'w', compression=zipfile.ZIP_DEFLATED, strict_timestamps=False) as archive:
         for path in sorted(root.rglob('*')):
             if path.is_file() and (not path.is_symlink()) and ('__pycache__' not in path.parts) and (path.name != '.wfs-task.json'):
                 name = prefix + path.relative_to(root).as_posix()

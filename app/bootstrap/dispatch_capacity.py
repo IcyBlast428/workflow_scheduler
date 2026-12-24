@@ -76,6 +76,12 @@ def aggregate(payloads, now):
                     interval = policy['start_interval_ms']
                     limits = dict(max_active=policy['max_active'], start_interval_ms=interval,
                                   starts_per_minute=round(60000 / interval, 2))
+                    if (policy.get('interval_mode') == 'adaptive'
+                            and type(policy.get('adaptive_min_ms')) is int
+                            and 0 < policy['adaptive_min_ms'] <= interval):
+                        limits['interval_mode'] = 'adaptive'
+                        limits['adaptive_min_ms'] = policy.get('adaptive_min_ms')
+                        limits['interval_reason'] = str(policy.get('interval_reason') or '')[:80]
     totals = {k: sum(row[k] for row in rows.values()) for k in COUNTERS}
     all_delays = [d for row in rows.values() for d in row['delays']]
     for row in rows.values():

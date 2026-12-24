@@ -55,12 +55,12 @@
         <ol>
           <li><div><strong>解压到仓库根目录</strong><p>ZIP 已包含任务根目录，无需再创建同名文件夹。</p></div></li>
           <li><div><strong>提交并合并任务代码</strong><p>将解压后的文件合并到目标分支。平台会自动生成任务标识。</p></div></li>
-          <li><div><strong>在代码更新中审查</strong><p>点击“立即检查”，核对入口和差异，准备依赖后试运行。</p></div></li>
+          <li><div><strong>在任务更新中审查</strong><p>点击“立即检查”，核对入口和差异，准备依赖后试运行。</p></div></li>
         </ol>
         <p class="expectation" :class="{ caution: chosen.warning }">{{ chosen.expect }}</p>
-        <p v-if="config && !config.enabled" class="hint">仓库检查尚未启用，可先下载模板，再到代码更新中配置。</p>
+        <p v-if="config && !config.enabled" class="hint">仓库检查尚未启用，可先下载模板，再到任务更新中配置。</p>
         <p v-if="downloaded" class="downloaded" role="status">已请求下载 {{ downloaded }}。请完成合并后再检查，平台尚未创建任务。</p>
-        <button class="btn next" type="button" :disabled="busy || !valid" @click="emit('review', directory)">到代码更新定位目录 <span aria-hidden="true">→</span></button>
+        <button class="btn next" type="button" :disabled="busy || !valid" @click="emit('review', directory)">到任务更新定位目录 <span aria-hidden="true">→</span></button>
       </div>
     </div>
   </section>

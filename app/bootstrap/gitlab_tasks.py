@@ -132,7 +132,7 @@ def changes():
     if not config['enabled']:
         return dict(enabled=False, items=[], error='', checked_at=None, complete=False)
     if not inventory:
-        error = error or '请先在代码更新页完成 GitLab 检查。'
+        error = error or '请先在任务更新页完成 GitLab 检查。'
     if snapshot.get('checked_at') and time.time() - snapshot['checked_at'] > max(900, config['interval'] * 3):
         complete, error = False, 'GitLab 检查结果已过期，请重新检查。'
     managed = packages.registry()

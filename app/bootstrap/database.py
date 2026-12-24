@@ -156,15 +156,16 @@ class GaussDB:
                 return pyodbc.connect(connection_string, autocommit=True, timeout=options['connect_timeout'])
         if pooled:
             from app.bootstrap.platform_pool import acquire
-            self._lease = acquire([driver, config], connect, options)
+            self._lease = acquire([driver, config], connect, options, timeout_ms=timeout * 1000)
             self.conn = self._lease.raw
         else:
             self.conn = connect()
         try:
             self.conn.autocommit = True
             self.cursor = self.conn.cursor()
-            # 会话设置可能被上一次借用改变；每次借出都恢复 schema 和查询超时。
-            self.cursor.execute(f'SET statement_timeout = {timeout * 1000}')
+            # Pool checkout already reset the timeout while testing liveness.
+            if not pooled:
+                self.cursor.execute(f'SET statement_timeout = {timeout * 1000}')
             self.cursor.execute(f'SET search_path TO {schema}')
         except BaseException:
             self.close(broken=True)

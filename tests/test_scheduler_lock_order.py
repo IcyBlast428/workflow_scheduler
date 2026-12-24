@@ -29,7 +29,9 @@ class SchedulerLockOrderTests(unittest.TestCase):
             return 'one-run'
 
         db = Mock()
-        db.execute.return_value.fetchone.return_value = None
+        # The lookup has a one-row anchor even when neither the live receipt
+        # nor its digest bucket exists. Keep the actual lookup on this path.
+        db.execute.return_value.fetchone.return_value = (None,) * 5
         with (
             patch.object(core, '_configuration_lock', ConfigurationLock()),
             patch.object(admission, 'store', return_value=nullcontext(db)),

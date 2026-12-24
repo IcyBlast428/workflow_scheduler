@@ -27,6 +27,154 @@ class QueueTests(unittest.TestCase):
     def job(self,pid='task',grace=600):
         return SimpleNamespace(id=pid,func=core.execute_py,args=[str(self.root/'main.py'),pid,pid,'',0,'group','folder','',1],
                                kwargs={'limits':{'_schedule_revision':3}},misfire_grace_time=grace)
+    def saturated(self, names):
+        from app.bootstrap import global_vars
+        state = RunningState()
+        self.enterContext(patch.object(global_vars, 'runnings', state))
+        self.enterContext(patch.object(core, 'runnings', state))
+        self.configure(max_active=3)
+        policy.save('groups', '', {**policy.load('groups'), 'quotas': {'group': 1}}, 'admin')
+        hold = state.claim('keeper', 1, 'group')
+        self.assertIsNotNone(hold)
+        specs = {pid: dict(pid=pid, group_name='group', schedule_enabled=True,
+                           config_record={'version': 3}) for pid in names}
+        self.enterContext(patch.object(core, 'get_task_spec', side_effect=lambda pid, root: dict(specs[pid])))
+        planned = business_now() - dt.timedelta(seconds=2)
+        keys = {}
+        for i, pid in enumerate(names):
+            job = self.job(pid)
+            if pid == 'free':
+                job.args[5] = 'other'
+            keys[pid] = queue.enqueue_scheduled(job, planned + dt.timedelta(milliseconds=i))
+        return state, hold, specs, keys
+
+    def test_saturated_group_defers_in_order_without_receipts_and_resumes_normally(self):
+        names = ['first', 'second', 'third', 'fourth', 'free']
+        state, hold, _, keys = self.saturated(names)
+        expiry = {r['id']: r['expires_at'] for r in queue.snapshot()}
+        real = core.call_task_once
+        attempts = []
+
+        def start(pid, **kwargs):
+            attempts.append(pid)
+            if pid == 'free':
+                return 'other-run'
+            return real(pid, **kwargs)
+
+        with patch.object(core, 'call_task_once', side_effect=start):
+            queue.dispatch(sweep=False)
+        self.assertEqual(attempts, ['first', 'free'])
+        rows = {row['pid']: row for row in queue.snapshot()}
+        self.assertEqual(rows['free']['status'], 'accepted')
+        waits = [rows[pid] for pid in names[:-1]]
+        self.assertEqual([r['due_at'] for r in waits], sorted({r['due_at'] for r in waits}))
+        for row in waits:
+            self.assertEqual(row['status'], 'pending')
+            self.assertEqual(row['expires_at'], expiry[row['id']])
+            self.assertIn('分组 group 的并发名额已满，等待名额', row['message'])
+        with admission.store() as db:
+            self.assertEqual(db.execute('SELECT key FROM receipts').fetchall(), [(keys['free'],)])
+        state.remove(hold)
+        future = business_now() + dt.timedelta(seconds=2)
+        with (patch.object(queue, 'business_now', return_value=future),
+              patch.object(core, 'call_task_once', side_effect=lambda pid, **kwargs: 'run-' + pid) as resumed):
+            queue.dispatch(sweep=False)
+            queue.dispatch(sweep=False)
+        self.assertEqual([call.args[0] for call in resumed.call_args_list], names[:-1])
+        self.assertEqual({r['status'] for r in queue.snapshot()}, {'accepted'})
+
+    def test_group_wait_does_not_hide_disabled_changed_live_or_retired_receipts(self):
+        from app.bootstrap import receipt_retention
+        _, _, specs, keys = self.saturated(['first', 'paused', 'changed', 'again', 'old', 'normal'])
+        specs['paused']['schedule_enabled'] = False
+        specs['changed']['config_record']['version'] = 4
+        with admission.store() as db:
+            db.execute('BEGIN')
+            db.execute('INSERT INTO receipts VALUES(?,?,?,?,?,?,?)',
+                       ('scheduler', keys['again'], 'again', 'accepted', 'prior', None, str(business_now())))
+            digest = receipt_retention._digest('scheduler', keys['old'])
+            receipt_retention._merge(db, digest.hex()[:2], {digest})
+        with patch.object(core, 'create_run') as start:
+            queue.dispatch(sweep=False)
+            start.assert_not_called()
+        rows = {r['pid']: r for r in queue.snapshot()}
+        self.assertEqual([rows[pid]['status'] for pid in keys],
+                         ['pending', 'cancelled', 'cancelled', 'accepted', 'unknown', 'pending'])
+        self.assertEqual(rows['again']['run_id'], 'prior')
+        self.assertEqual(rows['old']['message'], receipt_retention.EXPIRED_MESSAGE)
+
+    def test_group_wait_rechecks_capacity_after_pinned_release_validation(self):
+        state, hold, _, keys = self.saturated(['one', 'two', 'three'])
+        version = 'a' * 32
+        with admission.store() as db:
+            for key in list(keys.values())[1:]:
+                ctx = json.loads(db.execute('SELECT payload FROM work_requests WHERE id=?', (key,)).fetchone()[0])
+                ctx['version'] = version
+                db.execute('UPDATE work_requests SET payload=? WHERE id=?', (json.dumps(ctx), key))
+        def release_slot(pairs):
+            state.remove(hold)
+            return {pair: dict(status='applied', version=version, main_file='main.py', python='python')
+                    for pair in pairs}
+        real = core.call_task_once
+        def start(pid, **kwargs):
+            return real(pid, **kwargs) if pid == 'one' else 'run-' + pid
+        with (patch('app.bootstrap.task_packages.release_records', side_effect=release_slot) as releases,
+              patch.object(core, 'call_task_once', side_effect=start)):
+            queue.dispatch(sweep=False)
+        releases.assert_called_once_with([('two', version), ('three', version)])
+        self.assertEqual({r['pid']: r['status'] for r in queue.snapshot()},
+                         {'one': 'pending', 'two': 'accepted', 'three': 'accepted'})
+
+    def test_group_wait_validates_pinned_releases_and_does_not_hide_a_bad_version(self):
+        _, _, _, keys = self.saturated(['first', 'second', 'third', 'bad'])
+        version = 'b' * 32
+        with admission.store() as db:
+            for key in list(keys.values())[1:]:
+                ctx = json.loads(db.execute('SELECT payload FROM work_requests WHERE id=?', (key,)).fetchone()[0])
+                ctx['version'] = version
+                db.execute('UPDATE work_requests SET payload=? WHERE id=?', (json.dumps(ctx), key))
+        releases = {(pid, version): dict(version=version, main_file='main.py', python='python',
+                                         status='failed' if pid == 'bad' else 'applied')
+                    for pid in ('second', 'third', 'bad')}
+        with (patch('app.bootstrap.task_packages.release_records', return_value=releases),
+              patch('app.bootstrap.task_packages.release', side_effect=lambda pid, ver: releases[pid, ver]),
+              patch.object(queue, '_claim', wraps=queue._claim) as claims):
+            queue.dispatch(sweep=False)
+        self.assertEqual([call.args[2] for call in claims.call_args_list], ['first', 'bad'])
+        rows = {r['pid']: r for r in queue.snapshot()}
+        self.assertEqual(rows['bad']['status'], 'unknown')
+        self.assertIn('尚未检查通过', rows['bad']['message'])
+        self.assertEqual([rows[pid]['status'] for pid in list(keys)[:3]], ['pending'] * 3)
+
+    def test_group_wait_leaves_merge_and_failure_checks_on_normal_path(self):
+        for pid, option in [('merge', 'merge_pending'), ('guarded', 'failure_pause'), ('long', 'long_task')]:
+            policy.save('task', pid, {**policy.load('task', pid), option: True}, 'admin')
+        names = ['first', 'guarded', 'long', 'merge', 'last']
+        self.saturated(names)
+        with patch.object(queue, '_claim', wraps=queue._claim) as claims:
+            queue.dispatch(sweep=False)
+        self.assertEqual([call.args[2] for call in claims.call_args_list], names)
+        self.assertEqual({row['status'] for row in queue.snapshot()}, {'pending'})
+
+    def test_group_wait_rolls_back_on_failure_without_an_ambiguous_claim(self):
+        from app.bootstrap.auxiliary_store import Store
+        self.saturated(['first', 'second', 'third'])
+        execute = Store._run
+
+        def interrupted(store, sql, params=()):
+            result = execute(store, sql, params)
+            if 'SET due_at=CASE' in sql:
+                raise RuntimeError('batch interrupted')
+            return result
+        with (patch.object(queue, '_dispatch_failed', False), patch.object(Store, '_run', interrupted),
+              self.assertRaisesRegex(RuntimeError, 'batch interrupted')):
+            queue.dispatch(sweep=False)
+        rows = {row['pid']: row for row in queue.snapshot()}
+        self.assertEqual({r['status'] for r in rows.values()}, {'pending'})
+        self.assertTrue(all(rows[p]['due_at'] < rows[p]['created_at'] for p in ('second', 'third')))
+        with admission.store() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM receipts').fetchone()[0], 0)
+
     def test_retention_prunes_terminal_requests_once_per_minute_and_protects_unknown(self):
         old = str(business_now() - dt.timedelta(days=8))
         def insert(key, status):

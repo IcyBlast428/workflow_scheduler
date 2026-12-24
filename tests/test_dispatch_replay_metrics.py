@@ -18,7 +18,10 @@ class DispatchReplayTests(unittest.TestCase):
         options = benchmark.parse_args('--scenario peak --catalog 1000 --plans 1000 --expiry 600 --strict'.split())
         self.assertEqual((options.waves, options.plans, options.expiry), (1, 1000, 600))
         self.assertTrue(options.strict)
-        for args in ('--plans 1001 --catalog 1001', '--plans 151', '--interval-ms 99',
+        self.assertEqual((options.interval_mode, options.adaptive_min_ms), ('fixed', 250))
+        tuned = benchmark.parse_args('--interval-mode adaptive --adaptive-min-ms 100'.split())
+        self.assertEqual((tuned.interval_mode, tuned.adaptive_min_ms), ('adaptive', 100))
+        for args in ('--interval-mode off', '--adaptive-min-ms 50', '--plans 1001 --catalog 1001', '--plans 151', '--interval-ms 99',
                      '--concurrency 21', '--duration nan', '--scenario stagger --spread 60 --expiry 60'):
             with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 benchmark.parse_args(args.split())
@@ -44,9 +47,10 @@ class DispatchReplayTests(unittest.TestCase):
         collector = metrics.ReplayMetrics('unused')
         cpu = [SimpleNamespace(user=1, system=0, children_user=1, children_system=1),
                SimpleNamespace(user=2, system=1, children_user=3, children_system=2)]
-        readings = [{'sample_error': 'warming up'},
-                    {'sample_error': '', 'cpu_percent': 40, 'memory_percent': 20},
-                    {'sample_error': '', 'cpu_percent': 20, 'memory_percent': 25}]
+        readings = [{'sample_error': 'warming up', 'start_interval_ms': 1000,
+                     'interval_reason': '预热', 'resource_reason': '暂缓'},
+                    {'sample_error': '', 'start_interval_ms': 500, 'cpu_percent': 40, 'memory_percent': 20},
+                    {'sample_error': '', 'start_interval_ms': 500, 'cpu_percent': 20, 'memory_percent': 25}]
         with (patch.object(metrics, '_rss_mib', side_effect=[70, 75, 90, 85, 80]),
               patch.object(metrics.dispatch_control, 'sample') as sample,
               patch.object(metrics.dispatch_control, 'snapshot', side_effect=readings),
@@ -58,6 +62,9 @@ class DispatchReplayTests(unittest.TestCase):
             report = collector.finish()
         self.assertEqual(sample.call_count, 3)
         self.assertEqual(report['samples'], 2)
+        self.assertEqual(report['interval_samples'], {1000: 1, 500: 2})
+        self.assertEqual(report['interval_reasons'], {'预热': 1})
+        self.assertEqual(report['protected_samples'], 1)
         self.assertEqual(report['host_cpu_mean_pct'], 30)
         self.assertEqual(report['host_cpu_peak_pct'], 40)
         self.assertEqual(report['host_memory_peak_pct'], 25)

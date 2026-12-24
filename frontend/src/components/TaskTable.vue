@@ -1,29 +1,6 @@
 <template>
   <TaskCards v-if="view === 'cards'" :rows="rows" :now="now" :action-props="rowActionProps" :action-listeners="rowActionListeners"
     :state-text="stateText" :state-class="stateClass" @detail="$emit('detail', $event)" @favorite="$emit('favorite', $event)" />
-  <div v-else-if="view === 'grid'" class="task-grid-wrap">
-    <ul class="task-grid" aria-label="任务网格">
-      <li
-        v-for="{ row, scheduleState } in gridRows"
-        :key="row.id"
-        class="task-grid-item"
-        :data-result="exitClass(row.last_status)"
-        :data-schedule-tone="scheduleState.tone"
-        :title="`调度状态：${scheduleState.label}\n最近结果：${gridResult(row.last_status)}`"
-      >
-        <div class="task-grid-time">
-          <time v-if="row.next_run_time" class="clip" :title="row.next_run_time">{{ row.next_run_time }}</time>
-        </div>
-        <div class="task-grid-content" :class="{ 'has-metadata': row.tags?.length }">
-          <button class="task-name-link" type="button" :title="row.name" @click="$emit('detail', row)">
-            <span class="task-grid-name">{{ row.name }}</span>
-          </button>
-          <span v-if="row.tags?.length" class="task-grid-tags clip" :title="row.tags.join('、')">{{ row.tags.join(' · ') }}</span>
-        </div>
-        <TaskRowActions v-bind="rowActionProps(row)" v-on="rowActionListeners" />
-      </li>
-    </ul>
-  </div>
   <div v-else class="table-wrap task-table-wrap">
     <table class="task-table" :class="[density, ...['group','pending','failed'].filter(key=>!columns.includes(key)).map(key=>'hide-'+key)]">
       <colgroup>
@@ -166,7 +143,6 @@ import TaskCards from './TaskCards.vue';
 import TaskOutcome from './TaskOutcome.vue';
 import { batchBlockReason, MAX_BATCH } from '../taskBatch.js';
 import TaskRowActions from './TaskRowActions.vue';
-import { exitLabel, exitClass } from '../executionLabels';
 const props = defineProps({
   columns: { type: Array, default: () => ['group','pending','failed'] },
   density: { type: String, default: 'standard' },
@@ -183,12 +159,6 @@ const { enabled: showRecent, results: recent } = useTaskRecent(props);
 const now = ref(Date.now());
 const clock = setInterval(() => { now.value = Date.now(); }, 30000);
 onScopeDispose(() => clearInterval(clock));
-const gridRows = computed(() => props.view === 'grid'
-  ? props.rows.map(row => ({
-    row,
-    scheduleState: gridScheduleState(row),
-  }))
-  : []);
 
 const emit = defineEmits([
   'record',
@@ -200,19 +170,17 @@ const emit = defineEmits([
   'favorite',
   'select',
   'selection',
-  'history',
   'tag',
   'execution',
 ]);
 const rowActionListeners = Object.fromEntries(
-  ['action', 'pause', 'call', 'schedule', 'favorite', 'execution', 'history']
+  ['action', 'pause', 'call', 'schedule', 'favorite', 'execution']
     .map(event => [event, (...args) => emit(event, ...args)]),
 );
 
 function rowActionProps(row) {
   return {
     row,
-    grid: props.view === 'grid',
     canOperate: props.canOperate,
     canManage: props.canManage,
     busy: props.busy,
@@ -279,31 +247,19 @@ function stateClass(row) {
   }
   const map = {
     true: 'success',
-    false: row.schedule_enabled || props.view !== 'grid' ? 'info' : 'warning',
-    pause: props.view === 'grid' ? 'warning' : 'info',
+    false: 'info',
+    pause: 'info',
     kill: 'info',
     error: 'danger',
   };
   return map[row.state] || 'info';
 }
 
-function gridResult(status) {
-  return status == null || status === '' ? '暂无记录' : exitLabel(status);
-}
-
-function gridScheduleState(row) {
-  const error = row.config_error || (row.application?.status === 'failed'
-    ? `配置生效失败：${row.application.message || '未知错误'}`
-    : '');
-  return { tone: error ? 'danger' : stateClass(row), label: error || stateText(row) };
-}
-
 </script>
 <style scoped>
-:global(html:has(.task-table-wrap)) { scrollbar-gutter: stable; }
 .task-table.hide-group .col-group,.task-table.hide-group tr>:nth-child(2),.task-table.hide-pending .col-pending,.task-table.hide-pending tr>:nth-child(4),.task-table.hide-failed .col-failed,.task-table.hide-failed tr>:nth-child(6){display:none}
 .task-table.hide-group.hide-pending.hide-failed { min-width: 720px; }
-.task-table .col-actions { width: 224px; }
+.task-table .col-actions { width: 252px; }
 .task-table .col-pending, .task-table .col-failed { width: 132px; }
 .task-table .col-next { width: 172px; }
 .task-table .col-result.with-recent { width: 182px; }
@@ -335,7 +291,6 @@ input:enabled { cursor: pointer; }
 .task-table tbody tr[data-selected=true]:is(:hover, :focus-within) { background: color-mix(in srgb, var(--brand) 16%, var(--panel)); }
 .task-table :deep(.run-once) { color: var(--brand-strong); background: var(--accent-soft); border-color: transparent; gap: 4px; }
 .task-table :deep(.run-once:hover:not(:disabled)) { border-color: var(--brand); }
-.task-grid :deep(.run-once svg) { display: none; }
 .task-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .task-title-line > .task-name-link { flex: 0 1 auto; max-width: 100%; }
 .task-table .task-compact-tags {
@@ -363,79 +318,11 @@ input:enabled { cursor: pointer; }
 .task-table.compact tbody .tag { min-height: 20px; padding-block: 1px; }
 .task-table.compact tbody :deep(.task-actions > .btn) {
   min-height: 26px;
-  padding: 3px 9px;
+  padding: 3px 8px;
   font-size: 13px;
   line-height: 18px;
 }
-.task-table.compact tbody :deep(.task-actions > .history-link) { padding-inline: 0; width: 30px; }
 .task-table .task-name-link { overflow-wrap: anywhere; }
-
-.task-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(0, 120px));
-  align-items: start;
-  gap: 6px;
-  list-style: none;
-  margin: 0;
-  padding: 10px 12px;
-}
-.task-grid-item {
-  --task-card-bg: var(--task-tile-bg);
-  --task-card-border: var(--line-strong);
-  --task-schedule-accent: transparent;
-  display: grid;
-  grid-template-rows: 14px minmax(0, 1fr) auto;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
-  width: 100%;
-  aspect-ratio: 1;
-  min-width: 0;
-  min-height: 0;
-  padding: 5px;
-  padding-inline-start: 9px;
-  border: 1px solid var(--task-card-border);
-  border-radius: var(--radius);
-  background: var(--task-card-bg);
-  box-shadow: inset 4px 0 var(--task-schedule-accent);
-}
-.task-grid-item[data-schedule-tone="warning"] { --task-schedule-accent: var(--warning); }
-.task-grid-item[data-schedule-tone="danger"] { --task-schedule-accent: var(--danger); }
-.task-grid-item[data-schedule-tone="info"] { --task-schedule-accent: var(--line-strong); }
-.task-grid-item[data-result="success"] {
-  --task-card-bg: var(--task-tile-success-bg);
-  --task-card-border: var(--task-tile-success-edge);
-}
-.task-grid-item[data-result="danger"] {
-  --task-card-bg: var(--task-tile-danger-bg);
-  --task-card-border: var(--task-tile-danger-edge);
-}
-.task-grid-item[data-result="warning"] {
-  --task-card-bg: var(--warning-soft);
-  --task-card-border: color-mix(in srgb, var(--warning) 42%, var(--line));
-}
-.task-grid-time { color: var(--muted); font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; }
-.task-grid-time > time { display: block; }
-.task-grid-content { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.task-grid-content > .task-name-link { flex: none; font-size: 12px; line-height: 16px; }
-.task-grid-name {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-.has-metadata .task-grid-name { -webkit-line-clamp: 2; }
-.task-grid-tags { min-width: 0; color: var(--muted); font-size: 11px; line-height: 14px; }
-.task-grid-item :deep(.task-actions) { justify-content: flex-end; gap: 3px; }
-.task-grid-item :deep(.task-actions > .btn) {
-  min-width: 0;
-  min-height: 26px;
-  padding: 3px 4px;
-  font-size: 11px;
-  line-height: 18px;
-  white-space: nowrap;
-}
 /* 在侧栏展开或平板宽度下，给固定操作列留足空间，让日期和时间分行。 */
 .task-table-wrap { container: task-list / inline-size; }
 @container task-list (min-width: 600px) and (max-width: 1039px) {
@@ -448,11 +335,11 @@ input:enabled { cursor: pointer; }
   .task-table .col-name { width: 148px; }
   .task-table .col-status { width: 106px; }
   .task-table .col-next { width: 94px; }
-  .task-table .col-actions { width: 208px; }
+  .task-table .col-actions { width: 230px; }
   .task-table .next-run-value { white-space: normal; }
+  .task-table tbody :deep(.task-actions > .btn) { padding-inline: 7px; }
 }
 @media (max-width: 560px) {
-  .task-grid { justify-content: center; }
   .task-table.hide-group.hide-pending.hide-failed { min-width: 0; }
   .task-table thead:has(input) { display: block; }
   .task-table thead th { display: none; }
@@ -470,7 +357,6 @@ input:enabled { cursor: pointer; }
   .task-table.compact tbody .task-identity > input { margin-block-start: 5px; }
   .task-table.compact tbody .action-cell { margin-block-start: 7px; }
   .task-table.compact tbody .mobile-task-status { gap: 4px 7px; }
-  .task-table.compact tbody :deep(.task-actions > .btn),
-  .task-grid :deep(.task-actions > .btn) { min-height: 36px; }
+  .task-table.compact tbody :deep(.task-actions > .btn) { min-height: 36px; }
 }
 </style>

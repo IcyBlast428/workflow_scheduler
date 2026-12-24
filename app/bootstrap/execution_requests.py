@@ -342,6 +342,120 @@ def _sweep(now, recover, recheck):
         except Exception:
             logger.exception('interrupted dispatch retained for manual review: %s', identifier)
 
+def _wait_message(reason):
+    return str(reason).replace('本次调度跳过', '等待名额').replace('本次计划跳过', '等待名额')
+
+
+def _group_prefix(rows, group):
+    """Only plain scheduled jobs in the existing queue order may share a wait."""
+    now = str(business_now())
+    for key, pid, kind, raw, expiry, _ in rows:
+        if kind != 'scheduled' or not expiry or expiry <= now:
+            break
+        context = json.loads(raw)
+        args = context.get('scheduled_args')
+        if (context.get('source') != 'scheduled' or context.get('actor') != 'scheduler'
+                or context.get('merge_key') or context.get('downtime') or context.get('replay_of')
+                or not isinstance(args, list) or len(args) != 9 or args[1] != pid or args[5] != group
+                or type(args[8]) is not int or args[8] < 1
+                or not isinstance(context.get('version', ''), str)
+                or not isinstance(context.get('scheduled_time'), str)
+                or key != schedule_spool.identifier(dict(args=args, planned=context['scheduled_time']))):
+            break
+        yield key, pid, context, expiry
+
+
+def _verified_prefix(batch):
+    """Recheck the same configuration and pinned version as actual dispatch."""
+    from app.bootstrap import core, task_packages
+    pairs = [(pid, ctx['version']) for _, pid, ctx, _ in batch if ctx.get('version')]
+    releases = task_packages.release_records(pairs)
+    for key, pid, context, expiry in batch:
+        spec = core.get_task_spec(pid, core.TASK_DIR)
+        if not spec or spec.get('error') or spec.get('main_file_error'):
+            break
+        try:
+            core.scheduled_invocation(pid, spec, context)
+            if context.get('version'):
+                data = releases[pid, context['version']]
+                if data['version'] != context['version']:
+                    break
+                core.release_invocation(pid, data)
+        except (admission.PlanCancelled, ValueError, KeyError, TypeError, OSError):
+            # Let the normal path record the precise terminal outcome.
+            break
+        yield key, pid, expiry
+
+
+def _defer_group(batch, group):
+    """After an actual rejection, defer only a verified prefix. Never admit here."""
+    from app.bootstrap import core, dispatch_control
+    from app.bootstrap.global_vars import runnings
+    from app.bootstrap.operational_policy import DISPATCH_DEFAULT, quota
+    from app.bootstrap.receipt_retention import any_retired
+
+    capacity = quota(group)
+    if not capacity:
+        return 0
+    budget = dispatch_control.effective_max(load('dispatch'))
+    if not runnings.group_wait_reason(group, capacity, set(), budget):
+        return 0
+
+    with core._configuration_lock, admission.lock:
+        try:
+            candidates = list(_verified_prefix(batch))
+        except (ValueError, KeyError, TypeError, OSError):
+            # Corrupt metadata is handled by the normal dispatch boundary.
+            return 0
+        if len(candidates) < 2:
+            return 0
+        keys = [key for key, _, _ in candidates]
+        marks = ','.join('?' for _ in keys)
+        with admission.store() as db:
+            db.execute('BEGIN')
+            # A receipt (including a tombstone) takes precedence over capacity.
+            # Keep failure protection and long-task admission on their normal path.
+            pending = db.execute(f"""
+                SELECT q.id,s.payload FROM work_requests q
+                LEFT JOIN receipts r ON r.actor='scheduler' AND r.key=q.id
+                LEFT JOIN settings s ON s.key='task:' || q.pid
+                WHERE q.status='pending' AND q.kind='scheduled' AND r.key IS NULL
+                      AND q.id IN ({marks})
+            """, keys).fetchall()
+            try:
+                if len(pending) != len(keys) or any_retired(db, 'scheduler', keys):
+                    return 0
+                for _, raw in pending:
+                    policy = json.loads(raw) if raw else {}
+                    if policy.get('failure_pause') or policy.get('long_task'):
+                        return 0
+            except (ValueError, TypeError):
+                return 0
+            # Cross-process changes and a slot released during validation
+            # must be observed before deciding to postpone the entire prefix.
+            current = {key: json.loads(raw) for key, raw in db.execute(
+                "SELECT key,payload FROM settings WHERE key IN ('maintenance','groups:','dispatch:')")}
+            limits = {**DISPATCH_DEFAULT, **current.get('dispatch:', {})}
+            capacity = current.get('groups:', {}).get('quotas', {}).get(group, 0)
+            if current.get('maintenance', {}).get('enabled') or dispatch_control.reason(limits, include_interval=False):
+                return 0
+            reason = runnings.group_wait_reason(group, capacity, {pid for _, pid, _ in candidates},
+                                                dispatch_control.effective_max(limits))
+            now = business_now()
+            if not reason or any(expiry <= str(now) for _, _, expiry in candidates):
+                return 0
+            # Preserve ranked order even when original due times differ. No
+            # dispatching state, receipt, or expiry extension for these rows.
+            cases = ' '.join('WHEN ? THEN ?' for _ in keys)
+            params = []
+            for i, key in enumerate(keys):
+                params.extend((key, str(now + dt.timedelta(seconds=1, microseconds=i))))
+            db.execute(f"UPDATE work_requests SET due_at=CASE id {cases} END,message=? "
+                       f"WHERE status='pending' AND id IN ({marks})",
+                       (*params, _wait_message(reason), *keys))
+        return len(keys)
+
+
 def _dispatch(now):
     from app.bootstrap import dispatch_control
     if admission.maintenance()['enabled'] or dispatch_control.reason(include_interval=False):
@@ -375,7 +489,10 @@ def _dispatch(now):
     dispatched = 0
     # Keep bounded look-ahead for task/group fairness, but only dispatch the
     # available capacity. Global saturation must not rewrite every waiting row.
-    for identifier, pid, kind, raw, expiry, created in rows:
+    deferred_until = examined_until = 0
+    for index, (identifier, pid, kind, raw, expiry, created) in enumerate(rows):
+        if index < deferred_until:
+            continue
         if dispatched >= budget or not dispatch_control.available_slots() or dispatch_control.reason(include_interval=False):
             break
         context = json.loads(raw)
@@ -399,9 +516,17 @@ def _dispatch(now):
         except (admission.CapacityUnavailable, admission.MaintenanceClosed) as exc:
             # 明确未获准启动才退回 pending；稍后重试并继续寻找未受组配额阻挡的任务。
             with admission.store() as db:
-                db.execute("UPDATE work_requests SET status='pending',due_at=?,message=? WHERE id=? AND status='dispatching'", (str(business_now() + dt.timedelta(seconds=1)), str(exc).replace('本次调度跳过', '等待名额').replace('本次计划跳过', '等待名额'), identifier))
+                db.execute("UPDATE work_requests SET status='pending',due_at=?,message=? WHERE id=? AND status='dispatching'", (str(business_now() + dt.timedelta(seconds=1)), _wait_message(exc), identifier))
             if isinstance(exc, admission.MaintenanceClosed) or not dispatch_control.available_slots():
                 break
+            args = context.get('scheduled_args')
+            if (kind == 'scheduled' and args and len(args) == 9 and args[5]
+                    and index + 1 >= examined_until and index + 2 < len(rows)):
+                batch = list(_group_prefix(rows[index + 1:], args[5]))
+                # Only inspect a given prefix once, even if a guard forces fallback.
+                examined_until = index + 1 + len(batch)
+                if len(batch) >= 2:
+                    deferred_until = index + 1 + _defer_group(batch, args[5])
             continue
         except admission.PlanCancelled as exc:
             status, run_id, message = ('cancelled', None, str(exc)[:500])

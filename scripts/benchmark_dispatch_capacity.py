@@ -130,6 +130,7 @@ def replay(options, spread, root):
                 **({'soak': soak} if soak else {}),
                 committed=audit['committed'], rejected=audit['rejected'],
                 concurrency=options.concurrency, interval_ms=options.interval_ms, duration=options.duration,
+                interval_mode=options.interval_mode, adaptive_min_ms=options.adaptive_min_ms,
                 expiry=options.expiry, waves=options.waves, catalog=options.catalog, load_protection=options.load_protection,
                 registration_seconds=registration, resources=resources, pool=pool.report(), audit=audit,
                 **collector.totals, start_delay_p95_ms=(audit['start_delay'] or {}).get('p95_ms'),
@@ -167,6 +168,8 @@ def parse_args(argv=None):
     parser.add_argument('--duration', type=float, default=1, help='Synthetic child running time in seconds')
     parser.add_argument('--concurrency', type=int, default=4)
     parser.add_argument('--interval-ms', type=int, default=1000)
+    parser.add_argument('--interval-mode', choices=('fixed', 'adaptive'), default='fixed')
+    parser.add_argument('--adaptive-min-ms', type=int, choices=(100, 250, 500), default=250)
     parser.add_argument('--spread', type=int, default=59, help='Maximum stagger offset in seconds')
     parser.add_argument('--expiry', type=int, default=180, help='Deadline from the planned time, in seconds')
     parser.add_argument('--scenario', choices=['both', 'peak', 'stagger'], default='both')
@@ -198,6 +201,7 @@ def main():
     from app.bootstrap import operational_policy as policy
     policy.save('dispatch', '', {**policy.load('dispatch'), 'max_active':options.concurrency,
                 'start_interval_ms':options.interval_ms, 'max_wait_seconds':options.expiry,
+                'interval_mode':options.interval_mode, 'adaptive_min_ms':options.adaptive_min_ms,
                 'load_protection':options.load_protection}, 'benchmark')
     scenarios = {'both': (0, options.spread), 'peak': (0,), 'stagger': (options.spread,)}
     for spread in scenarios[options.scenario]:

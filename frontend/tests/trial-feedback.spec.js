@@ -51,6 +51,7 @@ async function open(page) {
   });
   await page.goto('/#matrix?pid=' + pid + '&detail=history');
   const dialog = page.locator('.task-workbench');
+  await dialog.locator('.version-list li').filter({hasText:version.slice(0,12)}).getByRole('button',{name:'查看版本'}).click();
   const panel = dialog.getByRole('region', { name: '候选版本试运行' });
   const submit = panel.getByRole('button', { name: '使用测试连接试运行此版本' });
   const refresh = panel.getByRole('button', { name: '刷新试运行状态' });
@@ -156,6 +157,7 @@ test('切到另一版本后忽略旧试运行的迟到结果', async ({ page }) 
   const response = page.waitForResponse(r => r.url().includes('/api/taskinfo/run?'));
   await refresh.click();
   await expect.poll(() => state.reads.length).toBe(1);
+  await dialog.getByRole('button', {name:'返回版本列表'}).click();
   await dialog.locator('.version-list li').filter({ hasText: 'previous-owner' })
     .getByRole('button', { name: '查看版本', exact: true }).click();
   await expect(panel).toContainText(other);

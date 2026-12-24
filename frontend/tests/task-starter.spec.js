@@ -43,7 +43,7 @@ async function fixture(page, { path = '/#packages', role = 'admin' } = {}) {
 const starter = page => page.getByRole('region', { name: '从示例接入任务' });
 const control = (area, name) => area.getByRole('button', { name, exact: true });
 
-test('从任务列表生成真实 ZIP，入口位于指定仓库目录且未上传或发布', async ({ page }) => {
+test('从账户菜单生成真实 ZIP，入口位于指定仓库目录且未上传或发布', async ({ page }) => {
   const writes = [];
   page.on('request', req => {
     if (req.method() !== 'GET' && req.url().includes('/api/taskinfo/packages')) writes.push(req.url());
@@ -52,7 +52,10 @@ test('从任务列表生成真实 ZIP，入口位于指定仓库目录且未上�
   await page.getByLabel('用户名', { exact: true }).fill('admin');
   await page.getByLabel('密码', { exact: true }).fill('browser-test-password');
   await control(page, '登录').click();
-  await control(page, '接入任务').click();
+  await expect(page.locator('.app-shell')).toBeVisible();
+  await expect(control(page, '接入任务')).toHaveCount(0);
+  await page.getByRole('button', { name: /账户菜单$/ }).click();
+  await page.getByRole('menuitem', { name: '任务示例与文档' }).click();
   const panel = starter(page);
   await expect(panel.getByLabel('任务根目录')).toHaveValue('app/jobs');
   await panel.getByLabel('任务分类').fill('数据核对');
@@ -93,7 +96,7 @@ test('空列表接入任务，按仓库目录精确找到 100 项中的最后一
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: 'test-results/starter-' + width + '.png' });
   }
-  await control(panel, '到代码更新定位目录').click();
+  await control(panel, '到任务更新定位目录').click();
   const rows = page.locator('.gitlab-task-row');
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('task_99');
@@ -102,7 +105,7 @@ test('空列表接入任务，按仓库目录精确找到 100 项中的最后一
   await page.goBack();
   await expect(panel.getByLabel('任务目录名')).toHaveValue('monthly');
   await expect(panel.getByLabel('项目模板')).toHaveValue('report_flow');
-  await control(panel, '到代码更新定位目录').click();
+  await control(panel, '到任务更新定位目录').click();
   await control(page, '取消目录定位').click();
   await expect(rows).toHaveCount(10);
   await expect(page).toHaveURL(/#gitlab$/);

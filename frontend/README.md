@@ -28,7 +28,7 @@ npm.cmd run dev
 
 | 用途 | 约定 |
 | --- | --- |
-| 页面与面板 | `--page-padding` 控制页边距，`--page-gap` 控制分区间距，`--panel-padding` 控制面板内边距。桌面分别为 24、18、20 px，760 px 及以下为 14、12、16 px |
+| 页面与面板 | `--page-padding` 控制页边距，`--page-gap` 控制分区间距，`--panel-padding` 控制面板内边距。桌面分别为 5、6、12 px，760 px 及以下为 5、6、10 px。面板圆角为 8 px，常规控件圆角为 5 px |
 | 按钮 | 表单主操作使用 `.btn.primary`，普通操作使用 `.btn`，高风险操作使用 `.btn.danger`。表格中重复出现的手动执行使用浅金色，保留操作名称 |
 | 状态 | `.tag.success` 表示成功，`.tag.active` 表示活动，`.tag.warning` 表示需注意，`.tag.danger` 表示异常，`.tag.info` 表示中性状态。标签保留文字，执行结果的映射在 [executionLabels.js](src/executionLabels.js) |
 | 导航 | 981 px 起可收起侧栏，窄屏使用菜单按钮。图标操作保留可访问名称，键盘焦点可见，关闭菜单后焦点回到入口 |
@@ -37,7 +37,7 @@ npm.cmd run dev
 
 - 登录后按 Tab 可以使用“跳过导航，进入主内容”。登录信息有误时保留用户名，清空密码并将焦点移回密码框。修改输入后清除上次错误。
 - 弹窗打开时，Tab 和 Shift + Tab 在最上层循环。确认框优先聚焦取消或继续编辑。按 Esc 逐层返回，中文输入法组字期间不会触发关闭。关闭后优先回到原按钮，按钮已移除时回到下层弹窗。
-- 在任务详情的“更多”菜单中，用上下键循环选择，Home 和 End 移至首尾。Esc 收起菜单并返回“更多”，再按 Esc 关闭详情。
+- 任务详情用左右方向键切换页签，Home 和 End 移至首尾，Tab 移到“刷新详情”，Esc 关闭详情。
 - 页面右下角最多同时显示 3 条操作提示，重复提示合并计次。鼠标悬停或键盘聚焦时暂停计时。移开后成功提示保留 4.2 秒，错误提示保留 8 秒，也可以直接关闭。
 
 ### 总览的数据口径
@@ -54,7 +54,9 @@ npm.cmd run dev
 
 ### 任务列表
 
-列表适合对照各列和批量调度，卡片显示任务状态、最近结果、活动实例和下次执行，网格保留原有的高密度排列。浏览器按账号记住视图、列表密度和显示列。点击任务名可查看详情。列表和卡片的时钟按钮会按任务查询近 7 天的在线和归档记录，网格的同一入口在“更多”里。
+列表适合对照各列和批量调度，卡片显示任务状态、最近结果、活动实例和下次执行。浏览器按账号记住视图、列表密度和显示列。点击任务名可查看详情，点击列表「最近结果」中的色块可查看对应日志。需要更长的时间范围时，到「任务执行 → 执行记录」筛选。
+
+在列表或卡片中点击任务名，有发布权限时可在任务详情顶部点击「重装依赖」。打开时只读取当前发布版本，保留完整依赖清单，补齐缺包后点击「创建版本并安装依赖」。检查通过后，核对版本并单独确认发布。
 
 - 在任务页按 `/` 聚焦名称搜索。输入名称、标签、ID 或负责人后按回车提交。切换状态、分组、仅看收藏，或点击标准列表中的标签，会立即应用单个条件，保留未提交的文字。可从“已应用”区域单独移除条件。
 - 从总览进入的状态筛选不会覆盖普通列表的偏好。切换状态时同步更新链接中的 `overview`。点击“恢复我的筛选”返回普通列表。
@@ -64,7 +66,9 @@ npm.cmd run dev
 
 ### 任务详情与调度配置
 
-点击任务名查看调度状态、最近结果、下次执行和代码版本。“说明与配置”展示具体规则、配置版本与运行参数。有调度权限时，可从这里点击“编辑调度配置”，也可从任务行的“更多”中打开“配置”。在详情里保存调度后，当前页签和正在编辑的任务说明会保留。
+点击任务名查看调度状态、最近结果、下次执行和代码版本。“说明与配置”展示具体规则、配置版本与运行参数。有调度权限时，可从这里点击“编辑调度配置”，也可从任务行的“更多”中打开“配置”。勾选“启用自动调度”并保存后，列表和卡片会显示“暂停调度”。在详情里保存调度后，当前页签和正在编辑的任务说明会保留。
+
+“版本历史”按时间列出任务代码和调度配置。点“查看版本”后才加载对应的代码详情。当前代码展示入口和发布信息，其他版本按状态提供安装、发布或回滚。旧调度配置可以单独恢复。
 
 - 抽屉顶部可以跳转到任务设置、调度规则和执行预览。展开“执行资源与延迟容忍”可查看或修改各项上限。
 - 点击底部“检查任务设置”或“检查调度规则”，可展开相关区域并定位到需要修正的字段。设置有误时仍可预览有效的时间规则，修正后才能保存。
@@ -87,7 +91,7 @@ npm.cmd run dev
 - 运行中的日志按字节继续读取，向上滚动后会提示新输出。点击“暂停刷新”可固定当前内容，点击“继续刷新”从上次读取的位置接着显示。暂停刷新不会暂停任务。在线日志保留最近 256 KiB 阅读缓冲，可通过分段导航查看更早的输出。
 - 已结束的正式执行可在“历史对比”中选择同一任务的近期记录。优先选用故障证据中的同版本成功记录，其次选择较早的成功执行。对比只使用已有执行列表或按需查询最近 50 条记录。试运行和仅保留日志的旧记录不参与对比，缺失值不推断为差异。
 
-### 代码更新与版本发布
+### 任务更新与版本发布
 
 - “待审查任务”先按任务名、编号或目录搜索全部可见任务，再按变更类型筛选，每页显示 10 项。可直接跳到指定页。“受阻”用于查找暂时无法操作的任务。
 - 管理员可查看待合并分支和版本差异，按新旧路径搜索文件。差异按每段 400 行显示，可跨段跳到上、下一处改动。对已截断的文件，增删行统计只涵盖已收到的内容。
@@ -110,15 +114,15 @@ npm.cmd run dev
 
 ### 首次接入任务
 
-- 管理员在任务列表点击“接入任务”，或从账户菜单打开“任务示例与文档”。向导读取已保存的 GitLab 根目录，预览 Python 入口。模板 ZIP 解压到仓库根目录，完整项目示例 ZIP 解压到任务目录。示例库中编辑的代码片段不会写入 ZIP。
-- 合并到目标分支后，点击“到代码更新定位目录”，再点“立即检查”。目录筛选按完整路径精确匹配，清除后恢复全部可见变更。进入页面不会发起仓库检查或发布。
+- 管理员从账户菜单打开“任务示例与文档”，没有任务时也可点击“接入第一个任务”。向导读取已保存的 GitLab 根目录，预览 Python 入口。模板 ZIP 解压到仓库根目录，完整项目示例 ZIP 解压到任务目录。示例库中编辑的代码片段不会写入 ZIP。
+- 合并到目标分支后，点击“到任务更新定位目录”，再点“立即检查”。目录筛选按完整路径精确匹配，清除后恢复全部可见变更。进入页面不会发起仓库检查或发布。
 - 试运行反馈按任务、版本和请求编号核对执行记录。刷新状态只读取数据，操作步骤和测试连接注意事项见[首次接入任务](../docs/task-packages.md#首次接入任务)。
 
 ### 回归检查
 
 修改公共样式后，分别检查亮色、深色、宽屏和窄屏。项目的 Playwright 默认配置通过临时服务和隔离测试数据验证页面，需要先构建前端。
 
-`scale-500.spec.js` 使用模拟接口，覆盖 500 个任务和 5,000 条最近执行结果，检查列表、卡片、网格、筛选面板和执行矩阵的边界与定位。分页时核对实际请求的页码与每页数量。该测试只验证浏览器交互，不评估调度器的并发执行能力。
+`scale-500.spec.js` 使用模拟接口，覆盖 500 个任务和 5,000 条最近执行结果，检查列表、卡片、筛选面板和执行矩阵的边界与定位。分页时核对实际请求的页码与每页数量。该测试只验证浏览器交互，不评估调度器的并发执行能力。
 
 ```powershell
 npm.cmd test
@@ -132,6 +136,6 @@ npm.cmd run test:e2e:gitlab
 npx.cmd playwright test tests/matrix-workspace.spec.js tests/matrix-scale.spec.js tests/recent-interactions.spec.js tests/timeline-interactions.spec.js
 npx.cmd playwright test tests/log-filter-layout.spec.js tests/execution-layout.spec.js tests/execution-prefetch.spec.js tests/execution-comparison.spec.js tests/failure-evidence.spec.js
 npx.cmd playwright test tests/dialog-layout.spec.js tests/task-description.spec.js tests/schedule-recovery.spec.js
-npx.cmd playwright test tests/task-workspace.spec.js tests/task-scheduling.spec.js tests/workflow.spec.js tests/ui-refinement.spec.js
+npx.cmd playwright test tests/task-workspace.spec.js tests/task-dependencies.spec.js tests/task-scheduling.spec.js tests/workflow.spec.js tests/ui-refinement.spec.js
 npx.cmd playwright test tests/dashboard-insights.spec.js tests/dashboard-trend.spec.js tests/dashboard-stability.spec.js tests/dashboard-workspace.spec.js tests/dashboard-resource-peak.spec.js tests/dashboard-resource-layout.spec.js tests/ui-refinement.spec.js
 ```

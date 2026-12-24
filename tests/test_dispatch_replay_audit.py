@@ -40,6 +40,8 @@ class ReplayAuditTests(unittest.TestCase):
         self.assertTrue(result['verified'], result)
         self.assertEqual(result['anomalies'], {})
         self.assertEqual((result['matched'], result['started_by_60s'], result['started_by_120s']), (4, 2, 3))
+        self.assertEqual([row['started_by_60s'] for row in result['waves']], [1, 1, 0, 0])
+        self.assertEqual([row['ended_by_60s'] for row in result['waves']], [1, 0, 0, 0])
         self.assertEqual(result['start_delay']['samples'], 4)
         self.assertEqual(result['start_delay']['p95_ms'], 121_000)
         self.assertEqual(result['start_delay']['p50_ms'], 60_000)

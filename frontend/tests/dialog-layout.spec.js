@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {detailTab, openTaskDetailMore} from './navigation-helpers.js';
+import {detailTab} from './navigation-helpers.js';
 
 async function openTask(page) {
   await page.goto('/#tasks');
@@ -23,10 +23,13 @@ test('short and narrow task dialogs keep publication and source controls reachab
   for (const viewport of [{width: 320, height: 568}, {width: 844, height: 390}]) {
     await page.setViewportSize(viewport);
     await detailTab(page, '版本历史');
-    const entry = dialog.getByLabel('Python 入口', {exact: true});
-    await expect(entry).toBeVisible();
-    expect((await dialog.locator('.detail-panels').boundingBox()).height).toBeGreaterThan(200);
-    await expectWithinBody(entry, body);
+    await expect(dialog.locator('.release-preview')).toHaveCount(0);
+    const current = dialog.locator('.version-list li').filter({has: page.locator('.version-state.current'), hasText:'任务代码'});
+    await current.getByRole('button', {name:'查看版本'}).click();
+    const entry = dialog.getByLabel('当前代码详情');
+    await expect(entry).toContainText('Python 入口');
+    await expectWithinBody(dialog.getByRole('button', {name:'返回版本列表'}), body);
+    await expect(entry.locator('select, .release-gates')).toHaveCount(0);
     const close = await dialog.locator(':scope > .modal-head').getByTitle('关闭').boundingBox();
     expect(close.y).toBeGreaterThanOrEqual(0);
     expect(close.y + close.height).toBeLessThanOrEqual(viewport.height);
@@ -50,8 +53,8 @@ test('schedule editing opens from the task row menu and keeps the right drawer l
     const summaryTop = (await summary.boundingBox()).y;
     const toolbarTop = (await toolbar.boundingBox()).y;
     await detailTab(page, '版本历史');
-    await expect(dialog.getByRole('region', {name: '版本历史', exact: true})).toBeVisible();
-    await expect(dialog.locator('.detail-more')).not.toHaveAttribute('open', '');
+    await expect(dialog.getByRole('tabpanel', {name: '版本历史', exact: true})).toBeVisible();
+    await expect(dialog.getByRole('tab', {name:'版本历史'})).toHaveAttribute('aria-selected','true');
     await expect(dialog.getByRole('button', {name: '编辑调度配置', exact: true})).toHaveCount(0);
     expect((await summary.boundingBox()).y).toBe(summaryTop);
     expect((await toolbar.boundingBox()).y).toBe(toolbarTop);
@@ -93,6 +96,7 @@ test('release gates, release notes and long SDK hashes retain space at mobile wi
   });
   await openTask(page);
   await detailTab(page, '版本历史');
+  await page.locator('.version-list').getByRole('button',{name:'查看版本'}).first().click();
   const preview = page.locator('.release-preview');
   await expect(preview.locator('.release-gates')).toBeVisible();
   const spacing = await preview.evaluate(element => {
@@ -127,8 +131,7 @@ test('desktop task toolbar remains fixed during a delayed detail refresh', async
     await route.fulfill({response});
   });
   try {
-    const more = await openTaskDetailMore(page);
-    await more.getByRole('button', {name: '刷新详情', exact: true}).click();
+    await dialog.getByRole('button', {name: '刷新详情', exact: true}).click();
     await expect(dialog.getByRole('button', {name: '刷新中…', exact: true})).toBeDisabled();
     await expect(dialog.locator('.task-detail-body > .loading-status')).toHaveClass(/is-loading/);
     expect(await toolbar.boundingBox()).toEqual(initialToolbar);
@@ -137,6 +140,7 @@ test('desktop task toolbar remains fixed during a delayed detail refresh', async
     release();
   }
   await expect(dialog.getByRole('button', {name: '刷新详情', exact: true})).toBeEnabled();
+  await expect(dialog.getByRole('button', {name: '刷新详情', exact: true})).toBeFocused();
   expect(await toolbar.boundingBox()).toEqual(initialToolbar);
 });
 

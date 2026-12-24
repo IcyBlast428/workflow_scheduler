@@ -22,11 +22,13 @@ _guard = threading.RLock()
 _flush_guard = threading.Lock()
 _FILE = re.compile(r'^[0-9]+-[a-f0-9]{12}\.json$')
 _last_flush = 0.0
+_last_pressure = None
 _identity = uuid.uuid4().hex[:12]
 
 
 def _after_fork():
-    global _entries, _guard, _flush_guard, _last_flush, _identity
+    global _entries, _guard, _flush_guard, _last_flush, _identity, _last_pressure
+    _last_pressure = None
     # fork 后只丢弃本进程继承的池引用并重建锁，不关闭父进程仍在用的连接。
     _entries = OrderedDict()
     _guard = threading.RLock()
@@ -147,7 +149,7 @@ class Lease:
                 _flush()
 
 
-def _install_health_check(entry):
+def _install_health_check(entry, timeout_ms):
     # 断库后可能有多个空闲连接一起失效。让 QueuePool 在原名额内换新连接，
     # 避免先归还再借时拿到另一个坏连接，或再次排队。
     @event.listens_for(entry['pool'], 'checkout')
@@ -159,7 +161,9 @@ def _install_health_check(entry):
                 raw.autocommit = True
             cursor = raw.cursor()
             try:
-                cursor.execute('SELECT 1')
+                # A mandatory session reset is itself a round trip. Keep it
+                # inside checkout so a stale connection is replaced before use.
+                cursor.execute('SELECT 1' if timeout_ms is None else f'SET statement_timeout = {timeout_ms}')
             finally:
                 cursor.close()
         except Exception as error:
@@ -176,11 +180,21 @@ def _install_health_check(entry):
         record.record_info.pop('wfs_reconnecting', None)
 
 
-def acquire(identity, creator, settings):
+def launch_pressure(now):
+    """Local, bounded signal. No diagnostics file reads or additional pool leases."""
+    with _guard:
+        return (_last_pressure is not None and now - _last_pressure < 3) or any(
+            entry['pool'].checkedout() >= entry['limit'] for entry in _entries.values())
+
+
+def acquire(identity, creator, settings, *, timeout_ms=None):
     """在进程预算内借连接；只对借出前的失效连接重建一次，不重放业务语句。"""
+    global _last_pressure
     role = 'scheduler' if os.environ.get('WFS_ENABLE_SCHEDULER') == 'true' else 'web'
     size, overflow = settings[role + '_pool_size'], settings[role + '_max_overflow']
-    key = hashlib.sha256(json.dumps([identity, size, overflow, settings['pool_timeout'], settings['pool_recycle']], sort_keys=True, default=str).encode()).hexdigest()
+    if timeout_ms is not None and (type(timeout_ms) is not int or not 1000 <= timeout_ms <= 3600000):
+        raise ValueError('Invalid platform statement timeout')
+    key = hashlib.sha256(json.dumps([identity, timeout_ms, size, overflow, settings['pool_timeout'], settings['pool_recycle']], sort_keys=True, default=str).encode()).hexdigest()
     with _guard:
         entry = _entries.get(key)
         if entry is None:
@@ -194,9 +208,9 @@ def acquire(identity, creator, settings):
             entry['pool'] = QueuePool(connect, pool_size=size, max_overflow=overflow,
                                       timeout=settings['pool_timeout'], recycle=settings['pool_recycle'],
                                       reset_on_return='rollback')
-            _install_health_check(entry)
+            _install_health_check(entry, timeout_ms)
             _entries[key] = entry
-        entry['used'] = time.monotonic()
+        started = entry['used'] = time.monotonic()
         _entries.move_to_end(key)
         # Retire idle identities after rotation without interrupting active transactions.
         for candidate, old in list(_entries.items()):
@@ -211,10 +225,18 @@ def acquire(identity, creator, settings):
             with _guard: entry['acquired'] += 1
             return lease
     except PoolTimeout:
-        with _guard: entry['timeouts'] += 1
+        with _guard:
+            entry['timeouts'] += 1
+            _last_pressure = time.monotonic()
         raise RuntimeError('平台数据库连接池已满，请检查并发、慢查询与锁等待。') from None
     finally:
-        with _guard: entry['waiting'] -= 1
+        with _guard:
+            entry['waiting'] -= 1
+            # This includes the liveness check and any reconnect. Do not
+            # accelerate while the existing pool is struggling to serve callers.
+            finished = time.monotonic()
+            if finished - started >= 0.1:
+                _last_pressure = finished
         _flush()
 
 

@@ -105,7 +105,7 @@ def remote(pid):
         inventory = gitlab_tasks.catalog(client, config, sha)
         item = next((i for i in inventory['tasks'] if i['path'] == path), None)
         if not item:
-            raise ValueError('GitLab 目标分支已无此任务，请先核对代码更新。')
+            raise ValueError('GitLab 目标分支已无此任务，请先核对任务更新。')
         file = next((f for f in item['files'] if f['path'] == FILE), None)
         content = ''
         if file:

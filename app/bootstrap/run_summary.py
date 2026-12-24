@@ -4,11 +4,28 @@ from collections import Counter
 from app.bootstrap.database import GaussDB
 from app.bootstrap.execution_state import FAILURE_SQL, state_status, is_failure
 
-def summarize_row(db, identifier, pid, state, ended):
+def summarize_row(db, identifier, pid, state, ended=None):
+    # A newly inserted run is unique by ID in the completion transaction.
+    # Read back timestamp(0) rounding and summary state in a single query.
     suffix = ' FOR UPDATE' if db.dialect == 'PostgreSQL' else ''
-    updated = db.execute_query_sql('SELECT summary_version FROM wfs_run_history WHERE id=? AND end_time=?' + suffix, params=(identifier, ended))
-    if not updated or updated[0][0]:
+    where = 'id=?' if ended is None else 'id=? AND end_time=?'
+    params = (identifier,) if ended is None else (identifier, ended)
+    rows = db.execute_query_sql(
+        'SELECT summary_version,end_time FROM wfs_run_history WHERE ' + where + suffix, params=params)
+    if not rows:
+        if ended is None:
+            raise RuntimeError('Inserted run history is missing')
         return
+    if ended is None and len(rows) != 1:
+        raise RuntimeError('Ambiguous run history identifier')
+    version, ended = rows[0]
+    if version:
+        return ended
+    _summarize(db, identifier, pid, state, ended)
+    return ended
+
+
+def _summarize(db, identifier, pid, state, ended):
     original_ended = ended
     ended = dt.datetime.fromisoformat(str(ended))
     bucket = ended.replace(minute=0, second=0, microsecond=0)

@@ -124,6 +124,7 @@ test('release summary leaves the original file diff available for review', async
     return route.fulfill(ok({id:'done',status:'done',answer:'报表的写入逻辑发生变化。'}));
   });
   await page.goto('/#matrix?pid=batch&detail=releases');
+  await page.locator('.version-list li').filter({hasText:'v2'}).getByRole('button',{name:'查看版本'}).click();
   const preview = page.getByLabel('发布版本预览');
   await expect(preview.locator('.ai-answer')).toHaveText('报表的写入逻辑发生变化。');
   await preview.getByRole('button',{name:/修改 report\.py/}).click();

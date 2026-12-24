@@ -12,7 +12,7 @@ test('unread code nav opens real GitLab diff review, read state persists and mob
   const faults = [];
   page.on('pageerror', error => faults.push(error.message));
   await login(page);
-  const codes = page.getByRole('navigation', { name: '工作区导航' }).getByRole('button', { name: '代码更新', exact: true });
+  const codes = page.getByRole('navigation', { name: '工作区导航' }).getByRole('button', { name: '任务更新', exact: true });
   await expect(codes.locator('.nav-unread')).toHaveText('3');
   await codes.click();
   await expect(page).toHaveURL(/#gitlab$/);
@@ -63,7 +63,7 @@ test('ordinary users cannot open code updates or read protected GitLab data', as
   page.on('request', request => { if (request.url().includes('/api/admin/gitlab-updates')) protectedCalls.push(request.url()); });
   await login(page, 'browser-viewer', 'gitlab');
   await expect(page).toHaveURL(/\/viewer\/#tasks/);
-  await expect(page.getByRole('button', { name: /代码更新/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /任务更新/ })).toHaveCount(0);
   expect(protectedCalls).toEqual([]);
   expect((await page.request.get('/api/admin/gitlab-updates/state')).status()).toBe(403);
 });
@@ -88,7 +88,7 @@ test('a maintainer with publish access sees scoped task changes without admin Gi
     ],
   } } }));
   await login(page, 'browser-maintainer');
-  await page.getByRole('navigation', { name: '工作区导航' }).getByRole('button', { name: '代码更新', exact: true }).click();
+  await page.getByRole('navigation', { name: '工作区导航' }).getByRole('button', { name: '任务更新', exact: true }).click();
   const tasks = page.getByRole('region', { name: '待审查任务', exact: true });
   await expect(tasks.getByRole('heading', { name: '已授权任务' })).toBeVisible();
   await expect(tasks.getByRole('button', { name: '审查并发布', exact: true })).toBeVisible();

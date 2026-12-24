@@ -131,10 +131,10 @@ test('diff filtering keeps original file indexes and drops late responses, inclu
   await page.getByRole('button',{name:'版本差异 99'}).click();
   await expect(review.locator('h3')).toContainText('ledger-002');
   await expect(diff).toContainText('+new_total');
-  await page.getByLabel('搜索代码更新').fill('ledger-100');
+  await page.getByLabel('搜索代码差异').fill('ledger-100');
   await expect(review).toContainText('本次比对没有可预览的文件');
   await expect(diff).toHaveCount(0);
-  await page.getByLabel('搜索代码更新').fill('无此更新');
+  await page.getByLabel('搜索代码差异').fill('无此更新');
   await expect(review).toHaveCount(0);
 });
 

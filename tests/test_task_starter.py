@@ -60,6 +60,16 @@ class StarterTests(unittest.TestCase):
         self.assertEqual(packages.registry(), original)
         self.assertEqual(updates.configuration(), updates.DEFAULTS)
 
+    def test_template_download_clamps_timestamps_before_zip_epoch(self):
+        with patch.object(zipfile, 'time') as clock:
+            clock.localtime.return_value = (1979, 12, 31, 16, 0, 0)
+            response = self.client.get(URL, query_string=dict(TARGET, kind='nested'))
+        self.assertEqual(response.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+            entry = archive.getinfo('app/jobs/经营报表/daily_日报-1/main.py')
+            self.assertEqual(entry.date_time, (1980, 1, 1, 0, 0, 0))
+            self.assertTrue(archive.read(entry))
+
     def test_only_the_saved_exact_root_is_accepted(self):
         self.configure(['业务目录/作业'])
         for root in ('app/jobs', '业务目录', '业务目录/作业/', '业务目录/作业/其他'):

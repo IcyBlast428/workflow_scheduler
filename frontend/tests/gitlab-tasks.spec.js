@@ -1,14 +1,15 @@
 import { test, expect } from '@playwright/test';
 
-test('GitLab task discovery, publication and deletion through Code Updates', async ({page}) => {
-  test.setTimeout(100000);
+test('GitLab task discovery, publication and deletion through Task Updates', async ({page}) => {
+  // Two complete environment builds and trial runs, plus repository reset in finally.
+  test.setTimeout(180000);
   const faults = []; page.on('pageerror', error => faults.push(error.message));
   await page.goto('/#gitlab');
   await page.getByLabel('用户名', {exact:true}).fill('admin');
   await page.getByLabel('密码', {exact:true}).fill('browser-test-password');
   await page.getByRole('button', {name:'登录',exact:true}).click();
   const navigation = page.getByRole('navigation', { name: '工作区导航' });
-  const updatesEntry = navigation.getByRole('button', { name: '代码更新', exact: true });
+  const updatesEntry = navigation.getByRole('button', { name: '任务更新', exact: true });
   const tasksEntry = navigation.getByRole('button', { name: '任务列表', exact: true });
   const changes = page.getByRole('region', { name: '待审查任务', exact: true });
   const card = changes.locator('.gitlab-task-row').filter({hasText:'git_new'});

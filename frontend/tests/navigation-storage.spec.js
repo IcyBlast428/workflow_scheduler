@@ -5,7 +5,7 @@ async function login(page,hash='dashboard'){
 }
 test('four primary destinations, grouped settings, keyboard menu and narrow screen',async({page})=>{
  await login(page);
- await expect(page.getByRole('navigation',{name:'工作区导航'}).getByRole('button')).toHaveText(['总览','任务列表','任务执行','代码更新']);
+ await expect(page.getByRole('navigation',{name:'工作区导航'}).getByRole('button')).toHaveText(['总览','任务列表','任务执行','任务更新']);
  await page.getByRole('button',{name:/账户菜单$/}).click();await expect(page.getByRole('menuitem',{name:'平台设置',exact:true})).toBeFocused();
  await page.keyboard.press('ArrowDown');await expect(page.getByRole('menuitem',{name:'平台事件',exact:true})).toBeFocused();await page.keyboard.press('Escape');await expect(page.getByRole('menu')).toHaveCount(0);
  await navigate(page,'数据库连接');await expect(page.locator('.connection-panel')).toBeVisible();

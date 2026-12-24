@@ -253,10 +253,7 @@ def save_history(record, *, failure_tail=None):
                     else:
                         db.execute_sql('UPDATE wfs_job_stats SET last_status=?, failed_times=failed_times+1 WHERE pid=?', params=(record.get('state',1), record['pid']))
                     from app.bootstrap.run_summary import summarize_row
-                    # Old GaussDB schemas use timestamp(0); read the stored key
-                    # rather than comparing an unrounded microsecond timestamp.
-                    stored_end = db.execute_query_sql('SELECT end_time FROM wfs_run_history WHERE id=?',params=(record['run_id'],))[0][0]
-                    summarize_row(db, record['run_id'], record['pid'], record.get('state'), stored_end)
+                    stored_end = summarize_row(db, record['run_id'], record['pid'], record.get('state'))
                     from app.bootstrap.notifications import enqueue_result
                     enqueue_result(db, record, output)
                 db.set_commit()

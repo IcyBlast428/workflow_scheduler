@@ -44,7 +44,7 @@ test('登录反馈关联表单并保留用户名，修正输入后清除提示',
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
-test('键盘跳过导航，更多菜单先处理快捷键，关闭详情后焦点回到任务', async ({ page }) => {
+test('键盘跳过导航，左右键切换详情页签，关闭详情后焦点回到任务', async ({ page }) => {
   await fixture(page);
   const link = page.locator('.task-table .task-name-link');
   await expect(link).toBeVisible();
@@ -57,20 +57,18 @@ test('键盘跳过导航，更多菜单先处理快捷键，关闭详情后焦�
   await expect(page.locator('#taskname')).toBeFocused();
   await link.press('Enter');
   const dialog = page.locator('.task-workbench');
-  const trigger = dialog.locator('.detail-more summary');
-  const items = dialog.locator('.detail-more-items button:enabled');
+  const tabs = dialog.getByRole('tablist', { name:'详情内容' });
   await expect(dialog.getByLabel('任务运行摘要')).toBeVisible();
-  await trigger.press('ArrowDown');
-  await expect(items.first()).toBeFocused();
-  await page.keyboard.press('ArrowUp');
-  await expect(items.last()).toBeFocused();
+  await tabs.getByRole('tab', { name:'说明与配置' }).press('ArrowLeft');
+  await expect(tabs.getByRole('tab', { name:'操作记录' })).toBeFocused();
   await page.keyboard.press('Home');
-  await expect(items.first()).toBeFocused();
+  await expect(tabs.getByRole('tab', { name:'说明与配置' })).toBeFocused();
   await page.keyboard.press('End');
-  await expect(items.last()).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(trigger).toBeFocused();
-  await expect(dialog.locator('.detail-more')).not.toHaveAttribute('open', '');
+  await expect(tabs.getByRole('tab', { name:'操作记录' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(tabs.getByRole('tab', { name:'说明与配置' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button', { name:'刷新详情' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(link).toBeFocused();
 });

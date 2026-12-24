@@ -16,19 +16,6 @@ export async function navigate(page,label){
  }else await page.getByRole('button',{name:label,exact:true}).first().click();
 }
 
-const secondaryTaskPages = ['版本历史', 'DDL 与标签', '操作记录'];
-
-export async function openTaskDetailMore(page) {
- const more = page.locator('.task-workbench .detail-more');
- if (await more.getAttribute('open') === null) await more.locator('summary').click();
- return more;
-}
-
 export async function detailTab(page, name) {
- if (secondaryTaskPages.includes(name)) {
-  const more = await openTaskDetailMore(page);
-  await more.getByRole('button', {name, exact:true}).click();
- } else {
   await page.locator('.task-workbench').getByRole('tab', {name, exact:true}).click();
- }
 }

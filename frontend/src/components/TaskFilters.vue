@@ -115,18 +115,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', focusSearch));
   container: search / inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-  padding: 12px var(--panel-padding) 8px;
+  gap: 10px;
+  padding: 10px var(--panel-padding) 6px;
   background: linear-gradient(180deg, color-mix(in srgb, var(--panel-soft) 45%, transparent), transparent);
 }
 .task-search-basic, .task-search-advanced {
   display: grid;
   align-items: end;
   grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(145px, .75fr) auto;
-  gap: 14px;
+  gap: 10px;
 }
 .task-search-advanced { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-label { display: grid; gap: 7px; min-width: 0; font-size: 13px; color: var(--muted-strong); }
+label { display: grid; gap: 5px; min-width: 0; font-size: 13px; color: var(--muted-strong); }
 .input, .select { min-width: 0; width: 100%; }
 .search-field { position: relative; display: flex; align-items: center; }
 .search-field .input { padding-left: 36px; }
@@ -158,7 +158,6 @@ kbd { right: 10px; padding: 2px 6px; font: 12px var(--mono); border-radius: 4px;
   .filter-actions { grid-column: 1/-1; }
 }
 @media (max-width: 600px) {
-  .task-search { padding: 14px; gap: 10px; }
   .task-search-basic, .task-search-advanced { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px; }
   .filter-actions { flex-wrap: wrap; gap: 6px; }
   .filter-actions .btn, .filter-actions .primary { padding-inline: 9px; min-height: 36px; font-size: 13px; }

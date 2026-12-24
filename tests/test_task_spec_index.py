@@ -1,4 +1,6 @@
 """The dispatch lookup must share discovery, but never copy unrelated task data."""
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -70,6 +72,71 @@ class TaskSpecIndexTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'task not found'):
                 core.call_task_once('gone')
             claim.assert_not_called()
+
+    def test_catalog_uses_one_lease_and_resolves_each_entry_once_including_errors(self):
+        from app.bootstrap import platform_pool, task_packages
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            version = '1' * 32
+            registry = {pid: dict(active_version=version, group_name='g', folder_name=pid, task_name=pid)
+                        for pid in ('first', 'second', 'missing', 'outside')}
+            releases = {}
+            for pid in registry:
+                directory = root / pid / 'releases' / version / 'code'
+                directory.mkdir(parents=True)
+                if pid != 'missing':
+                    (directory / 'main.py').touch()
+                entry = '../main.py' if pid == 'outside' else 'main.py'
+                releases[pid, version] = dict(version=version, python='env/python', main_file=entry,
+                                              manifest=[{'path': entry}], checksum='1' * 64)
+            with (patch.object(task_packages, 'storage_root', return_value=root),
+                  patch.object(task_packages, '_registry', return_value=registry) as head,
+                  patch.object(task_packages, '_release_records', return_value=releases) as versions,
+                  patch.object(platform_pool, 'acquire', wraps=platform_pool.acquire) as checkouts,
+                  patch.object(task_loader, 'resolve_main_file', wraps=task_loader.resolve_main_file) as resolve):
+                one = task_loader.get_task_spec('first')
+                self.assertEqual(one['main_file_path'], one['task_dir'] / 'main.py')
+                self.assertIsNone(task_loader.get_task_spec('unknown'))
+                self.assertEqual(resolve.call_count, 1)
+                rows = task_loader.discover_task_specs()
+                self.assertEqual(rows[0], one)
+                self.assertEqual(rows[1]['main_file_path'], rows[1]['task_dir'] / 'main.py')
+                self.assertIn('does not exist', rows[2]['error'])
+                self.assertIn('stay inside', rows[3]['error'])
+                self.assertEqual(rows[2], task_loader.get_task_spec('missing'))
+                self.assertEqual(resolve.call_count, 4)
+                self.assertEqual(checkouts.call_count, 1)
+                self.assertIs(head.call_args.args[0], versions.call_args.args[0])
+                self.assertIsNone(versions.call_args.args[0].conn)
+
+    def test_missing_unrelated_release_still_blocks_cold_dispatch_and_does_not_publish(self):
+        from app.bootstrap import task_packages
+        record = dict(active_version='1' * 32, group_name='g', folder_name='f', task_name='name')
+        with (patch.object(task_packages, '_registry', return_value={'bad': record}) as registry,
+              patch.object(task_packages, '_release_records', return_value={})):
+            with self.assertRaisesRegex(RuntimeError, 'Active task release is missing: bad'):
+                task_loader.get_task_spec('other')
+            registry.return_value = {}
+            self.assertEqual(task_loader.discover_task_specs(), [])
+            self.assertEqual(registry.call_count, 2)
+
+    def test_package_paths_require_plain_directories_or_full_containment_validation(self):
+        import stat
+        from types import SimpleNamespace
+        from app.bootstrap import task_packages
+        version = 'a' * 32
+        root = Path.cwd()
+        junction = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        with (patch.object(Path, 'lstat', return_value=junction),
+              patch.object(Path, 'resolve', return_value=root.parent / 'outside')):
+            with self.assertRaises(ValueError):
+                task_packages._release_dir(root, 'task', version, catalog=True)
+        with patch.object(Path, 'lstat', return_value=SimpleNamespace(st_mode=stat.S_IFLNK)):
+            with self.assertRaisesRegex(task_packages.PackageError, '符号链接'):
+                task_packages._release_dir(root, 'task', version, catalog=True)
+        with self.assertRaises(task_packages.PackageError):
+            task_packages._release_dir(root, '../escape', version, catalog=True)
 
     def test_legacy_replay_can_use_its_pinned_entry_without_an_active_release(self):
         record = dict(task_name='Report', group_name='group', folder_name='report')

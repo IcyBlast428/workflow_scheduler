@@ -49,6 +49,7 @@ def audit_replay(db, prefix, expected):
     # The rolling telemetry sample can truncate large waves. Use all persisted
     # process launches, including children that started and subsequently failed.
     delays, firings, events = [], set(), []
+    waves = {}
     duplicate_firings = 0
     started = succeeded = matched = 0
     for run, pid, status, raw in runs:
@@ -72,6 +73,17 @@ def audit_replay(db, prefix, expected):
         key, planned = record.get('request_id'), record.get('scheduled_time')
         if not isinstance(key, str) or not isinstance(planned, str) or not planned:
             continue
+        # Compare each firing to its own plan, including the second minute
+        # of a sustained backlog. Keep identifiers out of benchmark output.
+        wave = waves.setdefault(planned, dict(starts=0, started_by_60s=0, ended_by_60s=0, last_start_s=0))
+        wave['starts'] += 1
+        wave['started_by_60s'] += delay <= 60
+        wave['last_start_s'] = max(wave['last_start_s'], delay)
+        try:
+            elapsed = (datetime.fromisoformat(record['end_time']) - datetime.fromisoformat(planned)).total_seconds()
+            wave['ended_by_60s'] += 0 <= elapsed <= 60
+        except (KeyError, ValueError, TypeError):
+            pass
         duplicate_firings += (pid, planned) in firings
         firings.add((pid, planned))
         link = (key, pid, run)
@@ -103,5 +115,6 @@ def audit_replay(db, prefix, expected):
                 started=started, succeeded=succeeded, matched=matched, unique_firings=len(firings),
                 anomalies={name: count for name, count in anomalies.items() if count},
                 summary_matches=summary_matches, start_delay=summarize(delays),
+                waves=[waves[key] for key in sorted(waves)],
                 started_by_60s=sum(ms <= 60_000 for ms in delays),
                 started_by_120s=sum(ms <= 120_000 for ms in delays))

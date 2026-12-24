@@ -1,4 +1,4 @@
-import {detailTab, openTaskDetailMore} from './navigation-helpers.js';
+import {detailTab} from './navigation-helpers.js';
 import { test, expect } from '@playwright/test';
 async function login(page, route='tasks') {
   await page.goto('/#'+route);
@@ -41,7 +41,7 @@ test('GaussDB platform source and the embedded version workspace remain accessib
   const row=page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'});
   await row.locator('.task-name-link').click();
   const dialog=page.getByRole('dialog');
-  await expect((await openTaskDetailMore(page)).getByRole('button',{name:'连接授权',exact:true})).toHaveCount(0);
+  await expect(dialog.getByRole('tab',{name:'连接授权',exact:true})).toHaveCount(0);
   await detailTab(page,'版本历史');
   await expect(page.getByRole('dialog')).toHaveCount(1);
   await expect(dialog.getByLabel('任务运行摘要')).toContainText('当前代码版本');

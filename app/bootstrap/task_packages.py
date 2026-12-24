@@ -50,19 +50,45 @@ def storage_root():
     return root
 
 def release_dir(pid, version):
+    return _release_dir(storage_root(), pid, version)
+
+
+def _plain_directory(path):
+    """Only ordinary directories can extend an already canonical package root."""
+    try:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        raise PackageError('版本目录不能使用符号链接。', 403)
+    return stat.S_ISDIR(info.st_mode) and not (
+        getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _release_dir(root, pid, version, *, catalog=False):
     if not isinstance(pid, str) or not isinstance(version, str) or (not IDENTIFIER.fullmatch(pid)) or (not VERSION.fullmatch(version)):
         raise PackageError('任务或版本编号无效。')
-    root = storage_root()
     path = root / pid / 'releases' / version
-    for current in (root / pid, root / pid / 'releases', path):
-        if current.is_symlink():
+    # Root is resolved and both components are strict identifiers. Check every
+    # level (including below a junction), even when one needs full resolution.
+    plain = catalog
+    for current in (path.parent.parent, path.parent, path):
+        if plain:
+            plain = _plain_directory(current)
+        elif current.is_symlink():
             raise PackageError('版本目录不能使用符号链接。', 403)
-    path.resolve().relative_to(root)
+    if not plain:
+        path.resolve().relative_to(root)
     return path
 
 def registry():
     with GaussDB() as db:
-        return {row['pid']: {**json.loads(row['payload']), 'revision': int(row['revision'])} for row in db.execute_query_sql('SELECT pid,revision,payload FROM wfs_package_tasks', return_json=True)}
+        return _registry(db)
+
+
+def _registry(db):
+    return {row['pid']: {**json.loads(row['payload']), 'revision': int(row['revision'])} for row in db.execute_query_sql('SELECT pid,revision,payload FROM wfs_package_tasks', return_json=True)}
 
 def task(pid):
     with GaussDB() as db:
@@ -81,16 +107,20 @@ def release(pid, version):
 
 
 def release_records(pairs):
-    releases = {}
     if not pairs:
-        return releases
+        return {}
     with GaussDB() as db:
-        for offset in range(0, len(pairs), 100):
-            batch = pairs[offset:offset + 100]
-            where = ' OR '.join('(pid=? AND version=?)' for _ in batch)
-            params = tuple(value for pair in batch for value in pair)
-            rows = db.execute_query_sql('SELECT pid,version,payload FROM wfs_task_releases WHERE ' + where, params=params)
-            releases.update({(pid, version): json.loads(payload) for pid, version, payload in rows})
+        return _release_records(db, pairs)
+
+
+def _release_records(db, pairs):
+    releases = {}
+    for offset in range(0, len(pairs), 100):
+        batch = pairs[offset:offset + 100]
+        where = ' OR '.join('(pid=? AND version=?)' for _ in batch)
+        params = tuple(value for pair in batch for value in pair)
+        rows = db.execute_query_sql('SELECT pid,version,payload FROM wfs_task_releases WHERE ' + where, params=params)
+        releases.update({(pid, version): json.loads(payload) for pid, version, payload in rows})
     return releases
 
 def _write_task(record, expected=None):
@@ -723,30 +753,30 @@ def recover():
                     data.update(status='failed', message='服务重启中断了依赖准备，可重新检查。')
                     _write_release(data)
 
-def discovery(records_by_pid):
+def discovery(records_by_pid=None, *, defer_entry=False):
     """只发现注册表中的已激活版本，草稿和准备中的版本不会进入调度列表。"""
-    from app.bootstrap.task_loader import load_task_spec
-    managed = registry()
-    active = [(pid, r['active_version']) for pid, r in managed.items() if r.get('active_version') and (not r.get('deleted_at'))]
-    releases = {}
-    for offset in range(0, len(active), 100):
-        batch = active[offset:offset + 100]
-        where = ' OR '.join(('(pid=? AND version=?)' for _ in batch))
-        with GaussDB() as db:
-            rows = db.execute_query_sql('SELECT pid,payload FROM wfs_task_releases WHERE ' + where, params=tuple((value for pair in batch for value in pair)))
-        releases.update({row[0]: json.loads(row[1]) for row in rows})
+    from app.bootstrap.task_loader import _record_maps, load_task_spec
+    # One lease for the three read phases. Release it before touching the filesystem.
+    with GaussDB() as db:
+        if records_by_pid is None:
+            records_by_pid = _record_maps(db)
+        managed = _registry(db)
+        active = [(pid, r['active_version']) for pid, r in managed.items()
+                  if r.get('active_version') and not r.get('deleted_at')]
+        releases = _release_records(db, active)
+    storage = storage_root()
     result = []
     for pid, record in managed.items():
         if record.get('deleted_at') or not record.get('active_version'):
             continue
-        data = releases.get(pid)
+        data = releases.get((pid, record['active_version']))
         if data is None:
             raise RuntimeError('Active task release is missing: ' + pid)
-        root = release_dir(pid, data['version'])
+        root = _release_dir(storage, pid, data['version'], catalog=True)
         code = root / 'code'
         spec = load_task_spec(
             record['group_name'], record['folder_name'], code, records_by_pid, pid_override=pid,
-            main_file=data['main_file'], task_name=record['task_name'],
+            main_file=data['main_file'], task_name=record['task_name'], defer_entry=defer_entry,
             main_file_options=[item['path'] for item in data['manifest'] if item['path'].endswith('.py')],
         )
         if spec['main_file_error'] and not spec['error']:

@@ -172,10 +172,21 @@ test('temporary overview links follow changed status and restore regular search'
   await expect(page.locator('.task-table')).toContainText('月末结算');
 });
 
-test('cards preserve the chosen view, expose results and jump to scoped history', async ({ page }) => {
+test('cards preserve the view, keep dependency recovery in details and expose pause only when enabled', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 960 });
   await mockTasks(page);
+  await page.addInitScript(() => {
+    const key = 'wfs:task-table:v1:admin';
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ view: 'grid', density: 'compact' }));
+  });
   await login(page);
+  await expect(view(page, '列表')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.task-table')).toHaveClass(/compact/);
+  const rows = page.locator('.task-table tbody tr');
+  await expect(rows.first().locator('.task-actions > button')).toHaveText(['手动执行','暂停调度','更多']);
+  await expect(rows.nth(1).locator('.task-actions > button')).toHaveText(['查看执行','暂停调度','更多']);
+  await expect(rows.nth(2).locator('.task-actions > button')).toHaveText(['手动执行','更多']);
+  await expect(rows.getByRole('button', { name:'重装依赖' })).toHaveCount(0);
   await view(page, '卡片').click();
   const cards = page.locator('.task-card');
   await expect(cards).toHaveCount(5);
@@ -196,12 +207,13 @@ test('cards preserve the chosen view, expose results and jump to scoped history'
   await cards.first().locator('.task-name-link').click();
   await expect(page.getByRole('dialog', { name: /任务详情/ })).toBeVisible();
   await page.keyboard.press('Escape');
-  const request = page.waitForRequest('**/api/taskinfo/taskLogs?*');
-  await cards.first().getByRole('button', { name: /近 7 天执行记录/ }).click();
-  const params = new URL((await request).url()).searchParams;
-  expect(params.get('taskid')).toBe('acceptance__slow');
-  expect(params.get('scope')).toBe('all');
-  await page.goBack();
+  const actions = cards.first().locator('.task-actions');
+  await expect(actions.getByRole('button')).toHaveText(['手动执行', '暂停调度', '更多']);
+  await expect(cards.nth(2).getByRole('button',{name:'暂停调度'})).toHaveCount(0);
+  await expect(cards.getByRole('button',{name:'重装依赖'})).toHaveCount(0);
+  await actions.getByRole('button', { name:'更多' }).click();
+  await expect(page.getByLabel('任务更多操作').getByRole('button', {name:/暂停调度|启用调度/})).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await expect(cards).toHaveCount(5);
 });
 
@@ -255,10 +267,11 @@ test('long labels fit on small screens and read-only cards have no mutation cont
   await login(page, 'browser-viewer');
   await expect(page.locator('.task-table')).toBeVisible();
   await expect(page.locator('.task-table input')).toHaveCount(0);
+  await expect(page.getByRole('button', { name:'重装依赖' })).toHaveCount(0);
   await view(page, '卡片').click();
   const card = page.locator('.task-card');
   await expect(card).toBeVisible();
-  await expect(card.getByRole('button', { name: /手动执行|配置|强停/ })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: /手动执行|配置|强停|重装依赖/ })).toHaveCount(0);
   for (const width of [320, 360, 600, 768, 1024]) {
     await page.setViewportSize({ width, height: 860 });
     expect(await fits(page)).toBe(true);
@@ -270,6 +283,9 @@ test('maintainers can only select authorized schedules and phone controls stay i
   await mockTasks(page, tasks.map((row, index) => ({ ...row, permissions: index === 1 ? ['run'] : ['schedule', 'run'] })));
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page, 'browser-maintainer');
+  await expect(page.locator('.task-table')).toBeVisible();
+  await expect(page.getByRole('button', { name:'重装依赖' })).toHaveCount(0);
+  await expect(page.locator('.task-table tbody tr').nth(1).getByRole('button',{name:'暂停调度'})).toHaveCount(0);
   const all = page.getByRole('checkbox', { name: '全选本页可调度任务' });
   await expect(page.getByRole('checkbox', { name: '选择任务 job-2' })).toBeDisabled();
   await page.screenshot({ path: 'test-results/tasks-phone.png' });

@@ -5,6 +5,9 @@
           <h3 :title="data.task_name || pid">{{ data.task_name || pid }}</h3>
           <span v-if="data.task_name && data.task_name !== pid" class="mono" :title="pid">{{ pid }}</span>
         </div>
+        <button v-if="data.current_version && permitted('publish')" class="btn edit-dependencies" type="button"
+          :disabled="loading" title="用当前代码创建新版本，补充或重装 Python 依赖"
+          @click="$emit('reinstall', pid)">重装依赖</button>
         <button class="btn icon-only" type="button" title="关闭" aria-label="关闭" @click="close">×</button>
       </header>
       <div class="modal-body task-detail-body">
@@ -31,19 +34,19 @@
         </div>
         <div class="detail-toolbar">
           <div class="detail-tabs" role="tablist" aria-label="详情内容">
-            <button v-for="(item,index) in primaryTabs" :key="item.id" :id="`${dialogId}-${item.id}`" role="tab"
+            <button v-for="(item,index) in tabs" :key="item.id" :id="`${dialogId}-${item.id}`" role="tab"
               :aria-controls="`${dialogId}-panel-${item.id}`" :disabled="!data.pid || loading" :aria-selected="tab === item.id"
-              :tabindex="tab === item.id || (activeAdvanced && index === 0) ? 0 : -1" class="btn" :class="{primary:tab === item.id}"
+              :tabindex="tab === item.id ? 0 : -1" class="btn" :class="{primary:tab === item.id}"
               @keydown="tabKey($event,index)" @click="selectTab(item.id)">{{ item.label }}</button>
           </div>
-          <details ref="moreMenu" class="detail-more" @keydown="moreKey">
-            <summary tabindex="0" class="btn" :class="{primary:activeAdvanced}">更多</summary>
-            <div class="detail-more-items" role="group" aria-label="其他任务操作">
-              <button v-for="item in advancedTabs" :key="item.id" class="btn" :disabled="!data.pid || loading"
-                :aria-current="tab === item.id ? 'page' : undefined" @click="selectAdvanced(item.id)">{{ item.label }}</button>
-              <button class="btn" :disabled="loading" @click="load">{{ loading ? '刷新中…' : '刷新详情' }}</button>
-            </div>
-          </details>
+          <button type="button" class="btn refresh-detail" :aria-disabled="refreshBusy"
+            :aria-label="refreshBusy ? '刷新中…' : '刷新详情'" title="刷新详情" @click="refreshDetail">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6" />
+            </svg>
+            <span>{{ refreshBusy ? '刷新中…' : '刷新详情' }}</span>
+          </button>
         </div>
         <LoadingStatus compact :active="loading || Boolean(sectionLoading[tab])" label="正在读取任务详情…" />
         <div v-if="error" class="inline-alert danger" role="alert">{{ error }}</div>
@@ -88,12 +91,12 @@
             :fallback="data.schedule?.form?.description || data.description || ''"
             :can-view-code="Boolean(permitted('view_code'))" :confirm="confirm" @saved="acceptDescription" />
         </div>
-        <div v-if="tab === 'schema'" class="detail-tab-panel" role="region" aria-label="DDL 与标签"><TaskSchema :key="pid" :pid="pid" :editable="permitted('publish')" :confirm="confirm" /></div>
+        <div v-if="tab === 'schema'" class="detail-tab-panel" role="tabpanel" :id="`${dialogId}-panel-schema`" :aria-labelledby="`${dialogId}-schema`" tabindex="0"><TaskSchema :key="pid" :pid="pid" :editable="permitted('publish')" :confirm="confirm" /></div>
         <div v-show="tab === 'runs'" role="tabpanel" :id="`${dialogId}-panel-runs`" :aria-labelledby="`${dialogId}-runs`" tabindex="0" class="table-wrap detail-tab-panel" aria-label="执行记录"><table><thead><tr><th>执行编号</th><th>状态</th><th>来源 / 操作人</th><th>时间 / 耗时</th><th>操作</th></tr></thead><tbody>
           <tr v-for="run in sections.runs || []" :key="run.run_id"><td class="mono">{{ run.run_id.slice(0,12) }}</td><td><span class="tag" :class="statusClass(run.status)">{{ statusLabel(run.status) }}</span><small class="cell-subtitle">{{ run.reason }}</small></td><td>{{ executionSource(run) }} / {{ run.actor }}</td><td :title="run.created_at">{{ displayDateTime(run.created_at) }}<small class="cell-subtitle">{{ duration(run) }}</small></td><td><button class="btn" @click="selectedRun = run.run_id">查看执行</button></td></tr>
         </tbody></table><p v-if="sections.runs && !sections.runs.length" class="hint">还没有新版本的执行记录；旧历史可在执行记录中查看。</p></div>
-        <section v-if="tab === 'history'" class="detail-tab-panel" aria-label="版本历史">
-          <TaskReleaseDialog v-if="permitted('publish')" embedded :pid="pid" :allow-operations="canManage"
+        <section v-if="tab === 'history'" class="detail-tab-panel history-panel" role="tabpanel" :id="`${dialogId}-panel-history`" :aria-labelledby="`${dialogId}-history`" tabindex="0">
+          <TaskReleaseDialog v-if="permitted('publish')" ref="releasePanel" embedded :pid="pid" :allow-operations="canManage"
             :confirm="confirm" @changed="load" @execution="selectedRun = $event; tab = 'runs'">
             <template #history="releaseHistory">
               <TaskVersionHistory v-bind="releaseHistory" :configs="permitted('schedule') ? sections.history : undefined"
@@ -104,7 +107,7 @@
             :loading="sectionLoading.history" @restore="restore" />
         </section>
         <div v-if="tab === 'runs' && selectedRun"><ExecutionDialog embedded :run-id="selectedRun" :runs="sections.runs" @close="selectedRun = ''" /></div>
-        <div v-show="tab === 'audit'" role="region" tabindex="0" class="table-wrap detail-tab-panel" aria-label="操作记录"><table><thead><tr><th>操作人</th><th>操作</th><th>结果</th><th>时间</th></tr></thead><tbody><tr v-for="(item,index) in sections.audit || []" :key="index"><td>{{ item.actor }}</td><td>{{ actionLabel(item.action) }}</td><td>{{ item.outcome === 'success' ? '成功' : '失败' }}</td><td :title="item.created_at">{{ displayDateTime(item.created_at) }}</td></tr></tbody></table></div>
+        <div v-show="tab === 'audit'" class="table-wrap detail-tab-panel" role="tabpanel" :id="`${dialogId}-panel-audit`" :aria-labelledby="`${dialogId}-audit`" tabindex="0"><table><thead><tr><th>操作人</th><th>操作</th><th>结果</th><th>时间</th></tr></thead><tbody><tr v-for="(item,index) in sections.audit || []" :key="index"><td>{{ item.actor }}</td><td>{{ actionLabel(item.action) }}</td><td>{{ item.outcome === 'success' ? '成功' : '失败' }}</td><td :title="item.created_at">{{ displayDateTime(item.created_at) }}</td></tr></tbody></table></div>
         <div v-if="codeVisited && data.pid === pid && permitted('view_code')" v-show="tab === 'source'" role="tabpanel"
           :id="`${dialogId}-panel-source`" :aria-labelledby="`${dialogId}-source`" tabindex="0" class="detail-tab-panel">
           <TaskCodeWorkspace :key="JSON.stringify([pid, data.current_version, data.schedule?.main_file])"
@@ -130,10 +133,11 @@ import TaskCodeWorkspace from './TaskCodeWorkspace.vue';
 import LoadingStatus from './LoadingStatus.vue';
 import { scheduleRuleText, typeOptions } from '../scheduleForm.js';
 const props = defineProps({ pid: {type:String,default:''}, canManage:Boolean, confirm:Function });
-const emit = defineEmits(['close','confirmRestore','schedule']);
+const emit = defineEmits(['close','confirmRestore','schedule','reinstall']);
 const data = ref({}), tab = ref('description'), error = ref(''), loading = ref(false);
 const sections = ref({}), sectionErrors = ref({}), sectionLoading = ref({});
-const moreMenu = ref(null);
+const releasePanel = ref(null), refreshing = ref(false);
+const refreshBusy = computed(() => refreshing.value || loading.value || Boolean(sectionLoading.value[tab.value]));
 const deliveryLabels = {pending:'待发送', sending:'发送中', sent:'网关已接受', unknown:'发送结果待核对',
   failed:'发送失败', resolved_sent:'人工确认已送达', resolved_not_sent:'人工确认未送达', resolved_manual:'已人工处理'};
 const sectionReaders = {
@@ -186,38 +190,10 @@ const selectedRun = ref('');
 const codeVisited = ref(false);
 watch(tab, id => { if (id === 'source') codeVisited.value = true; });
 async function close(){if(await confirmUnsaved(props.confirm))emit('close');}
-function moreKey(event) {
-  if (event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
-    event.ctrlKey || event.metaKey || event.altKey) return;
-  const menu = moreMenu.value;
-  if (event.key === 'Escape' && menu.open) {
-    event.preventDefault();
-    menu.open = false;
-    menu.querySelector('summary').focus();
-    return;
-  }
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-  const buttons = [...menu.querySelectorAll('button:enabled')];
-  if (!buttons.length) return;
-  event.preventDefault();
-  menu.open = true;
-  const i = buttons.indexOf(event.target);
-  const last = buttons.length - 1;
-  const next = {
-    Home: 0, End: last,
-    ArrowUp: i <= 0 ? last : i - 1,
-    ArrowDown: i === last ? 0 : i + 1,
-  }[event.key];
-  buttons[next].focus();
-}
 async function selectTab(id) {
   if (id !== tab.value && !await confirmUnsaved(props.confirm)) return false;
   tab.value = id;
-  if (moreMenu.value?.open) moreMenu.value.open = false;
   return true;
-}
-async function selectAdvanced(id) {
-  if (await selectTab(id)) moreMenu.value?.querySelector('summary')?.focus();
 }
 async function openLatestRun() {
   const id = latestCompleted.value.run_id;
@@ -232,17 +208,14 @@ function editSchedule() {
   if (data.value.pid !== props.pid || !permitted('schedule')) return;
   emit('schedule', { id: props.pid, name: data.value.task_name || props.pid });
 }
-const primaryTabs = computed(() => [
+const tabs = computed(() => [
   {id:'description',label:'说明与配置',available:true},
   {id:'runs',label:props.canManage ? '执行与输出' : '执行记录',available:true},
   {id:'source',label:'查看代码',available:permitted('view_code')},
-].filter(item => item.available));
-const advancedTabs = computed(() => [
   {id:'history',label:'版本历史',available:permitted('publish') || permitted('schedule')},
   {id:'schema',label:'DDL 与标签',available:permitted('view_code') || permitted('publish')},
   {id:'audit',label:'操作记录',available:props.canManage},
 ].filter(item => item.available));
-const activeAdvanced = computed(() => advancedTabs.value.some(item => item.id === tab.value));
 let restoringLocation=false;
 const legacyTabs = new Map([['optimization', 'source'], ['releases', 'history'], ['versions', 'history']]);
 function locationParams(){return new URLSearchParams(window.location.hash.split('?')[1] || '');}
@@ -257,9 +230,8 @@ function writeLocation(replace=false){
 async function restoreLocation(){
   if(!props.pid || !data.value.pid || locationParams().get('pid')!==props.pid)return;
   const params=locationParams(),wanted=params.get('detail') || 'description';
-  const available = [...primaryTabs.value, ...advancedTabs.value];
   const requested = legacyTabs.get(wanted) || wanted;
-  const next = available.some(item => item.id === requested) ? requested : 'description';
+  const next = tabs.value.some(item => item.id === requested) ? requested : 'description';
   const run=next==='runs' && /^[a-f0-9]{32}$/i.test(params.get('detailRun') || '')?params.get('detailRun'):'';
   if((next!==tab.value || run!==selectedRun.value) && !await confirmUnsaved(props.confirm)){writeLocation(true);return;}
   restoringLocation=true;
@@ -274,7 +246,7 @@ watch(() => props.canManage, value => { if (!value) { tab.value = 'description';
 async function tabKey(event,index) {
   if (!['ArrowRight','ArrowLeft','Home','End'].includes(event.key)) return;
   event.preventDefault();
-  const items = primaryTabs.value;
+  const items = tabs.value;
   const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
     (index + (event.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length;
   const id = items[next].id;
@@ -303,6 +275,16 @@ async function load(options) {
   } catch (err) { if (seq === generation) error.value = err.message; }
   finally { if (seq === generation) loading.value = false; }
 }
+async function refreshDetail() {
+  if (refreshBusy.value) return;
+  refreshing.value = true;
+  try {
+    // The release list is loaded separately from the schedule history.
+    await Promise.all([releasePanel.value?.refreshHistory(), load()]);
+  } finally {
+    refreshing.value = false;
+  }
+}
 // Saving in the nested editor must leave the current tab and any description draft intact.
 function refresh() {
   // Previously visited history and audit tabs must fetch the newly saved revision.
@@ -323,7 +305,7 @@ function duration(run) {
   return '无耗时记录';
 }
 function restore(version) {
-  if (!permitted('schedule')) return;
+  if (!permitted('schedule') || Number(version) === Number(data.value.schedule?.version)) return;
   emit('confirmRestore', { pid: props.pid, restore_version: version, version: data.value.schedule.version, done: load });
 }
 watch(() => props.pid, () => {
@@ -338,7 +320,6 @@ watch(() => props.pid, () => {
   data.value = {};
   error.value = '';
   loading.value = false;
-  if (moreMenu.value?.open) moreMenu.value.open = false;
   load();
 }, {immediate:true});
 onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListener('hashchange',restoreLocation);});
@@ -347,6 +328,11 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
 <style scoped>
 .modal-head.task-detail-head { flex-direction:row; align-items:center; gap:12px; padding-block:12px; }
 .task-detail-head > .btn { flex:none; }
+.task-detail-head .edit-dependencies { margin-inline-start:auto; min-height:34px; padding:5px 10px; }
+@media (max-width: 420px) {
+  .modal-head.task-detail-head { gap:6px; padding-inline:2px; }
+  .task-detail-head .edit-dependencies { font-size:13px; padding-inline:7px; }
+}
 .task-identity { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 12px; min-width:0; }
 .task-identity h3 { color:var(--ink-strong); font-weight:600; }
 .task-identity .mono { color:var(--muted); font-size:12px; }
@@ -374,22 +360,20 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
 .task-issue.warning strong, .missed-run strong { color:var(--warning-ink); }
 .task-issue strong, .task-issue .btn { flex:none; }
 .task-issue .issue-reason { flex:1; min-width:0; max-height:4.5em; overflow:auto; overflow-wrap:anywhere; color:var(--ink); }
-.detail-toolbar { display:flex; align-items:center; flex:none; gap:10px; border-bottom:1px solid var(--line); }
-.detail-tabs { display:flex; flex-wrap:wrap; flex:1 1 auto; min-width:0; gap:4px 22px; }
+.detail-toolbar { display:flex; align-items:center; flex:none; gap:18px; border-bottom:1px solid var(--line); }
+.detail-tabs { display:flex; flex-wrap:wrap; min-width:0; gap:2px clamp(12px, 1.65vw, 22px); }
 .detail-tabs .btn, .detail-tabs .btn:hover:not(:disabled) {
   margin-bottom:-1px; padding:10px 2px; border:0; border-bottom:2px solid transparent;
   border-radius:0; background:none; box-shadow:none; color:var(--muted-strong);
 }
 .detail-tabs .btn.primary, .detail-tabs .btn:hover:not(:disabled) { color:var(--brand-strong); border-bottom-color:var(--brand); }
-.detail-more { position:relative; flex:none; }
-.detail-more > summary, .task-issue .btn, .edit-schedule { min-height:32px; padding:4px 10px; }
-.detail-more > summary::after { content:''; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-1px) rotate(45deg); }
-.detail-more-items { position:absolute; z-index:5; inset-inline-end:0; top:calc(100% + 4px); display:grid; gap:3px; min-width:124px;
-  max-height:min(50dvh,340px); overflow:auto; padding:6px; border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); box-shadow:var(--shadow); }
-.detail-more-items .btn { justify-content:flex-start; white-space:nowrap; }
-.detail-more-items [aria-current='page'] { color:var(--brand); background:var(--brand-soft); }
+.refresh-detail, .task-issue .btn, .edit-schedule { min-height:32px; padding:4px 10px; }
+.refresh-detail { flex:none; gap:5px; padding-inline:8px; color:var(--muted-strong); background:transparent; border-color:transparent; box-shadow:none; }
+.refresh-detail[aria-disabled="true"] { opacity:.65; cursor:progress; }
+.refresh-detail[aria-disabled="false"]:hover { color:var(--brand-strong); background:var(--brand-soft); }
 .detail-panels { overflow:auto; padding-top:12px; }
 .detail-panels > .detail-tab-panel { min-height:200px; height:auto; }
+.detail-panels > .history-panel { overflow:visible; scrollbar-gutter:auto; }
 .configuration-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
 .configuration-head h4 { margin:0; color:var(--ink-strong); }
 .edit-schedule { color:var(--brand-strong); background:var(--brand-soft); border-color:transparent; }
@@ -406,6 +390,13 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
   .task-overview { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:12px; padding:12px 0; }
   .task-overview > div:nth-child(odd) { border-inline-start:0; }
 }
+@media (max-width: 740px) {
+  .detail-toolbar { gap:8px; }
+  .detail-tabs { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); flex:1; gap:2px 6px; }
+  .detail-tabs .btn { padding:6px 1px; font-size:13px; white-space:nowrap; }
+  .refresh-detail { min-height:36px; min-width:36px; padding:6px; border-color:var(--line); }
+  .refresh-detail span { display:none; }
+}
 @media (max-width: 600px) {
   .task-detail-body { padding:12px; }
   .task-identity { display:grid; }
@@ -414,8 +405,7 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
   .task-issue { flex-wrap:wrap; padding:10px; font-size:13px; }
   .task-issue .issue-reason { flex-basis:100%; order:1; }
   .task-issue .btn { margin-left:auto; }
-  .detail-tabs { gap:4px 12px; }
-  .detail-more > summary, .task-issue .btn, .edit-schedule { min-height:34px; padding:5px 8px; }
+  .task-issue .btn, .edit-schedule { min-height:34px; padding:5px 8px; }
   .task-metadata { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
   .schedule-rule { grid-column:auto; }
   .schedule-rule small { display:block; margin:3px 0 0; }
@@ -423,8 +413,6 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
 @media (max-width: 420px) {
   .detail-toolbar, .detail-tabs { gap:4px; }
   .detail-toolbar .btn { font-size:12px; }
-  .detail-more > summary { padding-inline:6px; }
-  .detail-tabs { justify-content:space-between; }
 }
 @media (max-width: 600px), (max-height: 600px) {
   .task-detail-body { overflow:auto; }

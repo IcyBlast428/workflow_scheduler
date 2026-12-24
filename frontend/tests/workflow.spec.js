@@ -1,4 +1,4 @@
-import {detailTab, navigate, openTaskDetailMore} from './navigation-helpers.js';
+import {detailTab, navigate} from './navigation-helpers.js';
 import { test, expect } from '@playwright/test';
 
 test('dialogs keep focus, protect unsaved edits and restore task deep links', async ({page}) => {
@@ -95,19 +95,23 @@ test('login, new-tab session, dismiss pause, execution logs and history', async 
   await page.goto('/#tasks');
   const row = page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'});
   await row.getByRole('button',{name:'更多',exact:true}).click();
-  await page.locator('.action-menu').getByRole('button',{name:'启用调度',exact:true}).click();
+  const menu = page.locator('.action-menu');
+  await expect(menu.getByRole('button',{name:/启用调度|暂停调度/})).toHaveCount(0);
+  await menu.getByRole('button',{name:'配置',exact:true}).click();
+  const schedule = page.getByRole('dialog',{name:/任务配置/});
+  await schedule.getByRole('checkbox',{name:/启用自动调度/}).check();
+  await schedule.getByRole('button',{name:'保存配置',exact:true}).click();
+  await expect(schedule).toBeHidden();
   await expect(row).toContainText('调度已启用');
   await row.getByRole('button',{name:'手动执行',exact:true}).click();
   await expect(page.locator('.execution-modal')).toBeVisible();
   await expect(page.locator('.execution-output')).toContainText('浏览器回归开始');
   await page.locator('.execution-modal').getByTitle('关闭').click();
-  await row.getByRole('button',{name:'更多',exact:true}).click();
-  await page.locator('.action-menu').getByRole('button',{name:'暂停调度',exact:true}).click();
+  await row.getByRole('button',{name:'暂停调度',exact:true}).click();
   await expect(page.locator('.confirm-modal')).toBeVisible();
   await page.locator('.confirm-modal').getByTitle('关闭').click();
   await expect(row).toContainText('调度已启用');
-  await row.getByRole('button',{name:'更多',exact:true}).click();
-  await page.locator('.action-menu').getByRole('button',{name:'暂停调度',exact:true}).click();
+  await row.getByRole('button',{name:'暂停调度',exact:true}).click();
   await page.locator('.confirm-modal').getByRole('button',{name:'仅暂停',exact:true}).click();
   await expect(row).toContainText('已暂停');
   await row.locator('.task-name-link').click();
@@ -334,7 +338,7 @@ test('detail tabs retain code state and slow refresh keeps content and geometry'
     const response = await route.fetch(); await detailGate; await route.fulfill({response});
   });
   const toolbarBefore = await dialog.locator('.detail-toolbar').boundingBox();
-  await (await openTaskDetailMore(page)).getByRole('button',{name:'刷新详情',exact:true}).click();
+  await page.locator('.task-workbench').getByRole('button',{name:'刷新详情',exact:true}).click();
   await expect(dialog.getByRole('button',{name:'刷新中…',exact:true})).toBeDisabled();
   await expect(dialog.locator('.task-detail-body > .loading-status')).toHaveClass(/is-loading/);
   expect(await dialog.locator('.detail-toolbar').boundingBox()).toEqual(toolbarBefore);

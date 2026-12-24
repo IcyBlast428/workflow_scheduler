@@ -72,17 +72,6 @@ async function readLayout(page, readings, name, fields, screenshot = false) {
   if (screenshot) await page.screenshot({ path: 'test-results/scale-' + page.viewportSize().width + '-' + name + '.png' });
 }
 
-async function menuId(page, row) {
-  // Grid items expose their full task ID through the accessible favourite action.
-  await row.getByRole('button', { name: '更多', exact: true }).click();
-  const menu = page.locator('.action-menu');
-  await expect(menu.getByRole('button', { name: '配置', exact: true })).toBeInViewport();
-  const name = await menu.locator('.favorite-button').getAttribute('aria-label');
-  await page.keyboard.press('Escape');
-  await expect(menu).toBeHidden();
-  return name.replace(/^收藏任务 /, '');
-}
-
 test('跳页控件适配窄屏和亮色主题，保留跨页勾选及筛选草稿', async ({ page }) => {
   const requests = await mock(page);
   await page.addInitScript(() => localStorage.setItem('workflow_scheduler_theme', 'light'));
@@ -129,7 +118,7 @@ test('跳页控件适配窄屏和亮色主题，保留跨页勾选及筛选草�
 });
 
 for (const [width, height] of [[1366, 900], [390, 844]]) {
-  test('500 tasks · 三种视图直达末页、筛选及执行定位 ' + width + 'px', async ({ page }, testInfo) => {
+  test('500 tasks · 列表和卡片直达末页、筛选及执行定位 ' + width + 'px', async ({ page }, testInfo) => {
     test.setTimeout(75000);
     const readings = [];
     await page.setViewportSize({ width, height });
@@ -162,11 +151,10 @@ for (const [width, height] of [[1366, 900], [390, 844]]) {
     for (const [label, selector, name, idSelector] of [
       ['列表', '.task-table tbody tr', 'list', '.task-row-id'],
       ['卡片', '.task-card', 'cards', '.task-card-id'],
-      ['网格', '.task-grid-item', 'grid', null],
     ]) {
       await views.getByRole('button', { name: label, exact: true }).click();
       const rows = page.locator(selector);
-      const identify = row => idSelector ? row.locator(idSelector).textContent() : menuId(page, row);
+      const identify = row => row.locator(idSelector).textContent();
       await expect(rows).toHaveCount(100);
       if (name !== 'list') await jump(1);
       await expect(rows.first().locator('.task-name-link')).toHaveAttribute('title', catalog[0].name);
@@ -199,7 +187,7 @@ for (const [width, height] of [[1366, 900], [390, 844]]) {
     await expect(count).toHaveText('50 个任务');
     await search.locator('#taskid').fill(last.id);
     await search.locator('#taskid').press('Enter');
-    const match = page.locator('.task-grid-item');
+    const match = page.locator('.task-card');
     await expect(match).toHaveCount(1);
     await expect(match).toContainText(last.name);
     const contained = await search.evaluate(form => {
@@ -211,10 +199,8 @@ for (const [width, height] of [[1366, 900], [390, 844]]) {
     });
     expect(contained, '筛选框、长 ID 和已应用条件都在筛选面板内').toBe(true);
     await readLayout(page, readings, 'filtered', { count: await count.innerText() }, true);
-    await match.getByRole('button', { name: '更多', exact: true }).click();
-    await page.locator('.action-menu').getByRole('button', { name: '近 7 天执行记录' }).click();
-    await expect(page.getByLabel('任务编号', { exact: true })).toHaveValue(last.id);
-
+    await expect(match.locator('.task-actions > button')).toHaveText(['手动执行', '暂停调度', '更多']);
+    await page.goto('/#matrix?tab=recent');
     const tabs = page.getByRole('navigation', { name: '任务执行分栏' });
     await tabs.getByRole('button', { name: '最近结果' }).click();
     const recent = page.locator('.recent-executions');

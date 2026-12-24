@@ -9,7 +9,7 @@ TASK_DEFAULT.update(missed_policy='record', missed_limit=3, launch_timeout_secon
                     failure_warn=3, failure_high=5, failure_pause=False, failure_limit=10, cooldown_minutes=15)
 RELEASE_DEFAULT = dict(revision=0, branches=['*'], window_start='', window_end='', require_trial=False, environment='development')
 DISPATCH_DEFAULT = dict(revision=0, max_active=4, start_interval_ms=1000, max_pending=1000, max_pending_per_task=10, max_wait_seconds=600, load_protection=False, cpu_high=85, memory_high=90)
-DISPATCH_DEFAULT.update(max_long_active=0, disk_min_mb=0, backlog_percent=80, backlog_wait_seconds=0)
+DISPATCH_DEFAULT.update(interval_mode='fixed', adaptive_min_ms=250, max_long_active=0, disk_min_mb=0, backlog_percent=80, backlog_wait_seconds=0)
 
 def load(kind, identifier=''):
     default = TASK_DEFAULT if kind == 'task' else RELEASE_DEFAULT if kind == 'release' else DISPATCH_DEFAULT if kind == 'dispatch' else {'revision': 0, 'quotas': {}}
@@ -168,6 +168,11 @@ def validate_dispatch(form):
     for key, low, high in [('max_active', 1, 20), ('start_interval_ms', 100, 60000), ('max_pending', 1, 10000), ('max_pending_per_task', 1, 1000), ('max_wait_seconds', 1, 86400), ('cpu_high', 20, 99), ('memory_high', 20, 99)]:
         if type(value[key]) is not int or not low <= value[key] <= high:
             raise ValueError(key + ' 超出允许范围。')
+    from app.bootstrap.launch_pacing import STEPS_MS
+    if value['interval_mode'] not in ('fixed', 'adaptive'):
+        raise ValueError('请选择固定或自适应启动间隔。')
+    if type(value['adaptive_min_ms']) is not int or value['adaptive_min_ms'] not in STEPS_MS:
+        raise ValueError('自适应最短间隔只支持 100、250 或 500 毫秒。')
     if type(value['load_protection']) is not bool:
         raise ValueError('负载保护开关无效。')
     return value

@@ -1,8 +1,9 @@
 /* Shared dimensions, typography and semantic colors. Dark is the boot default. */
 :root {
-  --panel-radius: 14px;
-  --page-gap: 16px;
-  --page-padding: 24px;
+  --panel-radius: 8px;
+  --page-gap: 6px;
+  --page-padding: 5px;
+  --topbar-height: 53px;
   --panel-shadow: 0 2px 4px #0002, 0 6px 18px #0000000a;
   --control-shadow: 0 1px 2px #0002;
   --ease-out: cubic-bezier(.2,.7,.25,1);
@@ -15,11 +16,11 @@
   --chart-green: #58cdae;
   --chart-neutral: #777f90;
   color-scheme: dark;
-  --surface-glass-radius: 16px;
+  --surface-glass-radius: 10px;
   --surface-glass-blur: 5px;
-  --radius: 8px;
-  --panel-padding: 20px;
-  --control-height: 40px;
+  --radius: 5px;
+  --panel-padding: 12px;
+  --control-height: 36px;
   --mono: "Cascadia Mono", "Consolas", monospace;
   --sans: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --on-brand: #241b0c;
@@ -81,11 +82,6 @@
   --menu-shadow: 0 12px 35px rgba(0, 0, 0, .35);
   --tooltip-shadow: 0 6px 20px rgba(0, 0, 0, .25);
   --table-edge-shadow: rgba(0, 0, 0, .7);
-  --task-tile-bg: #232326;
-  --task-tile-success-bg: #192721;
-  --task-tile-success-edge: #42664f;
-  --task-tile-danger-bg: #301f22;
-  --task-tile-danger-edge: #815057;
   --gitlab-diff-bg: rgba(0, 0, 0, .25);
   --gitlab-diff-add: #9ad7ac;
   --gitlab-diff-delete: #edaaa1;
@@ -161,16 +157,11 @@
   --menu-shadow: 0 8px 28px rgba(22, 28, 39, .12);
   --tooltip-shadow: 0 6px 20px rgba(57, 36, 13, .15);
   --table-edge-shadow: rgba(73, 54, 27, .25);
-  --task-tile-bg: #fafbfc;
-  --task-tile-success-bg: #f0faf5;
-  --task-tile-success-edge: #90baa2;
-  --task-tile-danger-bg: #fff2f2;
-  --task-tile-danger-edge: #ce919b;
   --gitlab-diff-bg: #f8f4eb;
   --gitlab-diff-add: var(--success);
   --gitlab-diff-delete: var(--danger);
 }
 
 @media (max-width: 760px) {
-  :root { --page-gap: 12px; --page-padding: 14px; --panel-padding: 16px; }
+  :root { --panel-padding: 10px; --control-height: 40px; }
 }

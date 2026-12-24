@@ -196,6 +196,27 @@ def _sync_job_stats(job_list, prune_missing=True):
             db.set_rollback()
             raise
 
+def scheduled_invocation(pid, spec, context):
+    """Check the current plan before using the invocation frozen at trigger time."""
+    from app.bootstrap.admission import PlanCancelled
+    if pid in ignores or not spec.get('schedule_enabled'):
+        raise PlanCancelled('任务调度已停用，待执行计划已取消。')
+    if (spec.get('config_record') or {}).get('version', 0) != context.get('schedule_revision', 0):
+        raise PlanCancelled('调度配置已改变，旧计划不再执行。')
+    fields = ('main_file_path', 'pid', 'task_name', 'dir_name', 'timeout_seconds',
+              'group_name', 'folder_name', 'python_executable', 'max_instances')
+    return {**spec, **dict(zip(fields, context['scheduled_args'])), 'schedule_form': context['scheduled_limits']}
+
+
+def release_invocation(pid, data):
+    from app.bootstrap.task_packages import release_dir
+    if data['status'] not in ('ready', 'applied'):
+        raise ValueError('指定任务版本尚未检查通过。')
+    root = release_dir(pid, data['version'])
+    return dict(main_file_path=str(root / 'code' / data['main_file']),
+                python_executable=str(root / data['python']))
+
+
 @serialized_configuration
 def call_task_once(pid, actor='admin', context=None):
     """统一提交手动、补跑和队列派发；先占名额并记账，再交给实际执行器。
@@ -244,23 +265,12 @@ def call_task_once(pid, actor='admin', context=None):
             verify(spec, context, policy)
             check_maintenance(context['scheduled_time'])
         if context.get('source')=='scheduled':
-            from app.bootstrap.admission import PlanCancelled
-            if pid in ignores or not spec.get('schedule_enabled'):
-                raise PlanCancelled('任务调度已停用，待执行计划已取消。')
-            if (spec.get('config_record') or {}).get('version',0)!=context.get('schedule_revision',0):
-                raise PlanCancelled('调度配置已改变，旧计划不再执行。')
-            # Frozen invocation uses the code and limits selected at trigger time.
-            fields=('main_file_path','pid','task_name','dir_name','timeout_seconds','group_name','folder_name','python_executable','max_instances')
-            spec={**spec,**dict(zip(fields,context['scheduled_args'])),'schedule_form':context['scheduled_limits']}
+            spec = scheduled_invocation(pid, spec, context)
         if (replay or context.get('source') in ('backfill','retry')) and not policy['idempotent']:
             raise ValueError('任务未声明可安全重复执行。')
         if context.get('version') and not replay:
-            from app.bootstrap.task_packages import release, release_dir
-            data=release(pid,context['version'])
-            if data['status'] not in ('ready','applied'):
-                raise ValueError('指定任务版本尚未检查通过。')
-            spec=dict(spec,main_file_path=str(release_dir(pid,data['version'])/'code'/data['main_file']),
-                      python_executable=str(release_dir(pid,data['version'])/data['python']))
+            from app.bootstrap.task_packages import release
+            spec.update(release_invocation(pid, release(pid, context['version'])))
         manual_job_id = 'manual_{}_{}'.format(pid, uuidhex())
         history = {}
         if context.get('downtime'):

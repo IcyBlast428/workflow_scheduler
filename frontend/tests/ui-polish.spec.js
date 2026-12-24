@@ -31,7 +31,7 @@ test('description renders Markdown safely and metadata remains readable on mobil
   await expect(metadata).toContainText('main.py');
   await expect(metadata).toContainText('调度规则');
   await detailTab(page, '版本历史');
-  const history = page.getByRole('region', {name:'版本历史', exact:true});
+  const history = page.getByRole('tabpanel', {name:'版本历史', exact:true});
   await expect(history.locator('time[title]').filter({hasText:'2026-11-05 08:52:29'})).toHaveAttribute('title', updatedAt);
   const versionList = history.locator('.version-list');
   await expect(versionList.getByRole('button', {name:'恢复此配置', exact:true})).toBeEnabled();

@@ -13,11 +13,6 @@
           <template v-if="schedule">{{ firstConfiguration ? '首次配置' : '配置版本 ' + form.version }} · </template>北京时间（UTC+8）
         </p>
       </div>
-      <nav v-if="schedule" class="schedule-links" aria-label="配置分区">
-        <button type="button" :disabled="loading || saving" @click="jumpTo('.schedule-overview')">任务设置</button>
-        <button type="button" :disabled="loading || saving" @click="jumpTo('.schedule-editor')">调度规则</button>
-        <button type="button" :disabled="loading || saving" @click="jumpTo('.schedule-preview')">执行预览</button>
-      </nav>
       <button class="btn icon-only" type="button" title="关闭" aria-label="关闭" :disabled="saving" @click="requestClose">×</button>
     </header>
 
@@ -321,12 +316,10 @@ function submit() {
 <style scoped>
 .schedule-title { min-width: 0; flex: 1; }
 .schedule-title h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.schedule-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.schedule-links button, .schedule-feedback button {
-  font: inherit; font-weight: 600; border: 0; background: transparent; border-radius: 6px;
-  color: var(--muted-strong); padding: 8px 12px;
+.schedule-feedback button {
+  font: inherit; font-weight: 600; border: 0; border-radius: var(--radius);
+  color: var(--brand-strong); background: var(--brand-soft); padding: 8px 12px;
 }
-.schedule-links button:hover, .schedule-feedback button { color: var(--brand-strong); background: var(--brand-soft); }
 .schedule-error {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   max-height: 35%; overflow: auto; overflow-wrap: anywhere; margin: 6px 12px 0;
@@ -348,8 +341,6 @@ function submit() {
 .schedule-change-review dt { color: var(--muted-strong); }
 .review-arrow, .schedule-change-review dd strong { color: var(--brand-strong); }
 @media (max-width: 700px) {
-  .schedule-links { gap: 0; }
-  .schedule-links button { padding: 8px; font-size: 12px; }
   .feedback-note { display: none; }
   .schedule-footer.has-issue { flex-wrap: wrap; }
   .has-issue .schedule-feedback { flex: 1 1 100%; gap: 8px; }
@@ -357,8 +348,6 @@ function submit() {
   .schedule-change-review dl > div { grid-template-columns: 1fr; gap: 4px; }
 }
 @media (max-width: 560px) {
-  .schedule-modal .modal-head { flex-wrap: wrap; }
-  .schedule-links { order: 1; width: 100%; justify-content: space-between; }
   .schedule-footer { gap: 6px; }
   .schedule-feedback { font-size: 12px; }
   .schedule-footer .btn, .schedule-feedback button { padding-inline: 8px; }
@@ -366,7 +355,7 @@ function submit() {
   .schedule-change-review dd .muted { grid-column: 1 / -1; }
 }
 @media (max-height: 480px) {
-  .schedule-links, .modal-subtitle { display: none; }
+  .modal-subtitle { display: none; }
   .has-issue .schedule-feedback { flex: auto; }
   .has-issue .feedback-note { display: none; }
 }

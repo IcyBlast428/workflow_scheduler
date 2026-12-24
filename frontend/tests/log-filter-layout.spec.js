@@ -48,6 +48,16 @@ test('execution history keeps a focused table on desktop and mobile', async ({ p
   await expect(detail).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await expect(panel).toHaveCSS('overflow', 'clip');
+  const sidebarBox = await box(page.locator('.sidebar'));
+  const topbarBox = await box(page.locator('.topbar'));
+  const tabsBox = await box(page.locator('.matrix-workspace-tabs'));
+  const recordsBox = await box(panel);
+  expect(tabsBox.x - (sidebarBox.x + sidebarBox.width)).toBe(5);
+  expect(tabsBox.y - (topbarBox.y + topbarBox.height)).toBe(5);
+  expect(recordsBox.x).toBe(tabsBox.x);
+  expect(recordsBox.y - (tabsBox.y + tabsBox.height)).toBe(6);
+  await expect(panel).toHaveCSS('border-top-left-radius', '8px');
+  await expect(filters.getByLabel('任务名称', { exact:true })).toHaveCSS('border-top-left-radius', '5px');
   const seam = async () => {
     const formBounds = await box(filters);
     return (await box(table)).y - (formBounds.y + formBounds.height);

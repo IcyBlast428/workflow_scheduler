@@ -191,7 +191,7 @@ class Store:
 
 
 @contextmanager
-def gauss_store(namespace):
+def _connection():
     from app.bootstrap.database import GaussDB
 
     with GaussDB() as database:
@@ -202,6 +202,22 @@ def gauss_store(namespace):
         )
         if database.dialect != "GaussDB/DWS" and not local_postgres:
             raise RuntimeError("GaussDB state storage requires GaussDB/DWS")
+        yield database
+
+
+def read_setting(key):
+    """One autocommit SELECT. Keep multi-statement reads and all writes transactional."""
+    with _connection() as database:
+        rows = database.execute_query_sql(
+            "SELECT payload FROM " + physical("admission", "settings") + " WHERE key=?",
+            params=(key,),
+        )
+        return rows[0][0] if rows else None
+
+
+@contextmanager
+def gauss_store(namespace):
+    with _connection() as database:
         database.begin_transaction()
         try:
             yield Store(namespace, database)
