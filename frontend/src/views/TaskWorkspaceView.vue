@@ -362,6 +362,8 @@ const hasFilters = computed(() => props.onlyFavorites ||
   .batch-toolbar .btn { padding-inline: 8px; font-size: 12px; }
 }
 @media (max-width: 760px) {
+  /* Reserve space for the 40px touch controls before the first selection. */
+  .list-control-lane { min-height: 50px; }
   .batch-toolbar { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
   .batch-toolbar > .filter-actions { width: auto; flex: none; flex-wrap: nowrap; }
 }
@@ -373,7 +375,6 @@ const hasFilters = computed(() => props.onlyFavorites ||
     font-size: 13px;
     cursor: pointer;
   }
-  .list-control-lane { min-height: 50px; }
   .list-settings > summary { padding-inline: 0; text-align: right; }
   .list-control-lane { gap: 0 8px; }
   .list-settings { min-width: 72px; }

@@ -101,6 +101,11 @@ test('重复提示合并，聚焦期间暂停消失，长文本在手机内可�
   expect(state.calls).toBe(6);
   await expect(rows).toHaveCount(3);
   await expect(rows.first()).toContainText('反馈2');
+  // The entrance transform temporarily contributes to scrollHeight. Measure
+  // the settled stack without disabling motion or advancing dismissal timers.
+  await stack.evaluate(async node => {
+    await Promise.all(node.getAnimations({subtree:true}).map(animation => animation.finished));
+  });
   await page.screenshot({ path:'test-results/interaction-toast.png' });
   const bounds = await stack.evaluate(node => ({
     width:node.clientWidth, height:node.clientHeight, contentWidth:node.scrollWidth, contentHeight:node.scrollHeight,

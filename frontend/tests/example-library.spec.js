@@ -59,10 +59,13 @@ for (const [width, theme] of [[1600, 'light'], [981, 'dark'], [980, 'light'], [3
     await page.addInitScript(value => localStorage.setItem('workflow_scheduler_theme', value), theme);
     await openLibrary(page);
     const nav = page.getByRole('navigation', {name:'任务接入导航'});
-    const corners = () => nav.evaluate(el => {
+    // Sample inside the nav rectangle but outside the panel's curved corners.
+    const radius = await nav.evaluate(el => parseFloat(getComputedStyle(el.parentElement).borderTopLeftRadius));
+    expect(radius).toBeGreaterThan(0);
+    const corners = () => nav.evaluate((el, inset) => {
       const rect = el.getBoundingClientRect();
-      return [rect.left + 2, rect.right - 2].map(x => el.contains(document.elementFromPoint(x, rect.top + 2)));
-    });
+      return [rect.left + inset, rect.right - inset].map(x => el.contains(document.elementFromPoint(x, rect.top + inset)));
+    }, radius / 8);
     await expect.poll(corners).toEqual([false, false]);
     await page.evaluate(() => window.scrollTo(0, 440));
     const header = await page.locator('.topbar').boundingBox();

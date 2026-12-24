@@ -10,11 +10,17 @@ async function login(page, hash = 'tasks') {
 
 test('description renders Markdown safely and metadata remains readable on mobile', async ({page}) => {
   const updatedAt = '2026-11-05 08:52:29.546499';
+  // Keep the active revision and its history independent of earlier schedule edits.
+  const currentVersion = 2;
   await page.route('**/api/taskinfo/detail?*', async route => {
     if (new URL(route.request().url()).searchParams.get('section') === 'versions') {
-      return route.fulfill({json:{code:20000, data:[{version:2, changed_by:'admin', changed_at:updatedAt}]}});
+      return route.fulfill({json:{code:20000, data:[
+        {version:currentVersion, changed_by:'admin', changed_at:updatedAt},
+        {version:1, changed_by:'admin', changed_at:'2026-11-04 08:52:29.000000'},
+      ]}});
     }
     const response = await route.fetch(), body = await response.json();
+    body.data.schedule.version = currentVersion;
     body.data.task_description.text = '# 输出说明\n\n- 生成 `report.csv`\n- **保留历史**\n\n```python\nprint("done")\n```\n\n[危险链接](javascript:alert(1))\n\n<img src="/unexpected-image" onerror="window.markdownUnsafe=true"><script>window.markdownUnsafe=true</script><iframe src="/">坏内容</iframe>';
     await route.fulfill({json:body});
   });
@@ -34,7 +40,13 @@ test('description renders Markdown safely and metadata remains readable on mobil
   const history = page.getByRole('tabpanel', {name:'版本历史', exact:true});
   await expect(history.locator('time[title]').filter({hasText:'2026-11-05 08:52:29'})).toHaveAttribute('title', updatedAt);
   const versionList = history.locator('.version-list');
-  await expect(versionList.getByRole('button', {name:'恢复此配置', exact:true})).toBeEnabled();
+  const configs = versionList.locator('li').filter({hasText:'调度配置'});
+  const current = configs.filter({has:page.getByText('v2', {exact:true})});
+  const previous = configs.filter({has:page.getByText('v1', {exact:true})});
+  await expect(current.locator('.version-state')).toHaveText('当前');
+  await expect(current.getByRole('button', {name:'恢复此配置', exact:true})).toHaveCount(0);
+  await expect(previous.locator('.version-state')).toHaveText('历史');
+  await expect(previous.getByRole('button', {name:'恢复此配置', exact:true})).toBeEnabled();
   await expect(versionList.getByRole('button', {name:'查看版本', exact:true}).first()).toBeEnabled();
   await detailTab(page, '说明与配置');
   await page.setViewportSize({width:390,height:844});

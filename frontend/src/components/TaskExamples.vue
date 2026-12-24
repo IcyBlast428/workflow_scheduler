@@ -67,7 +67,7 @@ const exampleConnection = ref('reports'), exampleDialect = ref('postgresql');
 .task-examples { --guide-offset: 144px; overflow: clip; }
 .task-examples > .example-nav {
   position: sticky;
-  top: 64px;
+  top: var(--topbar-height);
   z-index: 4;
   padding: 10px var(--panel-padding);
   display: flex;
