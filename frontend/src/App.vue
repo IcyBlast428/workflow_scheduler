@@ -170,7 +170,7 @@
       </div>
     </aside>
 
-    <div class="main">
+    <div class="main" :class="{ 'dashboard-page': view === 'dashboard' }">
       <header class="topbar">
         <button
           class="btn icon-only sidebar-toggle"
@@ -189,6 +189,7 @@
         </button>
         <div class="page-title">
           <h2>{{ activeNav.label }}</h2>
+          <DashboardHealth v-if="view === 'dashboard'" :status="backendStatus" :stale="Boolean(dashboard.error)" />
           <span v-if="!canManage">{{ user.roles.includes('maintainer') ? '任务维护工作区 · 按授权操作' : '用户工作区 · 只读查看任务' }}</span>
         </div>
         <div v-if="canManage && (view === 'tasks' || hasBackendWarning)" class="top-actions">
@@ -198,7 +199,7 @@
         <div class="topbar-tools">
           <template v-if="view === 'dashboard'">
             <span v-if="dashboard.updatedAt" class="dashboard-updated" :title="dashboard.updatedAt">
-              上次更新 {{ dashboard.updatedAt.slice(11) }}
+              更新于 {{ dashboard.updatedAt.slice(11) }}
             </span>
             <button class="btn icon-only dashboard-refresh" type="button" :disabled="dashboard.loading"
               :aria-busy="dashboard.loading" aria-label="刷新总览" title="刷新总览" @click="loadDashboard()">
@@ -233,7 +234,7 @@
 
         <template v-if="view === 'dashboard'">
           <DashboardView :dashboard="dashboard" @tasks="showFilteredTasks" @execution="openExecution"
-            :status="backendStatus" :can-manage="canManage" :pending-actions="pendingActions"
+            :can-manage="canManage" :pending-actions="pendingActions"
             @queue="openWaitingQueue" @rerun="rerunFromDashboard"
             @record="openHistoryRecord" @detail="detailPid = $event" @logs="openDashboardLogs" />
         </template>
@@ -414,6 +415,7 @@ import ServiceStatus from './components/ServiceStatus.vue';
 import ThemeToggle from './components/ThemeToggle.vue';
 import ToastStack from './components/ToastStack.vue';
 import DashboardView from './views/DashboardView.vue';
+import DashboardHealth from './components/DashboardHealth.vue';
 import RuntimeOverview from './components/RuntimeOverview.vue';
 import TaskWorkspaceView from './views/TaskWorkspaceView.vue';
 import ExecutionLogsView from './views/ExecutionLogsView.vue';
@@ -1100,6 +1102,18 @@ onUnmounted(() => {
 @media (max-width: 980px) { .content { scroll-margin-top: 0; } }
 .nav-unread { position: absolute; inset-block-start: 3px; inset-inline-end: 4px; padding: 1px 5px; border-radius: 10px; background: var(--brand-fill); color: var(--on-brand); font-size: 11px; }
 .topbar > .page-title { margin-inline-end: auto; }
+.dashboard-page .page-title { display: flex; align-items: center; gap: 18px; }
+.dashboard-page .page-title h2 { font-size: 23px; white-space: nowrap; }
+.dashboard-page .topbar-tools :deep(.theme-toggle) {
+  background: transparent; border-color: transparent; width: 36px; padding: 6px;
+}
+.dashboard-page .topbar-tools :deep(.theme-toggle span) { display: none; }
+.dashboard-page .topbar-tools :deep(.theme-toggle:hover) { background: var(--panel-soft); }
+@media (max-width: 760px) {
+  .dashboard-page .page-title { gap: 10px; flex-wrap: wrap; row-gap: 0; }
+  .dashboard-page .page-title h2 { font-size: 20px; }
+  .dashboard-page .topbar-tools { gap: 3px; }
+}
 .dashboard-updated { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .dashboard-refresh, .sidebar-toggle { background: transparent; border-color: transparent; color: var(--muted-strong); }
 .dashboard-refresh:hover, .sidebar-toggle:hover { background: var(--panel-soft); }

@@ -1,205 +1,119 @@
 <template>
-  <section class="surface-card dashboard-resources" aria-labelledby="dashboard-resources-heading">
-    <header class="resource-head">
-      <div class="resource-title">
-        <h2 id="dashboard-resources-heading">资源使用</h2>
-        <span v-if="samples.length" class="resource-period muted">
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <circle cx="8" cy="8" r="6.25" /><path d="M8 4.5V8l2.5 1.5" />
-          </svg>
-          最近 1 小时
-        </span>
-      </div>
-      <span v-if="samples.length" class="resource-hint muted" :id="chartId + '-hint'">在曲线上选点，查看当时运行的任务</span>
-    </header>
-    <p v-if="metrics.warning" class="resource-note muted" role="status">{{ metrics.warning }}</p>
-    <div class="resource-timeline" :class="{ 'no-history': !samples.length }">
-      <div v-for="plot in plots" :key="plot.key" class="resource-chart" :class="plot.key">
-        <div class="resource-chart-head">
+  <div class="resource-review">
+    <p v-if="metrics.warning" class="resource-note" role="status">{{ metrics.warning }}</p>
+    <div class="resource-timeline" :class="{ 'no-history': !timeline.points.length }">
+      <div class="readings">
+        <div v-for="plot in plots" :key="plot.key" class="reading" :class="plot.key">
           <dl class="resource-current" :aria-label="'当前' + plot.label + '使用率'">
-            <dt>{{ plot.label.trim() }}</dt>
+            <dt>{{ plot.label }}</dt>
             <dd>{{ percent(metrics[plot.current]) }}</dd>
           </dl>
-          <button v-if="samples.length" type="button" class="resource-peak" :aria-label="plot.label + '峰值'"
-            :aria-pressed="activeMetric === plot.key && isPeak" :disabled="!peaks[plot.key]" @click="selectPeak(plot.key)">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 12.5 5 6.8l2 2.6L10.5 3 15 12.5Z" /></svg>
-            <span>峰值</span>
-            <strong>{{ percent(peaks[plot.key]?.[plot.key]) }}</strong>
+          <button v-if="timeline.points.length" type="button" class="resource-peak" :aria-label="plot.key === 'cpu' ? 'CPU 峰值' : '内存峰值'"
+            :aria-pressed="timeline.peakKey === plot.key" :disabled="!timeline.peaks[plot.key]"
+            @click="timeline.selectPeak(plot.key)">
+            峰值 <strong>{{ percent(timeline.peaks[plot.key]?.[plot.key]) }}</strong>
           </button>
         </div>
-        <div v-if="samples.length" class="resource-chart-body">
-          <div class="resource-scale muted" aria-hidden="true">
-            <span v-for="value in [100, 50, 0]" :key="value" :style="{ top: plotY(value) + '%' }">{{ value }}%</span>
-          </div>
-          <div v-if="series[plot.key].length" class="resource-plot" role="slider" tabindex="0"
-            :aria-label="plot.label + '曲线'" :aria-describedby="chartId + '-hint'" aria-valuemin="0" :aria-valuemax="series[plot.key].length - 1"
-            :aria-valuenow="selectedIndex(plot.key)" :aria-valuetext="sampleLabel(series[plot.key][selectedIndex(plot.key)], plot.key)"
-            @pointermove="preview($event, plot.key)" @pointerleave="hover = null"
-            @click="hover = null; selectPointer($event, plot.key)" @keydown="hover = null; selectKey($event, plot.key)">
-            <svg viewBox="0 0 600 100" preserveAspectRatio="none" aria-hidden="true">
+      </div>
+      <div v-if="timeline.points.length" class="graph">
+        <div class="resource-plot" ref="plotElement" role="slider" tabindex="0"
+          aria-label="CPU 和内存使用率采样时间" aria-valuemin="0" :aria-valuemax="timeline.points.length - 1"
+          :aria-valuenow="selectedIndex" :aria-valuetext="sampleLabel" :aria-describedby="chartId + '-hint'"
+          @pointerdown="startSelection" @pointermove="preview" @pointerup="selectPointer"
+          @pointerleave="hover = null" @pointercancel="hover = null" @keydown="selectKey">
+          <svg viewBox="0 0 600 100" preserveAspectRatio="none" aria-hidden="true">
+            <path v-for="value in guides" :key="value" class="plot-guide" :d="'M0 ' + plotY(value) + ' H600'" />
+            <g v-for="plot in plots" :key="plot.key" :class="plot.key">
               <defs>
-                <linearGradient :id="chartId + '-' + plot.key" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" :y2="plotY(0)">
-                  <stop offset="0" stop-color="currentColor" stop-opacity=".26" />
-                  <stop offset="1" stop-color="currentColor" stop-opacity=".035" />
+                <linearGradient :id="chartId + plot.key" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="94">
+                  <stop offset="0" stop-color="currentColor" stop-opacity=".25" />
+                  <stop offset="1" stop-color="currentColor" stop-opacity=".015" />
                 </linearGradient>
               </defs>
-              <path v-for="value in [100, 75, 50, 25, 0]" :key="value" class="plot-guide" :d="'M0 ' + plotY(value) + ' H600'" />
-              <path class="plot-area" :fill="'url(#' + chartId + '-' + plot.key + ')'" :d="paths[plot.key].area" />
+              <path class="plot-area" :fill="'url(#' + chartId + plot.key + ')'" :d="paths[plot.key].area" />
               <path class="plot-line" :d="paths[plot.key].line" />
-            </svg>
-            <span v-if="isSurge" class="surge-window" :style="surgeWindow" aria-hidden="true"></span>
-            <span v-for="surge in surgesByMetric[plot.key]" :key="surge.time" class="surge-marker"
-              :style="{ left: position(surge.at) + '%', top: plotY(surge.after) + '%' }" aria-hidden="true"></span>
-            <span v-if="peaks[plot.key]" class="peak-flag" aria-hidden="true"
-              :class="{ right: position(peaks[plot.key].at) > 55 }"
-              :style="{ left: position(peaks[plot.key].at) + '%', top: plotY(peaks[plot.key][plot.key]) + '%' }">
-              {{ percent(peaks[plot.key][plot.key]) }}
-            </span>
-            <span v-if="cursor" class="plot-cursor" :style="{ left: position(cursor.at) + '%' }" aria-hidden="true"></span>
-            <span v-if="cursor?.[plot.key] != null" class="plot-point"
-              :style="{ left: position(cursor.at) + '%', top: plotY(cursor[plot.key]) + '%' }" aria-hidden="true"></span>
-            <span v-if="hover" class="plot-value" :class="{ right: position(hover.at) > 50 }" aria-hidden="true"
-              :style="{ left: position(hover.at) + '%' }">
-              {{ displayDateTime(hover.time).slice(11) }} · {{ percent(hover[plot.key]) }}
-            </span>
+            </g>
+          </svg>
+          <div class="resource-scale" aria-hidden="true">
+            <span v-for="value in guides" :key="value" :style="{ top: plotY(value) + '%' }">{{ value }}%</span>
           </div>
-          <div v-else class="resource-plot resource-plot-empty muted">暂无采样</div>
+          <span v-if="timeline.isSurge" class="surge-window" :style="timeline.surgeWindow"></span>
+          <span v-for="surge in timeline.surges" :key="surge.metric + surge.time" class="surge-marker" :class="surge.metric"
+            :style="{ left: timeline.position(surge.at) + '%', top: plotY(surge.after) + '%' }"></span>
+          <div v-if="timeline.selected" class="plot-cursor" :style="{ left: timeline.position(timeline.selected.at) + '%' }">
+            <template v-for="plot in plots" :key="plot.key">
+              <span v-if="Number.isFinite(timeline.selected[plot.key])" class="plot-point" :class="plot.key"
+                :style="{ top: plotY(timeline.selected[plot.key]) + '%' }"></span>
+            </template>
+          </div>
+          <template v-if="hover">
+            <span class="hover-line" :style="{ left: timeline.position(hover.at) + '%' }"></span>
+            <div class="plot-value" aria-hidden="true" :class="{ right: timeline.position(hover.at) > 50 }"
+              :style="{ left: timeline.position(hover.at) + '%' }">
+              <time>{{ clockTime(hover.time) }}</time>
+              <span v-for="plot in plots" :key="plot.key" :class="plot.key">{{ plot.label }} <b>{{ percent(hover[plot.key]) }}</b></span>
+            </div>
+          </template>
         </div>
+        <div class="resource-axis" aria-hidden="true">
+          <span v-for="tick in ticks" :key="tick.at" :class="{ selected: tick.selected }"
+            :style="{ left: timeline.position(tick.at) + '%' }">{{ tick.label }}</span>
+        </div>
+        <span class="chart-hint" :id="chartId + '-hint'">点击、拖动或用左右方向键选择时间，查看当时运行的任务</span>
       </div>
-      <div v-if="samples.length" class="resource-axis resource-aligned muted" aria-hidden="true">
-        <span v-for="tick in ticks" :key="tick.at" :style="{ left: position(tick.at) + '%' }">{{ tick.label }}</span>
-      </div>
+      <p v-else class="resource-note">暂无资源采样</p>
     </div>
-    <template v-if="samples.length">
-      <section v-if="surges.length" class="resource-surges" aria-labelledby="resource-surges-heading">
-        <div class="surge-head">
-          <h3 id="resource-surges-heading">资源突增</h3>
-          <button v-if="surges.length > surgeLimit" type="button" class="surge-toggle"
-            :aria-controls="chartId + '-surges'" :aria-expanded="expanded" @click="expanded = !expanded">
-            {{ expanded ? '收起' : '展开全部 ' + surges.length + ' 条' }}
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
-          </button>
-        </div>
-        <div class="surge-choices" :id="chartId + '-surges'">
-          <button v-for="surge in visibleSurges" :key="surge.metric + surge.time" type="button" class="surge-choice" :class="surge.metric"
-            :aria-pressed="isSelectedSurge(surge)" @click="selectSurge(surge)">
-            <span class="surge-metric">{{ surgeLabel(surge.metric) }}</span>
-            <span class="muted">{{ clockTime(surge.time) }}</span>
-            <strong>+{{ Math.round((surge.after - surge.before) * 10) / 10 }} 个百分点</strong>
-          </button>
-        </div>
-      </section>
-      <section v-if="selected" class="resource-results" aria-labelledby="resource-peak-heading">
-        <div class="resource-selection">
-          <h3 id="resource-peak-heading">{{ isSurge ? '突增时运行' : isPeak ? '峰值时运行' : '选中时运行' }}</h3>
-          <span v-if="isSurge" class="muted">
-            {{ displayDateTime(selected.from) }} – {{ clockTime(selected.time) }}
-            · {{ surgeLabel(selected.metric) }} {{ percent(selected.before) }} → {{ percent(selected.after) }}
-          </span>
-          <span v-else class="muted">{{ displayDateTime(selected.time) }} · CPU {{ percent(selected.cpu) }} · 内存 {{ percent(selected.memory) }}</span>
-        </div>
-        <p v-if="loading" class="resource-note muted" role="status">正在查找当时运行的任务…</p>
-        <div v-else-if="error" class="resource-selection">
-          <p class="resource-note" role="alert">{{ error }}</p>
-          <button class="btn" type="button" @click="retry++">重试</button>
-        </div>
-        <ul v-else-if="runs.length" class="resource-runs">
-          <li v-for="run in runs" :key="run.run_id" class="resource-run">
-            <div class="run-caption">
-              <button class="resource-task" type="button" @click="$emit('execution', run.run_id, run.history || null)">{{ run.task_name }}</button>
-              <span class="run-time">{{ runLabel(run) }}</span>
-              <span v-if="isSurge" :class="['run-timing', { 'recent-start': recentStart(run) }]">{{ startLabel(run) }}</span>
-            </div>
-            <div class="run-track resource-aligned" aria-hidden="true">
-              <span v-if="isSurge" class="surge-window" :style="surgeWindow" aria-hidden="true"></span>
-              <span class="plot-cursor" :style="{ left: position(selected.at) + '%' }" aria-hidden="true"></span>
-              <span class="run-bar" :style="runBar(run)" aria-hidden="true"></span>
-            </div>
-          </li>
-        </ul>
-        <p v-else class="resource-note muted">{{ isSurge ? '突增期间没有任务在运行。' : '该时刻没有任务在运行。' }}</p>
-        <p v-if="truncated" class="resource-note muted">仅显示最近启动的任务。</p>
-      </section>
-    </template>
-    <p v-else-if="loaded && !metrics.warning" class="resource-note muted">暂无资源采样。</p>
-  </section>
+    <section v-if="timeline.surges.length" class="resource-surges" aria-labelledby="resource-surges-heading">
+      <div class="surge-head">
+        <h3 id="resource-surges-heading">资源突增</h3>
+        <button v-if="timeline.surges.length > surgeLimit" class="surge-toggle" type="button"
+          :aria-controls="chartId + '-surges'" :aria-expanded="expanded" @click="expanded = !expanded">
+          {{ expanded ? '收起' : '展开全部 ' + timeline.surges.length + ' 条' }}
+        </button>
+      </div>
+      <div class="surge-choices" :id="chartId + '-surges'">
+        <button v-for="surge in visibleSurges" :key="surge.metric + surge.time" type="button" class="surge-choice"
+          :class="surge.metric" :aria-pressed="isSelectedSurge(surge)" @click="timeline.select(surge)">
+          <span>{{ surge.metric === 'cpu' ? 'CPU' : '内存' }}</span>
+          <time>{{ clockTime(surge.time) }}</time>
+          <strong>+{{ Math.round((surge.after - surge.before) * 10) / 10 }} 个百分点</strong>
+        </button>
+      </div>
+    </section>
+  </div>
 </template>
 
 <script setup>
 import { computed, ref, useId, watch } from 'vue';
-import { api } from '../api.js';
-import { displayDateTime, timestamp } from '../timebase.js';
+import { displayDateTime } from '../timebase.js';
+import { useChartWidth } from '../composables/useChartWidth.js';
+import { clockTime, percent, plots } from '../composables/useResourceTimeline.js';
 
-const props = defineProps({ metrics: { type: Object, required: true }, loaded: Boolean });
-defineEmits(['execution']);
-
+const { timeline } = defineProps({
+  metrics: { type: Object, required: true },
+  timeline: { type: Object, required: true },
+});
 const chartId = useId();
-const plots = [
-  { key: 'cpu', label: 'CPU ', current: 'current' },
-  { key: 'memory', label: '内存', current: 'current_memory' },
-];
+const guides = [100, 80, 60, 40, 20, 0];
 const surgeLimit = 3;
 const expanded = ref(false);
-const metric = ref('cpu');
-const point = ref(null);
 const hover = ref(null);
-const cursor = computed(() => hover.value || selected.value);
-const useLatestSurge = ref(true);
-const runs = ref([]);
-const truncated = ref(false);
-const loading = ref(false);
-const error = ref('');
-const retry = ref(0);
+const plotElement = ref(null);
+const width = useChartWidth(plotElement);
+watch(() => timeline.samples, () => { hover.value = null; });
 
-function percent(value) {
-  return value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toFixed(1) + '%';
-}
-
-const samples = computed(() => (props.metrics.samples || []).map(sample => ({ ...sample, at: timestamp(sample.time) }))
-  .filter(sample => Number.isFinite(sample.at)).sort((left, right) => left.at - right.at));
-const start = computed(() => samples.value[0]?.at);
-const end = computed(() => samples.value.at(-1)?.at);
-const surges = computed(() => (props.metrics.surges || []).map(surge => ({
-  ...surge, at: timestamp(surge.time), fromAt: timestamp(surge.from),
-})).filter(surge => surge.at >= start.value && surge.at <= end.value && surge.fromAt < surge.at));
-const surgesByMetric = computed(() => Object.fromEntries(plots.map(({ key }) => [
-  key, surges.value.filter(surge => surge.metric === key),
-])));
-const series = computed(() => Object.fromEntries(plots.map(({ key }) => [
-  key, samples.value.filter(sample => sample[key] != null && Number.isFinite(sample[key])),
-])));
-const peaks = computed(() => Object.fromEntries(plots.map(({ key }) => [
-  key, series.value[key].reduce((peak, sample) => !peak || sample[key] > peak[key] ? sample : peak, null),
-])));
-const activeMetric = computed(() => peaks.value[metric.value] ? metric.value : 'memory');
-const selected = computed(() => {
-  if (point.value && point.value.at >= start.value && point.value.at <= end.value) return point.value;
-  if (useLatestSurge.value && surges.value.length) return surges.value[0];
-  return peaks.value[activeMetric.value];
-});
-const isSurge = computed(() => Boolean(selected.value?.from));
-const isPeak = computed(() => !isSurge.value && Boolean(selected.value) && selected.value.at === peaks.value[activeMetric.value]?.at);
 function isSelectedSurge(surge) {
-  return isSurge.value && selected.value.metric === surge.metric && selected.value.time === surge.time;
+  return timeline.isSurge && timeline.selected.metric === surge.metric && timeline.selected.time === surge.time;
 }
 const visibleSurges = computed(() => {
-  const all = surges.value;
+  const all = timeline.surges;
   if (expanded.value || all.length <= surgeLimit) return all;
-  // Keep a manually selected older surge visible when collapsing or receiving new samples.
+  // Keep an older selection visible when collapsing or receiving new samples.
   const index = all.findIndex(isSelectedSurge);
   if (index >= surgeLimit) return [...all.slice(0, surgeLimit - 1), all[index]];
   return all.slice(0, surgeLimit);
 });
-const surgeWindow = computed(() => {
-  if (!isSurge.value) return {};
-  const left = position(selected.value.fromAt);
-  return { left: left + '%', width: (position(selected.value.at) - left) + '%' };
-});
 
-function position(at) {
-  const window = end.value - start.value;
-  return window > 0 ? Math.max(0, Math.min(100, (at - start.value) / window * 100)) : 50;
-}
 function plotY(value) {
   return 94 - value * 0.88;
 }
@@ -213,11 +127,11 @@ const paths = computed(() => Object.fromEntries(plots.map(({ key }) => {
     area += segment + 'V' + plotY(0) + 'H' + firstX + 'Z';
     segment = '';
   }
-  for (const sample of samples.value) {
+  for (const sample of timeline.samples) {
     const valid = Number.isFinite(sample[key]);
     if (sample.gap_before || !valid) closeSegment();
     if (!valid) continue;
-    const x = position(sample.at) * 6;
+    const x = timeline.position(sample.at) * 6;
     if (!segment) firstX = x;
     segment += (segment ? 'L' : 'M') + x + ' ' + plotY(sample[key]);
   }
@@ -225,271 +139,161 @@ const paths = computed(() => Object.fromEntries(plots.map(({ key }) => {
   return [key, { line, area }];
 })));
 
-function nearest(list, at) {
+function nearest(at) {
+  const points = timeline.points;
   let closest = 0;
-  for (let i = 1; i < list.length; i++) {
-    if (Math.abs(list[i].at - at) < Math.abs(list[closest].at - at)) closest = i;
+  for (let i = 1; i < points.length; i++) {
+    if (Math.abs(points[i].at - at) < Math.abs(points[closest].at - at)) closest = i;
   }
   return closest;
 }
-function selectedIndex(key) {
-  return nearest(series.value[key], selected.value?.at);
-}
-function sampleLabel(sample, key) {
-  return displayDateTime(sample.time) + ' · ' + percent(sample[key]);
-}
-function selectPeak(key) {
-  useLatestSurge.value = false;
-  metric.value = key;
-  point.value = null;
-}
-function selectSurge(surge) {
-  useLatestSurge.value = false;
-  metric.value = surge.metric;
-  point.value = surge;
-}
-function selectPoint(key, index) {
-  const sample = series.value[key][index];
-  const surge = surgesByMetric.value[key].find(item => item.time === sample.time);
-  if (surge) {
-    selectSurge(surge);
-    return;
-  }
-  useLatestSurge.value = false;
-  metric.value = key;
-  point.value = sample;
-}
-function pointerIndex(event, key) {
+const selectedIndex = computed(() => timeline.selected ? nearest(timeline.selected.at) : timeline.points.length - 1);
+const sampleLabel = computed(() => {
+  const sample = timeline.selected;
+  if (!sample) return '未选择时间';
+  return displayDateTime(sample.time) + '，CPU ' + percent(sample.cpu) + '，内存 ' + percent(sample.memory);
+});
+function pointerSample(event) {
   const bounds = event.currentTarget.getBoundingClientRect();
-  const at = start.value + (event.clientX - bounds.left) / bounds.width * (end.value - start.value);
-  return nearest(series.value[key], at);
+  return timeline.points[nearest(timeline.start + (event.clientX - bounds.left) / bounds.width * (timeline.end - timeline.start))];
 }
-function preview(event, key) {
-  if (event.pointerType === 'mouse') hover.value = series.value[key][pointerIndex(event, key)];
+// Preview while dragging. Only query matching runs after the pointer is released.
+function startSelection(event) {
+  if (!event.isPrimary || event.button !== 0) return;
+  event.currentTarget.setPointerCapture(event.pointerId);
+  hover.value = pointerSample(event);
 }
-function selectPointer(event, key) {
-  selectPoint(key, pointerIndex(event, key));
+function preview(event) {
+  if (event.isPrimary && (event.pointerType === 'mouse' || event.currentTarget.hasPointerCapture(event.pointerId))) {
+    hover.value = pointerSample(event);
+  }
 }
-watch(samples, () => { hover.value = null; });
-function selectKey(event, key) {
-  const last = series.value[key].length - 1;
-  const index = selectedIndex(key);
+function selectPointer(event) {
+  if (!event.isPrimary || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+  const sample = pointerSample(event);
+  const bounds = event.currentTarget.getBoundingClientRect();
+  const y = (event.clientY - bounds.top) / bounds.height * 100;
+  const surge = timeline.surges.filter(item => item.time === sample.time)
+    .sort((a, b) => Math.abs(y - plotY(a.after)) - Math.abs(y - plotY(b.after)))[0];
+  hover.value = null;
+  timeline.select(surge || sample);
+}
+function selectKey(event) {
+  const last = timeline.points.length - 1;
+  const index = selectedIndex.value;
   const target = { ArrowLeft: index - 1, ArrowDown: index - 1, ArrowRight: index + 1, ArrowUp: index + 1, Home: 0, End: last }[event.key];
   if (target == null) return;
   event.preventDefault();
-  selectPoint(key, Math.max(0, Math.min(last, target)));
-}
-function clockTime(time) {
-  return displayDateTime(time).slice(11, 19);
-}
-const ticks = computed(() => {
-  const span = end.value - start.value;
-  if (!span) return [{ at: start.value, label: clockTime(samples.value[0].time) }];
-  const intervals = span >= 300000 ? 4 : span >= 2000 ? 2 : 1;
-  return Array.from({ length: intervals + 1 }, (_, i) => {
-    const at = start.value + span * i / intervals;
-    return { at, label: clockTime(new Date(at).toISOString()).slice(0, intervals === 4 ? 5 : 8) };
-  });
-});
-function surgeLabel(key) {
-  return plots.find(plot => plot.key === key)?.label.trim() || '';
-}
-function runLabel(run) {
-  return clockTime(run.start_time) + ' – ' + (run.end_time ? clockTime(run.end_time) : '运行中');
-}
-function recentStart(run) {
-  return timestamp(run.start_time) >= selected.value.fromAt - 30000;
-}
-function startLabel(run) {
-  if (timestamp(run.start_time) >= selected.value.fromAt) return '突增期间启动';
-  return recentStart(run) ? '突增前刚启动' : '此前已在运行';
-}
-function runBar(run) {
-  const left = position(timestamp(run.start_time));
-  const right = run.end_time ? position(timestamp(run.end_time)) : 100;
-  return { left: left + '%', width: Math.max(0, right - left) + '%' };
+  hover.value = null;
+  const sample = timeline.points[Math.max(0, Math.min(last, target))];
+  timeline.select(timeline.surges.find(item => item.time === sample.time) || sample);
 }
 
-watch([() => selected.value?.time, () => selected.value?.from, retry], async ([time, from], _, onCleanup) => {
-  runs.value = [];
-  truncated.value = false;
-  error.value = '';
-  loading.value = Boolean(time);
-  if (!time) return;
-  const controller = new AbortController();
-  onCleanup(() => controller.abort());
-  try {
-    const result = await api.resourcePeak(time, from, controller.signal);
-    if (controller.signal.aborted) return;
-    runs.value = result.items || [];
-    truncated.value = Boolean(result.truncated);
-  } catch (failure) {
-    if (!controller.signal.aborted) error.value = failure.message || '无法读取当时运行的任务。';
-  } finally {
-    if (!controller.signal.aborted) loading.value = false;
+const ticks = computed(() => {
+  const span = timeline.end - timeline.start;
+  const short = span < 300000;
+  const spacing = short ? 66 : 48;
+  const intervals = Math.min(6, Math.floor(width.value / spacing), Math.floor(span / (short ? 1000 : 60000)));
+  const ticks = [];
+  const selection = timeline.selected;
+  function add(at, selected) {
+    const text = clockTime(new Date(at).toISOString());
+    ticks.push({ at, selected, label: short ? text : text.slice(0, 5) });
   }
-}, { immediate: true });
+  if (selection) add(selection.at, true);
+  for (let i = 0; i <= intervals; i++) {
+    const at = timeline.start + span * i / (intervals || 1);
+    if (!selection || Math.abs(at - selection.at) * width.value >= spacing * span && span > 0) add(at, false);
+  }
+  return ticks;
+});
 </script>
 
 <style scoped>
-.dashboard-resources {
-  --scale-width: 34px;
-  --scale-gap: 10px;
-  --cpu-line: var(--chart-gold);
-  --cpu-text: var(--brand);
-  --memory-line: var(--chart-green);
-  --memory-text: var(--success);
-  container: resources / inline-size;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
-  min-width: 0;
-  padding: var(--panel-padding);
-  font-variant-numeric: tabular-nums;
+.resource-review { display: grid; gap: 14px; min-width: 0; }
+.resource-timeline {
+  display: grid; grid-template-columns: var(--resource-inset) minmax(0, 1fr);
+  padding-right: var(--resource-end);
 }
-.cpu { --curve-color: var(--cpu-line); --curve-text: var(--cpu-text); }
-.memory { --curve-color: var(--memory-line); --curve-text: var(--memory-text); }
-.resource-head, .resource-title, .resource-chart-head, .resource-selection, .surge-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-}
-.resource-head, .resource-chart-head, .surge-head { justify-content: space-between; }
-.resource-head h2, .resource-selection h3, .resource-surges h3 {
-  margin: 0; color: var(--ink); font-size: 14px; font-weight: 600;
-}
-.resource-head h2 { font-size: 16px; }
-.resource-head .muted, .resource-selection .muted, .resource-note { font-size: 12px; }
-.resource-period, .resource-peak, .surge-toggle {
-  display: inline-flex; gap: 5px; align-items: center; white-space: nowrap;
-}
-.resource-period svg, .resource-peak svg, .surge-toggle svg {
-  width: 15px; height: 15px; stroke: currentColor; fill: none;
-  stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round;
-}
-.resource-timeline, .resource-chart, .resource-runs, .resource-results, .resource-surges {
-  display: grid; min-width: 0; gap: 8px;
-}
-.resource-chart + .resource-chart { margin-top: 4px; }
-.no-history { display: flex; flex-wrap: wrap; gap: 12px 28px; }
-.no-history .resource-chart { margin: 0; }
-.resource-current, .resource-current dt, .surge-metric {
-  display: inline-flex; align-items: center; gap: 8px; margin: 0; font-weight: 600;
-}
-.resource-current dt::before, .surge-metric::before {
-  content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--curve-color);
-}
-.resource-current dd { margin: 0; font-size: 18px; color: var(--ink); }
-.resource-peak, .surge-choice {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--ink);
-  font-size: 12px;
-}
-.resource-peak { min-height: 32px; padding: 4px 10px; color: var(--muted); }
-.resource-peak svg, .resource-peak strong, .surge-choice strong { color: var(--curve-text); }
-.resource-peak strong, .surge-choice strong { font-size: 13px; font-weight: 600; }
-.resource-peak[aria-pressed='true'], .surge-choice[aria-pressed='true'] {
-  border-color: color-mix(in srgb, var(--curve-color) 60%, var(--line));
-  background: color-mix(in srgb, var(--curve-color) 9%, var(--panel));
-}
-.resource-peak:enabled:hover, .surge-choice:hover { border-color: var(--curve-color); }
-.resource-chart-body {
-  display: grid; grid-template-columns: var(--scale-width) minmax(0, 1fr); gap: var(--scale-gap);
-}
-.resource-scale, .resource-axis { position: relative; font-size: 11px; }
-.resource-scale span { position: absolute; inset-inline-end: 0; transform: translateY(-50%); }
-.resource-aligned { margin-inline-start: calc(var(--scale-width) + var(--scale-gap)); }
+.cpu { --curve-color: var(--cpu-line); --curve-text: var(--dashboard-accent); }
+.memory { --curve-color: var(--memory-line); --curve-text: var(--memory-line); }
+.readings { display: flex; flex-direction: column; justify-content: space-around; gap: 12px; margin-right: 55px; padding-right: 10px; border-right: 1px solid var(--line); }
+.reading { display: flex; align-items: end; flex-wrap: wrap; gap: 0 12px; }
+.resource-current, dd { margin: 0; }
+dt, .surge-choice span { display: flex; align-items: center; gap: 8px; }
+dt { color: var(--ink); font-weight: 500; }
+dt::before, .surge-choice span::before { content: ''; width: 19px; height: 3px; background: var(--curve-color); border-radius: 2px; }
+dd { font-size: clamp(21px, 1.9vw, 30px); font-weight: 650; line-height: 1.3; color: var(--ink-strong); margin-top: 4px; }
+button { border: 0; padding: 0; background: transparent; color: var(--muted-strong); font-size: 13px; min-height: 32px; }
+.resource-peak { white-space: nowrap; padding: 0 1px; border-bottom: 1px dotted var(--line-strong); }
+.resource-peak strong { font-weight: 500; }
+.resource-peak[aria-pressed=true], .resource-peak:enabled:hover { color: var(--curve-text); border-color: currentColor; }
+.no-history { grid-template-columns: minmax(0, 1fr); padding: 0; }
+.no-history .readings { flex-direction: row; justify-content: center; gap: 50px; padding: 0; margin: 0; border: none; }
+.no-history p { text-align: center; }
+.graph { min-width: 0; }
 .resource-plot {
-  position: relative; height: clamp(150px, 18vh, 184px); min-width: 0; cursor: crosshair;
+  height: calc(var(--chart-height) + 24px); position: relative; cursor: crosshair;
+  touch-action: pan-y pinch-zoom; user-select: none;
 }
-.resource-plot:focus-visible { outline: 2px solid var(--curve-color); outline-offset: 2px; }
-.resource-plot svg { display: block; width: 100%; height: 100%; color: var(--curve-color); }
+.resource-plot:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+.resource-plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+g { color: var(--curve-color); }
 .plot-line, .plot-guide { fill: none; vector-effect: non-scaling-stroke; }
-.plot-line { stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.plot-guide { stroke: var(--line); stroke-width: 1; stroke-dasharray: 4 5; }
-.surge-window, .surge-marker, .plot-cursor, .plot-point { position: absolute; pointer-events: none; }
-.surge-window {
-  inset-block: 6%; min-width: 3px; background: var(--muted); opacity: .12;
-}
-.surge-marker, .plot-point {
-  width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--panel);
-  background: var(--curve-color); transform: translate(-50%, -50%);
-}
-.plot-cursor { inset-block: 6%; border-left: 1px dashed var(--muted); opacity: .75; z-index: 1; }
-.peak-flag, .plot-value {
-  position: absolute; z-index: 2; pointer-events: none; white-space: nowrap; font-size: 11px;
-  border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px; background: var(--panel);
-  color: var(--curve-text); transform: translate(9px, -50%);
-}
-.right { transform: translate(calc(-100% - 9px), -50%); }
-.plot-value { top: 23%; font-size: 12px; box-shadow: var(--panel-shadow); z-index: 3; }
-.resource-plot:has(.plot-value) .peak-flag { visibility: hidden; }
-@media (prefers-reduced-motion: no-preference) {
-  .resource-plot svg { animation: plot-in 320ms var(--ease-out); }
-  @keyframes plot-in { from { opacity: .25; } }
-}
-.plot-point {
-  width: 10px; height: 10px; z-index: 2;
-  box-shadow: 0 0 0 2px var(--panel), 0 0 0 6px color-mix(in srgb, var(--curve-color) 18%, transparent);
-}
-.resource-plot-empty { display: grid; place-items: center; font-size: 12px; cursor: default; }
-.resource-axis { height: 17px; margin-top: -4px; }
+.plot-line { stroke: currentColor; stroke-width: 2.6; stroke-linejoin: round; stroke-linecap: round; }
+.plot-guide { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 4 5; }
+.resource-scale, .resource-axis { font-size: 12px; color: var(--muted-strong); }
+.resource-scale span { position: absolute; right: calc(100% + 10px); transform: translateY(-50%); }
+.resource-axis { position: relative; height: 18px; }
 .resource-axis span { position: absolute; transform: translateX(-50%); }
-.resource-axis span:first-child:not(:only-child) { transform: none; }
-.resource-axis span:last-child:not(:only-child) { transform: translateX(-100%); }
-
-.resource-surges, .resource-results { border-top: 1px solid var(--line); padding-top: 12px; }
-.surge-toggle {
-  padding: 3px 0; border: none; background: transparent; color: var(--muted); font-size: 12px;
+.resource-axis .selected { color: var(--dashboard-accent); font-weight: 600; }
+.chart-hint { width: 1px; height: 1px; overflow: hidden; position: absolute; clip-path: inset(50%); }
+.surge-window, .surge-marker, .plot-cursor, .plot-point, .hover-line, .plot-value { position: absolute; pointer-events: none; }
+.surge-window { inset-block: 6%; min-width: 3px; background: var(--accent-soft); }
+.plot-cursor, .hover-line { inset-block: 0; width: 0; }
+.plot-cursor::before, .hover-line::before { content: ''; position: absolute; inset-block: 6%; border-left: 2px dashed var(--chart-gold); }
+.hover-line::before { border-left: 1px solid var(--muted-strong); }
+.plot-point, .surge-marker {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--curve-color);
+  box-shadow: 0 0 0 1.5px var(--panel); transform: translate(-50%, -50%);
 }
-.surge-toggle:hover { color: var(--ink); }
-.surge-toggle[aria-expanded='true'] svg { transform: rotate(180deg); }
+.plot-point { width: 12px; height: 12px; border: 2px solid var(--ink-strong); }
+.plot-value {
+  top: 3%; transform: translateX(10px); display: grid; gap: 3px; width: 114px;
+  padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--panel);
+  font-size: 12px; box-shadow: var(--tooltip-shadow);
+}
+.plot-value.right { transform: translateX(calc(-100% - 10px)); }
+.plot-value span { display: flex; justify-content: space-between; color: var(--curve-text); }
+.resource-note { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; margin: 0; padding-top: 12px; }
+.resource-surges { border-top: 1px solid var(--line); padding-top: 10px; }
+.surge-head, .surge-choice { display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.surge-head { margin-bottom: 6px; }
+h3 { margin: 0; font-size: 14px; }
+.surge-toggle:hover { color: var(--brand-strong); }
 .surge-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.surge-choice {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 8px 12px;
-  min-width: 0; min-height: 40px;
-}
-.surge-metric { gap: 6px; }
-.surge-metric::before { width: 7px; height: 7px; }
-.surge-choice strong { margin-inline-start: auto; }
-.resource-note { margin: 0; overflow-wrap: anywhere; }
-.resource-note[role='alert'] { color: var(--danger); }
-.resource-runs { padding: 0; margin: 0; list-style: none; }
-.resource-run { display: grid; gap: 4px; }
-.run-caption { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; font-size: 12px; }
-.resource-task {
-  min-width: 0; padding: 3px 0; margin: 0; border: 0; background: transparent; color: var(--brand);
-  text-align: left; overflow-wrap: anywhere; font-weight: 600; font-size: 13px;
-}
-.resource-task:hover { text-decoration: underline; text-underline-offset: 3px; }
-.run-track {
-  position: relative; min-width: 0; height: 8px; overflow: hidden;
-  border-radius: 3px; background: var(--panel-soft);
-}
-.run-bar {
-  position: absolute; inset-block: 0; min-width: 2px;
-  border-radius: inherit; background: var(--brand); opacity: .7;
-}
-.run-time, .run-timing { color: var(--muted); }
-.run-timing.recent-start { color: var(--warning-ink); font-weight: 600; }
-
-@container resources (max-width: 740px) {
+.surge-choice { padding: 6px 12px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 7px; min-height: 39px; }
+.surge-choice span::before { width: 7px; height: 7px; border-radius: 50%; }
+.surge-choice strong { font-weight: 500; color: var(--curve-text); }
+.surge-choice:hover, .surge-choice[aria-pressed=true] { border-color: var(--curve-color); background: color-mix(in srgb, var(--curve-color) 8%, var(--panel)); }
+@container overview (max-width: 900px) {
+  .readings { margin-right: 48px; }
   .surge-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@container resources (max-width: 490px) {
-  .resource-title { flex: 1 0 100%; justify-content: space-between; }
-  .resource-selection { align-items: start; flex-direction: column; }
-  .resource-axis span:nth-child(2):nth-last-child(4),
-  .resource-axis span:nth-child(4):nth-last-child(2) { display: none; }
-  .surge-choices { grid-template-columns: minmax(0, 1fr); }
-  .surge-toggle { min-height: 34px; }
-  .resource-peak { min-height: 34px; }
+@container overview (max-width: 720px) {
+  .resource-timeline { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .readings { flex-direction: row; margin: 0; justify-content: start; gap: 24px; border: none; padding: 0; }
+  .reading { gap: 2px 8px; }
+  .graph { margin-left: var(--resource-inset); }
+  .resource-scale, .resource-axis { font-size: 11px; }
+  .resource-scale span { right: calc(100% + 6px); }
+  .surge-choices { grid-template-columns: 1fr; }
 }
-@media (max-width: 640px) {
-  .dashboard-resources { --scale-gap: 6px; gap: 12px; }
-  .resource-plot { height: 128px; }
+@container overview (max-width: 500px) {
+  .readings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-right: calc(-1 * var(--resource-end)); gap: 8px; }
+  dd { font-size: 20px; }
+  .resource-peak { font-size: 12px; min-height: 30px; }
+  .resource-plot { height: 148px; }
+  .plot-line { stroke-width: 2; }
 }
 </style>

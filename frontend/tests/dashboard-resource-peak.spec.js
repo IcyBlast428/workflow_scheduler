@@ -14,13 +14,17 @@ async function login(page) {
 
 async function expectChartSpace(resources, minimumHeight) {
   const { width: cardWidth } = await resources.boundingBox();
-  for (const name of ['CPU 曲线', '内存曲线']) {
-    const chart = resources.getByRole('slider', { name, exact: true });
-    await expect(chart).toBeVisible();
-    const { width, height } = await chart.boundingBox();
-    expect(height).toBeGreaterThanOrEqual(minimumHeight);
-    expect(width).toBeGreaterThanOrEqual(cardWidth - 100);
-  }
+  const chart = resources.getByRole('slider', { name: /CPU 和内存/ });
+  await expect(chart).toBeVisible();
+  const { width, height, x } = await chart.boundingBox();
+  expect(height).toBeGreaterThanOrEqual(minimumHeight);
+  expect(width).toBeGreaterThanOrEqual(cardWidth * .62);
+  const track = await resources.locator('.run-track').first().boundingBox();
+  expect(track.x).toBeCloseTo(x, 1);
+  expect(track.width).toBeCloseTo(width, 1);
+  const cursors = await resources.locator('.plot-cursor').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x));
+  expect(cursors).toHaveLength(2);
+  expect(cursors[0]).toBeCloseTo(cursors[1], 1);
 }
 
 async function mockResourceHistory(page, { includeSurges = false } = {}) {
@@ -97,7 +101,7 @@ test('dashboard compares resource peaks inline and opens the selected execution 
   expect(lookups[0]).toBe(cpuTime);
   await expect(resources).toContainText('峰值时运行');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await resources.getByRole('slider', { name: 'CPU 曲线', exact: true }).press('Home');
+  await resources.getByRole('slider', { name: /CPU 和内存/ }).press('Home');
   await expect.poll(() => lookups.at(-1)).toBe(firstTime);
   await expect(cpuTaskLink).toHaveCount(0);
   await resources.getByRole('button', { name: 'CPU 峰值', exact: true }).click();

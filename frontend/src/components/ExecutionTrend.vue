@@ -1,30 +1,22 @@
 <template>
-  <section class="surface-card execution-trend" :class="{ quiet: !total }" :aria-labelledby="headingId">
-    <header class="trend-head">
-      <div>
-        <h2 :id="headingId">执行趋势</h2>
-        <span>按结束时间统计 · {{ days ? '今天未结束' : '本小时未结束' }}</span>
-      </div>
-      <div class="range" role="group" aria-label="趋势范围">
-        <button v-for="value in [0, 7, 30]" :key="value" type="button"
-          :aria-pressed="value === days" @click="days = value">{{ value ? value + ' 天' : '24 小时' }}</button>
-      </div>
-    </header>
-    <p v-if="error" class="trend-empty" role="alert">每日趋势暂不可用 <button type="button" class="trend-logs" @click="loadDays()">重试</button></p>
-    <p v-else-if="loading && !buckets.length" class="trend-empty" role="status">正在读取每日趋势…</p>
-    <template v-else-if="total">
-      <div class="trend-summary">
+  <div class="execution-trend">
+    <div class="trend-summary">
+      <span>按结束时间统计 · {{ days ? '今天未结束' : '本小时未结束' }}</span>
+      <template v-if="total">
         <span><strong>{{ format(total) }}</strong> 次执行</span>
-        <button class="rate-key" type="button" :aria-pressed="showRate" title="成功次数 ÷ 成功与失败次数之和，点击切换折线"
-          @click="showRate = !showRate">成功率 {{ rateLabel(totals) }}</button>
         <dl class="trend-legend" aria-label="各类执行总数">
           <div v-for="item in categories" :key="item.key" :class="item.key">
             <dt>{{ item.label }}</dt>
             <dd>{{ format(totals[item.key]) }}</dd>
           </div>
         </dl>
-      </div>
-
+        <button class="rate-key" type="button" :aria-pressed="showRate" title="成功次数 ÷ 成功与失败次数之和，点击切换折线"
+          @click="ratePreference = !showRate">成功率 {{ rateLabel(totals) }}</button>
+      </template>
+    </div>
+    <p v-if="error" class="trend-empty" role="alert">每日趋势暂不可用 <button type="button" class="trend-logs" @click="loadDays()">重试</button></p>
+    <p v-else-if="loading && !buckets.length" class="trend-empty" role="status">正在读取每日趋势…</p>
+    <template v-else-if="total">
       <div class="trend-chart" :style="{ '--slots': buckets.length }">
         <div class="trend-scale" aria-hidden="true">
           <span v-for="value in ticks" :key="value">{{ format(value) }}</span>
@@ -55,8 +47,8 @@
         <div v-if="showRate && ratePoints.length" class="rate-scale" aria-hidden="true">
           <span>100%</span><span>50%</span><span>0%</span>
         </div>
-        <div class="trend-axis" aria-hidden="true">
-          <span v-for="tick in labels" :key="tick.index" :class="{ minor: tick.index % 8 && !tick.current }"
+        <div ref="axis" class="trend-axis" aria-hidden="true">
+          <span v-for="tick in labels" :key="tick.index"
             :style="{ gridColumn: tick.index + 1 }">{{ tick.current ? days ? '今天' : '本小时' : tick.text }}</span>
         </div>
       </div>
@@ -87,17 +79,20 @@
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 17h16M5 13V8m5 5V3m5 10v-3" /></svg>
       该时段暂无已结束的执行记录
     </p>
-  </section>
+  </div>
 </template>
 
 <script setup>
-import { computed, onScopeDispose, ref, useId, watch } from 'vue';
+import { computed, onScopeDispose, ref, watch, toRef } from 'vue';
 import { api } from '../api.js';
 import { successRate } from '../trendMetrics.js';
+import { useChartWidth } from '../composables/useChartWidth.js';
 
-const props = defineProps({ hours: { type: Array, required: true } });
+const props = defineProps({
+  hours: { type: Array, required: true }, days: { type: Number, required: true }, active: Boolean,
+});
 const emit = defineEmits(['logs']);
-const headingId = useId();
+
 const categories = [
   { key: 'success', label: '成功' },
   { key: 'failed', label: '失败' },
@@ -108,8 +103,10 @@ const { format } = new Intl.NumberFormat('zh-CN');
 function shortTime(hour) {
   return hour.slice(5, 16).replace('-', '/');
 }
-const days = ref(0), daily = ref([]), error = ref(false), loading = ref(false);
-const showRate = ref(true);
+const days = toRef(props, 'days'), daily = ref([]), error = ref(false), loading = ref(false);
+const inspected = ref('');
+const ratePreference = ref(null);
+const showRate = computed(() => ratePreference.value ?? Boolean(days.value));
 let controller, lastRead = 0;
 async function loadDays() {
   controller?.abort();
@@ -134,10 +131,10 @@ watch(days, () => {
   daily.value = [];
   inspected.value = '';
   loadDays();
-});
+}, { immediate: true });
 // Reuse the dashboard refresh cadence. Never poll longer ranges in the background.
-watch(() => props.hours, () => {
-  if (days.value && !loading.value && Date.now() - lastRead >= 60000) loadDays();
+watch([() => props.hours, () => props.active], () => {
+  if (props.active && days.value && !loading.value && Date.now() - lastRead >= 60000) loadDays();
 });
 onScopeDispose(() => controller?.abort());
 const rows = computed(() => days.value ? daily.value : props.hours);
@@ -151,10 +148,16 @@ const totals = computed(() => Object.fromEntries(categories.map(({ key }) => [
   key, buckets.value.reduce((sum, row) => sum + row[key], 0),
 ])));
 const total = computed(() => totals.value.success + totals.value.failed + totals.value.other);
+const axis = ref(null);
+const width = useChartWidth(axis);
 const labels = computed(() => {
-  const step = days.value === 30 ? 6 : days.value ? 2 : 4;
+  // Keep both ends labelled, with room for “本小时” even on a small screen.
+  const length = buckets.value.length;
+  const steps = days.value === 30 ? [1, 2, 3, 5, 6, 10] : days.value ? [1, 2, 3] : [1, 2, 3, 4, 6, 8];
+  const step = steps.find(n => n * width.value >= 44 * length) || steps.at(-1);
   return buckets.value.flatMap(({ hour, current }, index) =>
-    index % step === 0 || current ? [{ index, current, text: days.value ? hour.slice(5, 10).replace('-', '/') : hour.slice(11, 16) }] : []);
+    current || (index % step === 0 && (length - 1 - index) * width.value >= 44 * length)
+      ? [{ index, current, text: days.value ? hour.slice(5, 10).replace('-', '/') : hour.slice(11, 16) }] : []);
 });
 function rateLabel(row) {
   const rate = successRate(row);
@@ -176,7 +179,6 @@ const ticks = computed(() => {
 });
 
 // Keep a manual selection on the same clock hour when the dashboard refreshes.
-const inspected = ref('');
 const selected = computed(() => buckets.value.find(row => row.hour === inspected.value)
   ?? buckets.value.findLast(row => row.total > 0));
 const selectedIndex = computed(() => buckets.value.indexOf(selected.value));
@@ -206,45 +208,45 @@ function navigate(event, index) {
   container: trend / inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: 10px;
   min-width: 0;
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.execution-trend.quiet { align-self: start; }
-.trend-head, .trend-head > div, .trend-summary, .trend-legend, .trend-legend > div,
+.trend-summary, .trend-legend, .trend-legend > div,
 .trend-detail, .trend-breakdown, .trend-period, .trend-logs, .trend-empty {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 12px;
 }
-.trend-head, .trend-summary, .trend-detail { justify-content: space-between; }
-h2, dl, dd, p { margin: 0; }
-h2 { color: var(--ink); font-size: 16px; font-weight: 600; }
+.trend-detail { justify-content: space-between; }
+.trend-summary { gap: 4px 20px; }
+.trend-summary > span:first-child { margin-right: auto; }
+dl, dd, p { margin: 0; }
 strong, dd { color: var(--ink-strong); font-weight: 600; }
 .trend-summary > span { display: flex; align-items: baseline; gap: 6px; }
-.trend-summary > span strong { font-size: 22px; line-height: 1.25; }
+.trend-summary > span strong { font-size: 14px; line-height: 1.25; }
 .trend-legend { column-gap: 18px; }
 .trend-legend > div, dt { display: flex; align-items: center; gap: 6px; }
 dt::before { content: ''; width: 9px; height: 9px; border-radius: 3px; background: var(--tone); }
 dd { font-size: 13px; }
-.success { --tone: var(--chart-green); }
+.success { --tone: var(--chart-gold); }
 .failed { --tone: var(--danger); }
 .other { --tone: var(--chart-neutral); }
 
 .trend-chart {
-  display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 136px auto;
-  gap: 8px 10px; margin-top: 5px; font-size: 11px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: var(--chart-height) auto;
+  gap: 8px 10px; margin-top: 5px; font-size: 12px; color: var(--muted-strong);
 }
-.rate-scale { display: flex; flex-direction: column; justify-content: space-between; grid-area: 1 / 3; line-height: 0; color: var(--brand-strong); }
+.rate-scale { display: flex; flex-direction: column; justify-content: space-between; grid-area: 1 / 3; line-height: 0; color: var(--memory-line); }
 .trend-scale, .trend-guides {
   display: flex; flex-direction: column-reverse; justify-content: space-between;
 }
 .trend-scale { grid-area: 1 / 1; line-height: 0; text-align: right; }
 .trend-guides, .trend-bars { grid-area: 1 / 2; }
-.trend-guides span { border-top: 1px dashed var(--line); }
+.trend-guides span { border-top: 1px dashed var(--line-strong); }
 .trend-guides span:first-child { border-top-style: solid; }
 .trend-bars, .trend-axis { display: grid; grid-template-columns: repeat(var(--slots), minmax(0, 1fr)); }
 .trend-bars { grid-template-rows: minmax(0, 1fr); }
@@ -257,16 +259,16 @@ dd { font-size: 13px; }
   background: transparent; touch-action: manipulation;
 }
 .trend-hour[aria-disabled='true'] { cursor: default; }
-.trend-hour.selected { background: var(--brand-soft); }
+.trend-hour.selected { background: var(--accent-soft); }
 .trend-hour.selected::after { position: absolute; content: ''; top: 0; bottom: 0; left: 50%; border-left: 1px dashed var(--brand); opacity: .65; }
-.trend-head .range { gap: 2px; padding: 3px; border-radius: 8px; background: var(--panel-soft); }
-.range button, .rate-key { font: inherit; color: var(--muted-strong); padding: 5px 9px; border: 0; border-radius: 6px; background: none; }
-.range button[aria-pressed=true] { background: var(--panel); box-shadow: var(--control-shadow); color: var(--brand-strong); font-weight: 600; }
-.range button:hover, .rate-key:hover { color: var(--brand-strong); }
-.rate-key { display: flex; gap: 6px; align-items: center; padding-inline: 0; }
-.rate-key::before { content: ''; width: 15px; border-top: 2px solid var(--chart-gold); }
+.rate-key {
+  display: flex; gap: 6px; align-items: center; padding: 4px 0;
+  font: inherit; color: var(--muted-strong); border: 0; background: none;
+}
+.rate-key:hover { color: var(--brand-strong); }
+.rate-key::before { content: ''; width: 15px; border-top: 2px solid var(--memory-line); }
 .rate-key[aria-pressed=false]::before { border-top-style: dashed; border-color: var(--muted); }
-.rate-line { position: relative; grid-area: 1 / 2; pointer-events: none; color: var(--chart-gold); }
+.rate-line { position: relative; grid-area: 1 / 2; pointer-events: none; color: var(--memory-line); }
 .rate-line svg { position: absolute; inset: 0; width: 100%; height: 100%; stroke-width: 2px; overflow: visible; }
 .rate-line i { position: absolute; width: 6px; height: 6px; border-radius: 50%; background: currentColor; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px var(--panel); }
 .rate-line .inspected { width: 9px; height: 9px; box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px currentColor; }
@@ -276,11 +278,11 @@ dd { font-size: 13px; }
 }
 .trend-hour:focus-visible { z-index: 1; outline-offset: 0; }
 .trend-stack {
-  display: flex; flex-direction: column-reverse; width: min(64%, 24px); min-height: 3px;
-  overflow: hidden; border-radius: 3px 3px 0 0;
+  display: flex; flex-direction: column-reverse; width: min(68%, 64px); min-height: 3px;
+  overflow: hidden; border-radius: 2px 2px 0 0;
 }
 .trend-stack span { background: var(--tone); min-height: 1px; flex-basis: 0; }
-.trend-detail { padding-top: 10px; border-top: 1px solid var(--line); }
+.trend-detail { padding-top: 6px; border-top: 1px solid var(--line); }
 .trend-period { flex-wrap: nowrap; gap: 6px; white-space: nowrap; }
 .trend-period button {
   display: none; place-items: center; width: 34px; height: 34px;
@@ -295,13 +297,13 @@ dd { font-size: 13px; }
 .trend-logs:disabled svg { visibility: hidden; }
 .abnormal { color: var(--danger); }
 svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-.trend-empty { gap: 7px; padding-block: 3px; }
+.trend-empty { gap: 7px; justify-content: center; padding-block: 36px; font-size: 13px; }
 .trend-empty svg { width: 18px; height: 18px; }
 @container trend (max-width: 460px) {
   .rate-scale { display: none; }
-  .trend-head > div { flex: 1 0 100%; justify-content: space-between; }
+  .trend-summary { gap: 3px 12px; }
   .trend-legend { column-gap: 12px; }
-  .trend-axis .minor { display: none; }
+  .trend-chart { font-size: 11px; }
   .trend-detail { gap: 8px; }
   .trend-breakdown { order: 1; width: 100%; }
   .trend-period button { display: grid; }

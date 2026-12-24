@@ -91,7 +91,9 @@ test('overview counters wait for data and open tasks using their own filters', a
   } finally {
     release();
   }
-  await expect(cards.first().locator('strong')).toHaveText(/^[1-9]/);
+  await page.getByRole('button', { name: '任务概况' }).click();
+  const counters = page.locator('.task-counts .metric-card');
+  await expect(counters.first().locator('strong')).toHaveText(/^[1-9]/);
   await expect(page.getByRole('heading', { name: '最近执行记录' })).toHaveCount(0);
 
   const nav = page.getByRole('navigation', { name: '工作区导航' });
@@ -101,8 +103,9 @@ test('overview counters wait for data and open tasks using their own filters', a
   await page.getByRole('button', { name: '搜索', exact: true }).click();
   await expect(page.getByText('没有匹配的任务', { exact: true })).toBeVisible();
   await nav.getByRole('button', { name: '总览', exact: true }).click();
-  const total = await cards.first().locator('strong').innerText();
-  await cards.first().click();
+  await page.getByRole('button', { name: '任务概况' }).click();
+  const total = await counters.first().locator('strong').innerText();
+  await counters.first().click();
   await expect(page.locator('#taskname')).toHaveValue('');
   await expect(page.locator('.pagination')).toContainText(`共 ${total} 条`);
   await expect(page.locator('.task-name-link').first()).toBeVisible();

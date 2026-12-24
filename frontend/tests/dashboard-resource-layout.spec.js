@@ -31,21 +31,17 @@ test('resource plots break at missing samples and preserve a selected surge when
   const panel = page.getByRole('region', { name: '资源使用', exact: true });
   const choices = panel.getByRole('button', { name: /CPU.*个百分点/ });
   await expect(choices).toHaveCount(3);
-  const plots = await panel.getByRole('slider').evaluateAll(nodes => nodes.map(node => ({
-    left: node.getBoundingClientRect().left,
-    width: node.getBoundingClientRect().width,
+  const graph = panel.getByRole('slider', { name: /CPU 和内存/ });
+  const plots = await graph.locator('svg g').evaluateAll(nodes => nodes.map(node => ({
     lines: node.querySelector('.plot-line').getAttribute('d').split('M').length - 1,
     areas: node.querySelector('.plot-area').getAttribute('d').split('Z').length - 1,
   })));
-  expect(plots).toHaveLength(2);
-  expect(plots[0]).toMatchObject({ lines: 2, areas: 2 });
-  expect(plots[1]).toEqual({ ...plots[0], lines: 3, areas: 3 });
-  await expect(panel.locator('.peak-flag')).toHaveCount(2);
+  expect(plots).toEqual([{ lines: 2, areas: 2 }, { lines: 3, areas: 3 }]);
+  await expect(panel.getByRole('button', {name: /峰值/})).toHaveCount(2);
   await expect.poll(() => lookups).toBe(1);
-  await panel.getByRole('slider').first().hover({position:{x:20,y:50}});
-  await expect(panel.locator('.plot-value')).toHaveCount(2);
-  const times = await panel.locator('.plot-value').allTextContents();
-  expect(times[0].slice(0,8)).toBe(times[1].slice(0,8));
+  await graph.hover({position:{x:1,y:50}});
+  await expect(graph.locator('.plot-value time')).toHaveText(samples[0].time.slice(11));
+  await expect(graph.locator('.plot-value b')).toHaveText(['19.0%', '32.0%']);
   await panel.getByRole('heading', {name:'资源使用'}).hover();
   await expect(panel.locator('.plot-value')).toHaveCount(0);
   expect(lookups).toBe(1);

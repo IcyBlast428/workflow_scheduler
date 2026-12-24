@@ -85,9 +85,11 @@ test('dashboard opens the verified failure and preserves the archived execution 
   await login(page, fixture());
   const entry = page.getByRole('region', { name: '异常任务' }).getByRole('button', { name: /查看日志/ });
   await expect(entry).toContainText('11-02 21:20:18');
+  await page.getByRole('button', { name: '即将执行' }).click();
   await expect(page.getByRole('region', { name: '即将执行' })).toContainText('今天 22:00:00');
   await expect(page.getByRole('region', { name: '即将执行' })).toContainText('约 19 分钟后');
   await page.screenshot({ path: 'test-results/dashboard-activity.png' });
+  await page.getByRole('button', { name: /^异常任务/ }).click();
   await entry.press('Enter');
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByLabel('执行日志', { exact: true })).toHaveText('本次执行超时');
@@ -97,6 +99,7 @@ test('dashboard opens the verified failure and preserves the archived execution 
   await expect(page).toHaveURL(/#dashboard$/);
 
   const request = page.waitForRequest('**/api/taskinfo/taskLogDetail?**');
+  await page.getByRole('button', { name: '最近执行' }).click();
   await page.getByRole('button', { name: /月报归档/ }).click();
   expect(Object.fromEntries(new URL((await request).url()).searchParams)).toMatchObject({
     pid: recent.pid, id: recent.run_id, end_time: recent.end_time,
@@ -117,6 +120,7 @@ test('unmatched failures and upcoming plans open task details without guessing a
   await expect(page.locator('.failure')).toContainText('查看任务');
   await page.locator('.dashboard-insights').screenshot({ path: 'test-results/dashboard-activity-mobile.png' });
   for (const selector of ['.failure', '.schedule']) {
+    if (selector === '.schedule') await page.getByRole('button', { name: '即将执行' }).click();
     const entry = page.locator('.dashboard-insights ' + selector);
     const detail = page.waitForRequest('**/api/taskinfo/detail?**');
     await entry.click();
@@ -127,6 +131,7 @@ test('unmatched failures and upcoming plans open task details without guessing a
   }
   expect(runs).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('button', { name: /^异常任务/ }).click();
   await page.getByRole('button', { name: /配置异常.*查看列表/ }).click();
   await expect(page.getByLabel('任务状态', { exact: true })).toHaveValue('invalid');
 });
@@ -136,11 +141,16 @@ test('partial data shows unavailable counts and leaves schedules and resource re
   data.summary.failed_jobs = null;
   Object.assign(data.insights, { failures: null, recent: null, trend: null });
   await login(page, data);
-  await expect(page.locator('.metric-card.failed_jobs strong')).toHaveText('—');
+  await expect(page.locator('.metric-card.today strong')).toHaveText('—');
   await expect(page.getByText('暂时无法读取执行趋势')).toBeVisible();
   await expect(page.getByText('暂时无法读取异常任务')).toBeVisible();
+  await page.getByRole('button', { name: '最近执行' }).click();
   await expect(page.getByText('暂时无法读取最近执行')).toBeVisible();
+  await page.getByRole('button', { name: '任务概况' }).click();
+  await expect(page.locator('.metric-card.failed_jobs strong')).toHaveText('—');
+  await page.getByRole('button', { name: '资源使用' }).click();
   await expect(page.getByRole('region', { name: '资源使用' })).toBeVisible();
+  await page.getByRole('button', { name: '即将执行' }).click();
   await page.getByRole('button', { name: '已启用的任务' }).click();
   await expect(page.getByLabel('任务状态', { exact: true })).toHaveValue('enabled');
 });

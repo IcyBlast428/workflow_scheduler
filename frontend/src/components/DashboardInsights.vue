@@ -1,106 +1,121 @@
 <template>
-  <div class="dashboard-insights">
-    <div class="insight-column">
-      <ExecutionTrend v-if="insights.trend?.length" :hours="insights.trend" @logs="$emit('logs', $event)" />
-      <section v-else class="surface-card" aria-labelledby="trend-unavailable">
-        <h2 id="trend-unavailable">执行趋势</h2>
-        <p class="empty">暂时无法读取执行趋势</p>
-      </section>
-
-      <section class="surface-card recent-runs" aria-labelledby="recent-runs">
-        <header>
-          <h2 id="recent-runs">最近执行</h2>
-          <button type="button" class="more" @click="$emit('logs')">近 7 天记录</button>
-        </header>
-        <ul v-if="insights.recent?.length">
-          <li v-for="run in insights.recent" :key="run.run_id + run.end_time">
-            <button type="button" class="entry run" @click="$emit('record', run)">
-              <span class="name" :title="run.name">{{ run.name }}</span>
-              <span class="result" :class="exitClass(run.last_status)">{{ exitLabel(run.last_status) }}</span>
-              <time :title="displayDateTime(run.end_time)">{{ when(run.end_time) }}</time>
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>
-            </button>
-          </li>
-        </ul>
-        <p v-else class="empty">{{ insights.recent ? '暂无已结束的执行记录' : '暂时无法读取最近执行' }}</p>
-      </section>
-    </div>
-
-    <div class="insight-column">
-      <section class="surface-card alerts" :class="{ urgent: summary.failed_jobs || summary.invalid }" aria-labelledby="dashboard-failures">
-        <header>
-          <h2 id="dashboard-failures">异常任务</h2>
-          <button v-if="summary.failed_jobs" type="button" class="more" @click="$emit('tasks', 'failed')">
-            {{ summary.failed_jobs > insights.failures?.length ? '查看全部 ' + summary.failed_jobs + ' 项' : '异常列表' }}
-          </button>
-        </header>
-        <ul v-if="insights.failures?.length">
-          <li v-for="task in insights.failures" :key="task.pid" class="failure-row">
-            <button type="button" class="entry failure" @click="inspect(task)">
-              <span class="identity">
-                <span class="name" :title="task.name">{{ task.name }}</span>
-                <span class="description">
-                  <span :class="exitClass(task.last_status)">{{ exitLabel(task.last_status) }}</span>
-                  <b v-if="task.failed_times >= 2" class="streak">连败 {{ task.failed_times }} 次</b>
-                  <time v-if="task.end_time" :title="displayDateTime(task.end_time)">{{ when(task.end_time) }}</time>
-                </span>
-              </span>
-              <span class="action">{{ hasRecord(task) ? '查看日志' : '查看任务' }}</span>
-            </button>
-            <div v-if="hasRecord(task)" class="failure-actions">
-              <button type="button" @click="$emit('detail', task.pid)">查看任务</button>
-              <button v-if="canManage" type="button" :disabled="pendingActions?.[task.pid]" @click="$emit('rerun', task)">重新执行</button>
-            </div>
-          </li>
-        </ul>
-        <p v-else class="empty quiet">{{ insights.failures ? '暂无执行异常的任务' : '暂时无法读取异常任务' }}</p>
-        <button v-if="summary.invalid" type="button" class="config" @click="$emit('tasks', 'invalid')">
-          <span>{{ summary.invalid }} 个任务配置异常</span>查看列表 →
+  <section class="surface-card dashboard-insights" :aria-label="current.label">
+    <header>
+      <div class="dashboard-tabs" role="group" aria-label="任务信息">
+        <button v-for="item in tabs" :key="item.id" type="button" :aria-pressed="tab === item.id"
+          @click="tab = item.id">
+          {{ item.label }}<span v-if="item.id === 'failures' && summary.failed_jobs" class="count">{{ summary.failed_jobs }}</span>
+          <i v-if="item.id === 'failures' && summary.invalid" class="invalid" :title="summary.invalid + ' 个任务配置异常'" />
         </button>
-      </section>
+      </div>
+      <button v-if="tab === 'failures' && summary.failed_jobs" type="button" class="more" @click="$emit('tasks', 'failed')">
+        {{ summary.failed_jobs > insights.failures?.length ? '查看全部 ' + summary.failed_jobs + ' 项' : '异常列表' }}
+      </button>
+      <button v-else-if="tab === 'recent'" type="button" class="more" @click="$emit('logs')">近 7 天记录</button>
+      <button v-else-if="tab === 'upcoming'" type="button" class="more" @click="$emit('tasks', summary.running ? 'enabled' : '')">
+        {{ summary.running ? '已启用的任务' : '管理任务' }}
+      </button>
+    </header>
 
-      <section class="surface-card upcoming" aria-labelledby="upcoming">
-        <header>
-          <h2 id="upcoming">即将执行</h2>
-          <button type="button" class="more" @click="$emit('tasks', summary.running ? 'enabled' : '')">
-            {{ summary.running ? '已启用的任务' : '管理任务' }}
-          </button>
-        </header>
-        <ul v-if="insights.upcoming?.length">
-          <li v-for="task in insights.upcoming" :key="task.pid">
-            <button type="button" class="entry schedule" @click="$emit('detail', task.pid)">
-              <span class="schedule-time">
-                <time :title="displayDateTime(task.next_run_time)">{{ when(task.next_run_time) }}</time>
-                <span>{{ until(task.next_run_time) }}</span>
-              </span>
+    <template v-if="tab === 'failures'">
+      <ul v-if="insights.failures?.length">
+        <li v-for="task in insights.failures" :key="task.pid" class="failure-row">
+          <button type="button" class="entry failure" @click="inspect(task)">
+            <span class="identity">
+              <i class="marker" :class="exitClass(task.last_status)" aria-hidden="true">!</i>
               <span class="name" :title="task.name">{{ task.name }}</span>
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>
+            </span>
+            <span class="description">
+              {{ exitLabel(task.last_status) }}
+              <b v-if="task.failed_times >= 2" class="streak">连败 {{ task.failed_times }} 次</b>
+            </span>
+            <time :title="displayDateTime(task.end_time)">{{ when(task.end_time) }}</time>
+            <span class="action">{{ hasRecord(task) ? '查看日志' : '查看任务' }}</span>
+          </button>
+          <div v-if="hasRecord(task)" class="failure-actions">
+            <button type="button" title="查看任务" aria-label="查看任务" @click="$emit('detail', task.pid)">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2h8l4 4v12H4zM12 2v5h4M7 10h6m-6 4h4" /></svg>
             </button>
-          </li>
-        </ul>
-        <div v-else class="empty no-plans">
-          <svg viewBox="0 0 28 28" aria-hidden="true">
-            <path d="M12 23H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v4M8 3v5m10-5v5M3 11h14" />
-            <circle cx="20" cy="20" r="6" /><path d="M20 17v3l2 1" />
-          </svg>
-          {{ !insights.upcoming ? '暂时无法读取计划' : summary.running ? '暂无可预览的下次执行时间' : '暂无已启用的调度计划' }}
-        </div>
-      </section>
-    </div>
-  </div>
+            <button v-if="canManage" type="button" title="重新执行" aria-label="重新执行"
+              :disabled="pendingActions?.[task.pid]" @click="$emit('rerun', task)">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 9a7 7 0 1 1 1.5 5M3 3v6h6" /></svg>
+            </button>
+          </div>
+        </li>
+      </ul>
+      <p v-else-if="!insights.failures || !summary.invalid" class="empty">
+        <svg v-if="insights.failures" viewBox="0 0 20 20" aria-hidden="true">
+          <circle cx="10" cy="10" r="8" /><path d="m6 10 3 3 5-6" />
+        </svg>
+        {{ insights.failures ? '暂无执行异常的任务' : '暂时无法读取异常任务' }}
+      </p>
+      <button v-if="summary.invalid" type="button" class="config" @click="$emit('tasks', 'invalid')">
+        <span class="identity"><i class="marker warning" aria-hidden="true">!</i>{{ summary.invalid }} 个任务配置异常</span>
+        <span class="action">查看列表</span>
+      </button>
+    </template>
+
+    <template v-else-if="tab === 'recent'">
+      <ul v-if="insights.recent?.length">
+        <li v-for="run in insights.recent" :key="run.run_id + run.end_time">
+          <button type="button" class="entry run" @click="$emit('record', run)">
+            <span class="identity">
+              <i class="marker" :class="exitClass(run.last_status)" aria-hidden="true"></i>
+              <span class="name" :title="run.name">{{ run.name }}</span>
+            </span>
+            <span class="description">{{ exitLabel(run.last_status) }}</span>
+            <time :title="displayDateTime(run.end_time)">{{ when(run.end_time) }}</time>
+            <span class="action">查看日志</span>
+          </button>
+        </li>
+      </ul>
+      <p v-else class="empty">{{ insights.recent ? '暂无已结束的执行记录' : '暂时无法读取最近执行' }}</p>
+    </template>
+
+    <template v-else-if="tab === 'upcoming'">
+      <ul v-if="insights.upcoming?.length">
+        <li v-for="task in insights.upcoming" :key="task.pid">
+          <button type="button" class="entry schedule" @click="$emit('detail', task.pid)">
+            <span class="identity">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" /><path d="M10 5v5l3 2" /></svg>
+              <span class="name" :title="task.name">{{ task.name }}</span>
+            </span>
+            <span class="description">{{ until(task.next_run_time) }}</span>
+            <time :title="displayDateTime(task.next_run_time)">{{ when(task.next_run_time) }}</time>
+            <span class="action">查看任务</span>
+          </button>
+        </li>
+      </ul>
+      <p v-else class="empty">{{ !insights.upcoming ? '暂时无法读取计划' : summary.running ? '暂无可预览的下次执行时间' : '暂无已启用的调度计划' }}</p>
+    </template>
+
+    <template v-else>
+      <DashboardSummary loaded task-counts compact :summary="summary" @tasks="$emit('tasks', $event)" />
+      <ScheduleDistribution v-if="hasDistribution" :summary="summary" @tasks="$emit('tasks', $event)" />
+    </template>
+  </section>
 </template>
 
 <script setup>
-import ExecutionTrend from './ExecutionTrend.vue';
+import { computed, ref } from 'vue';
+import DashboardSummary from './DashboardSummary.vue';
+import ScheduleDistribution from './ScheduleDistribution.vue';
 import { exitClass, exitLabel } from '../executionLabels.js';
 import { displayDateTime, timestamp } from '../timebase.js';
 
 const props = defineProps({
   insights: { type: Object, required: true },
   summary: { type: Object, required: true },
-  canManage: Boolean, pendingActions: Object,
+  hasDistribution: Boolean, canManage: Boolean, pendingActions: Object,
 });
 const emit = defineEmits(['record', 'detail', 'tasks', 'logs', 'rerun']);
+const tabs = [
+  { id: 'failures', label: '异常任务' }, { id: 'recent', label: '最近执行' },
+  { id: 'upcoming', label: '即将执行' }, { id: 'counts', label: '任务概况' },
+];
+// Keep the selected tab stable during background refreshes.
+const tab = ref(props.summary.failed_jobs === 0 && !props.summary.invalid && props.insights.recent?.length ? 'recent' : 'failures');
+const current = computed(() => tabs.find(item => item.id === tab.value));
 
 function when(value) {
   const time = displayDateTime(value);
@@ -126,75 +141,70 @@ function inspect(task) {
 </script>
 
 <style scoped>
-.dashboard-insights, .insight-column {
-  display: grid;
-  gap: var(--page-gap);
-  grid-template-columns: minmax(0, 1fr);
+.dashboard-insights { min-width: 0; }
+header, .failure-row, .config, .identity, .description, .failure-actions, .empty { display: flex; align-items: center; gap: 12px; }
+header { flex-wrap: wrap; justify-content: space-between; gap: 0 12px; border-bottom: 1px solid var(--line); }
+button { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; }
+.count { margin-left: 6px; color: var(--danger); }
+.invalid { width: 6px; height: 6px; background: var(--warning); display: inline-block; border-radius: 50%; vertical-align: top; margin-left: 4px; }
+.more, .action { color: var(--dashboard-accent); white-space: nowrap; }
+.more { font-size: 13px; min-height: 36px; padding-bottom: 9px; }
+.more::after, .action::after { content: ' →'; }
+.more:hover, .entry:hover .action, .config:hover .action { text-decoration: underline; text-underline-offset: 4px; }
+ul { margin: 0; padding: 0; list-style: none; }
+li + li, .config:not(:first-child) { border-top: 1px solid var(--line); }
+.entry {
+  display: grid; gap: 12px; align-items: center; width: 100%; min-width: 0; text-align: left;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(130px, 1fr) auto;
 }
-.dashboard-insights { grid-template-columns: minmax(0, 3fr) minmax(340px, 2fr); }
-.insight-column { align-content: start; }
-.alerts.urgent {
-  border-color: color-mix(in srgb, var(--danger) 33%, var(--line));
-  background-image: linear-gradient(135deg, color-mix(in srgb, var(--danger) 6%, transparent), transparent 75%);
+.entry, .config { padding: 12px 0; min-height: 54px; }
+.config { width: 100%; justify-content: space-between; }
+.failure-row { display: grid; grid-template-columns: minmax(0, 1fr) 70px; }
+.failure-actions { gap: 2px; justify-content: end; }
+.failure-actions button { color: var(--muted); display: grid; place-items: center; width: 34px; height: 34px; border-radius: 6px; }
+.failure-actions button:enabled:hover { background: var(--brand-soft); color: var(--brand-strong); }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.identity { min-width: 0; color: var(--ink-strong); font-weight: 600; }
+.identity svg { color: var(--active); }
+.name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.marker {
+  display: inline-grid; place-items: center; flex: none; width: 17px; height: 17px;
+  background: var(--muted); color: var(--bg); border-radius: 50%; font: bold 13px/1 var(--sans);
 }
-.urgent h2::before { content: ''; display: inline-block; width: 7px; height: 7px; background: var(--danger); border-radius: 50%; margin: 0 8px 2px 0; }
-.alerts .quiet { padding-block: 10px 0; justify-content: start; }
-.streak { padding: 1px 6px; background: var(--danger-soft); color: var(--danger); border-radius: 5px; }
-.failure-row { display: flex; align-items: center; column-gap: 14px; }
-.failure-row .entry { flex: 1; min-width: 0; }
-.failure-actions { display: flex; gap: 12px; flex: none; }
-.failure-actions button { color: var(--muted-strong); font-size: 12px; min-height: 34px; }
-.failure-actions button:enabled:hover { text-decoration: underline; color: var(--brand-strong); }
-section:not(.execution-trend) {
-  container-type: inline-size;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  font-size: 13px;
+.run .marker { width: 9px; height: 9px; }
+.marker.success { background: var(--success); }
+.marker.danger { background: var(--danger); }
+.marker.warning { background: var(--warning); }
+.description { flex-wrap: wrap; gap: 3px 8px; color: var(--muted-strong); overflow-wrap: anywhere; }
+.streak { color: var(--danger); font-size: 12px; font-weight: 500; }
+time { white-space: nowrap; color: var(--muted); font-size: 13px; }
+li:has(.entry:is(:hover,:focus-visible)), .config:hover { background-color: var(--row-hover); }
+.empty { justify-content: center; margin: 0; padding: 36px 0; color: var(--muted); }
+.empty svg { color: var(--success); }
+@container overview (max-width: 800px) {
+  .entry, .config { font-size: 13px; }
+  .identity { gap: 8px; }
+  .entry { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) auto auto; gap: 8px; }
 }
-header, .entry, .config, .description { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-header { min-height: 28px; }
-h2 { margin: 0; font-size: 16px; font-weight: 600; }
-ul { margin: 8px 0 -6px; padding: 0; list-style: none; }
-li + li { border-top: 1px solid var(--line); }
-button { border: 0; border-radius: var(--radius); background: transparent; padding: 0; color: inherit; font: inherit; }
-.more, .action { font-size: 13px; font-weight: 500; color: var(--brand-strong); white-space: nowrap; }
-.more { min-height: 32px; }
-.more::after { content: ' →'; }
-.entry { width: calc(100% + 16px); margin-inline: -8px; padding: 10px 8px; min-height: 46px; text-align: left; }
-.entry:is(:hover, :focus-visible) { background: var(--row-hover); }
-.more:hover, .entry:hover .action, .config:hover { text-decoration: underline; text-underline-offset: 3px; }
-.name { color: var(--ink-strong); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
-svg { width: 16px; height: 16px; color: var(--muted); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-time { white-space: nowrap; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.run .name, .schedule .name { flex: 1; }
-.run time { min-width: 116px; text-align: right; }
-.result { padding: 3px 9px; border-radius: 6px; background: var(--panel-soft); color: var(--muted-strong); font-size: 12px; }
-.result.success { color: var(--success); background: var(--success-soft); }
-.result.danger { background: var(--danger-soft); }
-.result.warning { background: var(--warning-soft); }
-.warning { color: var(--warning); }
-.danger { color: var(--danger); }
-.identity { min-width: 0; display: grid; gap: 6px; }
-.description { flex-wrap: wrap; justify-content: start; font-size: 12px; gap: 2px 10px; }
-.config { margin-top: 14px; padding: 10px; background: var(--warning-soft); color: var(--warning-ink); font-size: 12px; }
-.schedule-time { display: grid; min-width: 116px; gap: 4px; font-size: 12px; color: var(--muted); }
-.schedule time { color: var(--active); font-weight: 600; }
-.empty { flex: 1; display: flex; align-items: center; justify-content: center; margin: 0; padding: 22px 0; font-size: 13px; color: var(--muted); }
-.no-plans { flex-direction: column; gap: 12px; }
-.no-plans svg { width: 30px; height: 30px; stroke-width: 1.4; }
-@container (max-width: 460px) {
-  .failure-row { display: block; }
-  .failure-actions { justify-content: end; margin-top: -6px; }
-  .run { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px 8px; }
-  .run time { grid-column: 1; grid-row: 2; text-align: left; }
-  .run .result, .run svg { grid-row: span 2; }
-  .schedule { gap: 8px; }
-  .schedule-time { min-width: 0; }
+@container overview (max-width: 640px) {
+  .more { margin-left: auto; padding: 0; }
+  .entry { grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; }
+  .entry time { grid-row: 2; font-size: 12px; }
+  .entry .action { grid-column: 2; grid-row: 1 / 3; }
+  .entry .description { grid-column: 1; grid-row: 3; font-size: 12px; }
+  .failure-row { display: block; position: relative; }
+  .failure .action { grid-row: 1; }
+  .failure-actions { position: absolute; bottom: 5px; right: 0; }
+  .failure time, .failure .description { grid-column: 1 / -1; }
+  .failure-row:has(.failure-actions) :is(time, .description) { margin-right: 80px; }
+  .config { gap: 4px; }
+  .empty { padding-block: 22px; font-size: 13px; }
 }
-@media (max-width: 1040px) {
-  .dashboard-insights { grid-template-columns: minmax(0, 1fr); }
-  .insight-column { display: contents; }
-  .alerts.urgent { order: -1; }
+@container overview (max-width: 385px) {
+  .dashboard-insights .dashboard-tabs { width: 100%; justify-content: space-between; column-gap: 4px; }
+  .count { margin-left: 2px; }
+}
+@container overview (max-width: 325px) {
+  .dashboard-insights .dashboard-tabs button { font-size: 13px; }
 }
 </style>

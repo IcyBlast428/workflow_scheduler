@@ -1,5 +1,5 @@
 <template>
-  <section class="surface-card distribution" aria-labelledby="schedule-distribution">
+  <section class="distribution" aria-labelledby="schedule-distribution">
     <h2 id="schedule-distribution">调度状态分布</h2>
     <div class="distribution-body">
       <div class="ring" aria-hidden="true">
@@ -61,7 +61,7 @@ const arcs = computed(() => {
 </script>
 
 <style scoped>
-.distribution { min-width: 0; display: grid; gap: 22px; font-variant-numeric: tabular-nums; }
+.distribution { min-width: 0; display: grid; gap: 10px; font-variant-numeric: tabular-nums; }
 .distribution h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .distribution-body { display: grid; align-items: center; gap: 20px; }
 .ring { display: grid; place-items: center; width: min(74%, 220px); margin: 6px auto; }
@@ -76,7 +76,7 @@ const arcs = computed(() => {
 .invalid { --tone: var(--danger); }
 dl, dd { margin: 0; }
 dl > div, dt, dd { display: flex; align-items: center; gap: 9px; }
-dl > div { justify-content: space-between; padding-block: 13px; }
+dl > div { justify-content: space-between; padding-block: 8px; }
 dl > div + div { border-top: 1px solid var(--line); }
 dt { color: var(--muted-strong); font-size: 13px; }
 dt::before { content: ''; width: 9px; height: 9px; border-radius: 3px; background: var(--tone); }
@@ -84,13 +84,12 @@ dd { font-weight: 600; }
 dd span { min-width: 52px; text-align: end; color: var(--muted); font-weight: 400; font-size: 12px; }
 .btn { font-size: 13px; }
 .btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-@media (max-width: 1099px) {
-  .distribution { gap: 10px; }
-  .distribution-body { grid-template-columns: minmax(0, 1fr) minmax(220px, 1.5fr); }
-  .ring { max-width: 152px; }
-  dl > div { padding-block: 8px; }
-}
-@media (max-width: 510px) {
+.distribution:not(.surface-card) { border-top: 1px solid var(--line); padding: 16px 0 6px; margin-top: 10px; }
+.distribution-body { grid-template-columns: minmax(0, 1fr) minmax(220px, 1.5fr); }
+.ring { max-width: 152px; }
+.btn { justify-self: end; }
+@container overview (max-width: 510px) {
   .distribution-body { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .btn { justify-self: stretch; }
 }
 </style>
