@@ -155,6 +155,57 @@ test('recent actions share one button style and keep a single keyboard target pe
   await expect(page.getByRole('button', { name: '执行记录', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
+test('dashboard rows reach the frame and task counters keep even gutters', async ({ page }) => {
+  await login(page, fixture());
+  const panel = page.locator('.dashboard-insights');
+  const select = name => panel.getByRole('button', { name, exact: true }).click();
+  for (const width of [1440, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await select('最近执行');
+    const first = panel.locator('li').first();
+    await panel.scrollIntoViewIfNeeded();
+    await first.hover({ position: { x: 2, y: 16 } });
+    const row = await first.evaluate(li => {
+      const panel = li.closest('section');
+      const frame = panel.getBoundingClientRect();
+      const bounds = li.getBoundingClientRect();
+      const button = li.querySelector('button').getBoundingClientRect();
+      return {
+        highlighted: getComputedStyle(li).backgroundColor !== 'rgba(0, 0, 0, 0)',
+        full: bounds.left === frame.left + panel.clientLeft && bounds.width === panel.clientWidth,
+        clickable: button.left === bounds.left && button.right === bounds.right,
+        aligned: li.querySelector('.marker').getBoundingClientRect().left ===
+          panel.querySelector('.dashboard-tabs').getBoundingClientRect().left,
+      };
+    });
+    expect(row, 'row at ' + width).toEqual({ highlighted: true, full: true, clickable: true, aligned: true });
+    if (width === 1440 || width === 390) {
+      await panel.screenshot({ path: `test-results/dashboard-row-hover-${width}.png`, animations: 'disabled' });
+    }
+    await select('任务概况');
+    const cards = panel.locator('.task-counts .metric-card');
+    await expect(cards).toHaveCount(4);
+    await panel.scrollIntoViewIfNeeded();
+    await cards.first().hover();
+    const accent = await cards.first().locator('svg').evaluate(icon => getComputedStyle(icon).stroke);
+    await expect(cards.first()).toHaveCSS('border-top-color', accent);
+    const layout = await panel.evaluate(root => {
+      const boxes = [...root.querySelectorAll('.task-counts .metric-card')].map(card => card.getBoundingClientRect());
+      const [a, b, c, d] = boxes;
+      const gaps = [a.top - root.querySelector('header').getBoundingClientRect().bottom,
+        b.left - a.right, c.top > a.top ? c.top - a.bottom : c.left - b.right, d.left - c.right,
+        root.querySelector('.distribution').getBoundingClientRect().top - d.bottom];
+      return { gaps, padding: parseFloat(getComputedStyle(root).paddingLeft), fits: root.scrollWidth <= root.clientWidth };
+    });
+    expect(layout.fits).toBe(true);
+    expect(layout.padding).toBeGreaterThanOrEqual(10);
+    for (const gap of layout.gaps) expect(gap, 'spacing at ' + width).toBeCloseTo(layout.padding, 1);
+    if (width === 1440 || width === 390) {
+      await panel.screenshot({ path: `test-results/dashboard-counters-${width}.png`, animations: 'disabled' });
+    }
+  }
+});
+
 test('unmatched failures and upcoming plans open task details without guessing a run on mobile', async ({ page }) => {
   const data = fixture();
   const longName = '采购数据合并'.repeat(14);

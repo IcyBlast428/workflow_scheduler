@@ -94,13 +94,22 @@ const cards = computed(() => {
   grid-column: 2; grid-row: 1 / 3; align-self: center; width: clamp(25px, 2.35vw, 38px);
   fill: none; stroke: var(--icon-color); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
 }
-.task-counts { gap: 0; }
-.task-counts .metric-card { padding: var(--panel-padding); border: 1px solid transparent; background: transparent; border-radius: var(--panel-radius); }
+.task-counts { margin-top: var(--panel-padding); gap: var(--panel-padding); }
+.task-counts .metric-card {
+  padding: var(--panel-padding);
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  background: var(--panel-soft);
+  transition: background-color var(--feedback), border-color var(--feedback);
+}
 .task-counts strong { font-size: 23px; }
 .task-counts svg { width: 24px; }
 button.metric-card:is(:hover,:focus-visible):enabled {
   border-color: var(--icon-color);
   background: color-mix(in srgb, var(--icon-color) 5%, var(--panel));
+}
+.task-counts .metric-card:is(:hover, :focus-visible):enabled {
+  background: color-mix(in srgb, var(--icon-color) 8%, var(--panel-soft));
 }
 @container overview (max-width: 840px) {
   .metric-card { gap: 4px; }
@@ -118,6 +127,6 @@ button.metric-card:is(:hover,:focus-visible):enabled {
 @container overview (max-width: 370px) {
   .metric-icon { width: 18px; grid-row: 1; }
   .metric-card strong { grid-column: 1 / -1; font-size: 20px; }
-  .task-counts svg { display: none; }
+  .task-counts svg { width: 18px; }
 }
 </style>

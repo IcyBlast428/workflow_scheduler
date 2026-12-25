@@ -87,6 +87,9 @@ test('overview switches between trends and a single time-aligned resource review
   const rows = page.locator('.resource-run');
   await expect(page.locator('.dashboard-summary .metric-card strong')).toHaveText(['1,248', '99.84%', '6 / 20', '2']);
   await expect(page.locator('.dashboard-insights .failure')).toHaveCount(3);
+  const actionEdges = await page.locator('.failure .action').evaluateAll(nodes =>
+    nodes.map(node => node.getBoundingClientRect().right));
+  expect(new Set(actionEdges).size).toBe(1);
   await expect(page.locator('.dashboard-overview .surface-card:visible')).toHaveCount(6);
   await expect(page.locator('.trend-axis span')).toHaveCount(24);
   await page.mouse.move(0, 0);

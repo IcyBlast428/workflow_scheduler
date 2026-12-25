@@ -148,24 +148,31 @@ function inspect(task) {
 </script>
 
 <style scoped>
-.dashboard-insights { min-width: 0; }
-header, .failure-row, .config, .identity, .description, .failure-actions, .empty { display: flex; align-items: center; gap: 12px; }
-header { flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; border-bottom: 1px solid var(--line); }
-.action-row { border: 0; background: transparent; color: inherit; text-align: start; padding: 10px 0; min-height: 54px; }
-.action-row:focus-visible { outline-offset: 1px; border-radius: var(--radius); }
+.dashboard-insights {
+  --edge-offset: calc(-1 * var(--panel-padding));
+  display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0;
+}
+/* Extend the row hit area and dividers to the frame while keeping content aligned with the tabs. */
+header, ul, .config { margin: 0 var(--edge-offset); }
+ul:last-child, .config { margin-bottom: var(--edge-offset); }
+ul:last-child li:last-child, .config { border-radius: 0 0 calc(var(--panel-radius) - 1px) calc(var(--panel-radius) - 1px); }
+header, .config, .identity, .description, .failure-actions, .empty { display: flex; align-items: center; gap: 12px; }
+header { flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; padding-inline: var(--panel-padding); border-bottom: 1px solid var(--line); }
+.action-row { border: 0; background: transparent; color: inherit; text-align: start; padding: 10px var(--panel-padding); min-height: 54px; }
+.action-row:focus-visible { outline-offset: -3px; }
 .count { margin-left: 6px; color: var(--danger); }
 .invalid { width: 6px; height: 6px; background: var(--warning); display: inline-block; border-radius: 50%; vertical-align: top; margin-left: 4px; }
 .more { margin: 0 0 8px auto; }
 .more, .action { min-width: var(--overview-action-width); }
-ul { margin: 0; padding: 0; list-style: none; }
-li + li, .config:not(:first-child) { border-top: 1px solid var(--line); }
+ul { padding: 0; list-style: none; }
+li + li, :is(ul, .empty) + .config { border-top: 1px solid var(--line); }
 .entry {
   display: grid; gap: 12px; align-items: center; width: 100%; min-width: 0; text-align: left;
   grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(130px, 1fr) auto;
 }
-.config { width: 100%; justify-content: space-between; }
-.failure-row { display: grid; grid-template-columns: minmax(0, 1fr) 70px; }
-.failure-actions { gap: 2px; justify-content: end; }
+.config { justify-content: space-between; }
+.failure-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.failure-actions { gap: 2px; padding-inline-end: var(--panel-padding); }
 .identity svg, .empty svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .identity { min-width: 0; color: var(--ink-strong); font-weight: 600; }
 .identity svg { color: var(--active); }
@@ -181,9 +188,15 @@ li + li, .config:not(:first-child) { border-top: 1px solid var(--line); }
 .description { flex-wrap: wrap; gap: 3px 8px; color: var(--muted-strong); overflow-wrap: anywhere; }
 .streak { color: var(--danger); font-size: 12px; font-weight: 500; }
 time { white-space: nowrap; color: var(--muted); font-size: 13px; }
-li:has(.entry):is(:hover, :focus-within), .config:is(:hover, :focus-visible) { background-color: var(--row-hover); }
+li:is(:hover, :has(:focus-visible)), .config:is(:hover, :focus-visible) { background-color: var(--row-hover); }
 .empty { justify-content: center; margin: 0; padding: 36px 0; color: var(--muted); }
 .empty svg { color: var(--success); }
+@container overview (width > 640px) {
+  /* Align rows without a log with the two 34px controls and their 2px gap. */
+  ul:has(.failure-actions) { --tools-width: calc(70px + var(--panel-padding)); }
+  .failure-actions { width: var(--tools-width); justify-content: end; }
+  .failure:only-child { padding-inline-end: calc(var(--panel-padding) + var(--tools-width, 0px)); }
+}
 @container overview (max-width: 800px) {
   .entry, .config { font-size: 13px; }
   .identity { gap: 8px; }

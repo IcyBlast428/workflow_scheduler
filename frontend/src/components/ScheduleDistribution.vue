@@ -83,7 +83,7 @@ dt { color: var(--muted-strong); font-size: 13px; }
 dt::before { content: ''; width: 9px; height: 9px; border-radius: 3px; background: var(--tone); }
 dd { font-weight: 600; }
 dd span { min-width: 52px; text-align: end; color: var(--muted); font-weight: 400; font-size: 12px; }
-.distribution:not(.surface-card) { border-top: 1px solid var(--line); padding: 16px 0 6px; margin-top: 10px; }
+.distribution:not(.surface-card) { border-top: 1px solid var(--line); padding: 16px 0 6px; margin-top: var(--panel-padding); }
 .distribution-body { grid-template-columns: minmax(0, 1fr) minmax(220px, 1.5fr); }
 .ring { max-width: 152px; }
 .btn { justify-self: end; }
