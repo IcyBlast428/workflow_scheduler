@@ -24,7 +24,7 @@ try {
     const source = script.content
       .replace("import AiAnalysis from './AiAnalysis.vue';", 'const AiAnalysis = {render:()=>null};')
       .replace("import MatrixTooltip from './MatrixTooltip.vue';", 'const MatrixTooltip = {render:()=>null};')
-      .replace(/import (GitlabCodeReview|GitlabBindings|ReviewPager|NotificationReview) from '\.\/\1\.vue';/g, 'const $1 = {render:()=>null};')
+      .replace(/import (ActionIcon|GitlabCodeReview|GitlabBindings|ReviewPager|NotificationReview) from '\.\/\1\.vue';/g, 'const $1 = {render:()=>null};')
       .replace("'../recentMatrixData.js'", "'../src/recentMatrixData.js'")
       .replace("'../api'", JSON.stringify(mockPath.href))
       .replace("'../composables/useRefreshLoop.js'", "'../src/composables/useRefreshLoop.js'")

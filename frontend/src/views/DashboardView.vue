@@ -92,6 +92,7 @@ const hasDistribution = computed(() => {
 .dashboard-overview {
   container: overview / inline-size;
   --chart-gold: #f3c36b;
+  --overview-action-width: 110px;
   --resource-inset: clamp(218px, 23%, 310px);
   --resource-end: 18px;
   --cpu-line: var(--chart-gold);

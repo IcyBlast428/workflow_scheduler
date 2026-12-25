@@ -81,7 +81,7 @@ test('refresh protects drafts and linked updates require confirmation without di
   const name = pane.getByLabel('连接名称');
   await name.fill('待确认的新名称');
   await button('刷新业务连接').click();
-  await button('＋ 新建业务连接').click();
+  await button('新建业务连接').click();
   await dialog.getByRole('button',{name:'继续编辑'}).click();
   await expect(name).toHaveValue('待确认的新名称');
   const password = pane.getByLabel('数据库密码',{exact:true});

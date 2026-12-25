@@ -25,9 +25,9 @@
         <button v-for="item in alertLinks" :key="item.status" type="button" class="btn" @click="showAlerts(item.status)">
           <span :class="['tag',item.tone]">{{ item.label }}</span>
           <strong>{{ runtime.alerts ? (runtime.alerts[item.status] ?? 0) : '—' }}</strong>
-          <span aria-hidden="true">›</span>
+          <ActionIcon name="right" />
         </button>
-        <button type="button" class="btn" @click="showAlerts('')">查看通知记录</button>
+        <button type="button" class="btn" @click="showAlerts('')"><ActionIcon name="history" />查看通知记录</button>
       </div>
       <p v-if="runtimeError" class="inline-alert warning" role="status">性能状态更新失败：{{ runtimeError }}。保留上次结果，稍后自动重试。</p>
       <RuntimeDiagnostics :runtime="runtime" />
@@ -47,6 +47,7 @@
   </section>
 </template>
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { api } from '../api';
 import SettingsNavigation, { settings } from './SettingsNavigation.vue';
@@ -155,5 +156,5 @@ watch(section, id => {
 .runtime-status h3 { margin: 0 0 12px; }
 .runtime-alerts .btn { gap: 8px; padding: 5px 9px; min-height: 38px; }
 .runtime-alerts strong { font-variant-numeric: tabular-nums; }
-.runtime-alerts [aria-hidden] { color: var(--muted); font-size: 18px; }
+.runtime-alerts .action-icon { color: var(--muted); }
 </style>

@@ -1,11 +1,11 @@
 <template>
   <section class="panel task-examples" aria-label="任务示例">
     <nav aria-label="任务接入导航" class="example-nav">
-      <button type="button" @click="jump(start)">接入向导</button>
-      <button type="button" @click="guide.reveal()">编写示例</button>
-      <button type="button" @click="jump(database)">数据库用法</button>
-      <button type="button" @click="jump(projects)">项目下载</button>
-      <button type="button" @click="jump(assistant)">文档问答</button>
+      <button class="btn ghost" type="button" @click="jump(start)">接入向导</button>
+      <button class="btn ghost" type="button" @click="guide.reveal()">编写示例</button>
+      <button class="btn ghost" type="button" @click="jump(database)">数据库用法</button>
+      <button class="btn ghost" type="button" @click="jump(projects)">项目下载</button>
+      <button class="btn ghost" type="button" @click="jump(assistant)">文档问答</button>
     </nav>
     <div class="panel-body examples-body">
       <div ref="start" tabindex="-1" class="destination">
@@ -77,8 +77,7 @@ const exampleConnection = ref('reports'), exampleDialect = ref('postgresql');
   background: var(--panel-soft);
   border-radius: 0;
 }
-.example-nav button { padding: 7px 10px; border: 0; border-radius: var(--radius); color: var(--muted-strong); font-weight: 550; background: transparent; }
-.example-nav button:hover, .example-nav button:focus-visible { background: var(--brand-soft); color: var(--brand-strong); }
+.example-nav button { padding: 6px 9px; }
 .destination { min-width: 0; scroll-margin-top: var(--guide-offset); }
 h3 { margin: 0; font-size: 16px; }
 .project-grid, .database-example-settings { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(236px,100%),1fr)); gap: 12px; min-width: 0; }

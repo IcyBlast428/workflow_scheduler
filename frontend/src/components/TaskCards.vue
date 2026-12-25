@@ -19,12 +19,10 @@
             </div>
           </div>
         </div>
-        <button type="button" class="task-card-favorite" :disabled="busy" :aria-pressed="favorite"
+        <button type="button" class="btn ghost icon-only task-card-favorite" :disabled="busy" :aria-pressed="favorite"
           :aria-label="`${favorite ? '取消收藏' : '收藏'}任务 ${row.id}`" :title="favorite ? '取消收藏' : '收藏'"
           @click="$emit('favorite', row.id)">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m12 2.8 2.8 5.8 6.4.9-4.6 4.5 1.1 6.4-5.7-3-5.7 3L7.4 14 2.8 9.5l6.4-.9Z" />
-          </svg>
+          <ActionIcon name="star" />
         </button>
       </header>
 
@@ -69,6 +67,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed } from 'vue';
 import { nextRunLabel } from '../timebase.js';
 import TaskOutcome from './TaskOutcome.vue';
@@ -147,14 +146,10 @@ h3 { font-size: 16px; line-height: 1.4; color: var(--ink-strong); }
 .task-card-id { min-width: 0; }
 .task-card-group { min-width: 0; max-width: 50%; gap: 5px; }
 .task-card-favorite {
-  display: grid; place-items: center; flex: none;
+  flex: none;
   width: 36px; height: 36px; margin: -2px -4px 0 0;
-  color: var(--muted); padding: 0; background: transparent;
-  border: 0; border-radius: var(--radius);
 }
-.task-card-favorite svg { width: 20px; height: 20px; stroke-width: 1.8; }
-.task-card-favorite:enabled:hover { background: var(--brand-soft); color: var(--brand); }
-.task-card-favorite[aria-pressed='true'] { color: var(--chart-gold); }
+.task-card-favorite[aria-pressed='true'] { color: var(--brand-strong); }
 .task-card-favorite[aria-pressed='true'] svg { fill: currentColor; }
 
 .task-card-facts {
@@ -184,8 +179,6 @@ dd { font-size: 13px; line-height: 20px; }
 .task-card-footer :deep(.task-actions) { gap: 6px; flex-wrap: wrap; }
 .task-card-footer :deep(.task-actions > .btn) { min-width: 0; min-height: 32px; padding: 5px 8px; font-size: 13px; }
 .task-card-footer :deep(.task-actions > [aria-haspopup]) { margin-inline-start: auto; }
-.task-card-footer :deep(.run-once) { color: var(--brand-strong); border-color: transparent; background: var(--accent-soft); }
-.task-card-footer :deep(.run-once:enabled:hover) { border-color: var(--brand); }
 @media (max-width: 600px) {
   .task-cards { grid-template-columns: minmax(0, 1fr); }
   .task-name-link { min-height: 36px; }

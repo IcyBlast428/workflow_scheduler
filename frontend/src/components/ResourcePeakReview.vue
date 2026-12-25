@@ -8,7 +8,7 @@
             <dt>{{ plot.label }}</dt>
             <dd>{{ percent(metrics[plot.current]) }}</dd>
           </dl>
-          <button v-if="timeline.points.length" type="button" class="resource-peak" :aria-label="plot.key === 'cpu' ? 'CPU 峰值' : '内存峰值'"
+          <button v-if="timeline.points.length" type="button" class="btn subtle resource-peak" :aria-label="plot.key === 'cpu' ? 'CPU 峰值' : '内存峰值'"
             :aria-pressed="timeline.peakKey === plot.key" :disabled="!timeline.peaks[plot.key]"
             @click="timeline.selectPeak(plot.key)">
             峰值 <strong>{{ percent(timeline.peaks[plot.key]?.[plot.key]) }}</strong>
@@ -66,8 +66,9 @@
     <section v-if="timeline.surges.length" class="resource-surges" aria-labelledby="resource-surges-heading">
       <div class="surge-head">
         <h3 id="resource-surges-heading">资源突增</h3>
-        <button v-if="timeline.surges.length > surgeLimit" class="surge-toggle" type="button"
+        <button v-if="timeline.surges.length > surgeLimit" class="btn subtle surge-toggle" type="button"
           :aria-controls="chartId + '-surges'" :aria-expanded="expanded" @click="expanded = !expanded">
+          <ActionIcon :name="expanded ? 'up' : 'down'" />
           {{ expanded ? '收起' : '展开全部 ' + timeline.surges.length + ' 条' }}
         </button>
       </div>
@@ -84,6 +85,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, ref, useId, watch } from 'vue';
 import { displayDateTime } from '../timebase.js';
 import { useChartWidth } from '../composables/useChartWidth.js';
@@ -218,16 +220,18 @@ const ticks = computed(() => {
 .cpu { --curve-color: var(--cpu-line); --curve-text: var(--dashboard-accent); }
 .memory { --curve-color: var(--memory-line); --curve-text: var(--memory-line); }
 .readings { display: flex; flex-direction: column; justify-content: space-around; gap: 12px; margin-right: 55px; padding-right: 10px; border-right: 1px solid var(--line); }
-.reading { display: flex; align-items: end; flex-wrap: wrap; gap: 0 12px; }
+.reading { display: flex; align-items: end; flex-wrap: wrap; gap: 5px 10px; }
 .resource-current, dd { margin: 0; }
 dt, .surge-choice span { display: flex; align-items: center; gap: 8px; }
 dt { color: var(--ink); font-weight: 500; }
 dt::before, .surge-choice span::before { content: ''; width: 19px; height: 3px; background: var(--curve-color); border-radius: 2px; }
 dd { font-size: clamp(21px, 1.9vw, 30px); font-weight: 650; line-height: 1.3; color: var(--ink-strong); margin-top: 4px; }
-button { border: 0; padding: 0; background: transparent; color: var(--muted-strong); font-size: 13px; min-height: 32px; }
-.resource-peak { white-space: nowrap; padding: 0 1px; border-bottom: 1px dotted var(--line-strong); }
+.surge-choice { border: 0; padding: 0; background: transparent; color: var(--muted-strong); font-size: 13px; min-height: 32px; }
+.resource-peak { padding-inline: 7px; gap: 4px; }
 .resource-peak strong { font-weight: 500; }
-.resource-peak[aria-pressed=true], .resource-peak:enabled:hover { color: var(--curve-text); border-color: currentColor; }
+.reading .resource-peak:is([aria-pressed=true], :enabled:hover, :focus-visible) {
+  color: var(--curve-text); border-color: currentColor; background: color-mix(in srgb, var(--curve-color) 8%, var(--panel));
+}
 .no-history { grid-template-columns: minmax(0, 1fr); padding: 0; }
 .no-history .readings { flex-direction: row; justify-content: center; gap: 50px; padding: 0; margin: 0; border: none; }
 .no-history p { text-align: center; }
@@ -270,9 +274,8 @@ g { color: var(--curve-color); }
 .surge-head, .surge-choice { display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; }
 .surge-head { margin-bottom: 6px; }
 h3 { margin: 0; font-size: 14px; }
-.surge-toggle:hover { color: var(--brand-strong); }
 .surge-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.surge-choice { padding: 6px 12px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 7px; min-height: 39px; }
+.surge-choice { padding: 6px 12px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: var(--radius); min-height: 39px; }
 .surge-choice span::before { width: 7px; height: 7px; border-radius: 50%; }
 .surge-choice strong { font-weight: 500; color: var(--curve-text); }
 .surge-choice:hover, .surge-choice[aria-pressed=true] { border-color: var(--curve-color); background: color-mix(in srgb, var(--curve-color) 8%, var(--panel)); }
@@ -292,7 +295,7 @@ h3 { margin: 0; font-size: 14px; }
 @container overview (max-width: 500px) {
   .readings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-right: calc(-1 * var(--resource-end)); gap: 8px; }
   dd { font-size: 20px; }
-  .resource-peak { font-size: 12px; min-height: 30px; }
+  .resource-peak { font-size: 12px; min-height: 34px; }
   .resource-plot { height: 148px; }
   .plot-line { stroke-width: 2; }
 }

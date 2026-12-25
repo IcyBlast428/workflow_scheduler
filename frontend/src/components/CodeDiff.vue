@@ -7,8 +7,8 @@
           <b>+{{ model.added }}</b><b>−{{ model.removed }}</b>
         </span>
         <span>{{ active < 0 ? '共 ' : (active + 1) + ' / ' }}{{ model.changes.length }} 处变更</span>
-        <button class="btn" @click="jump(-1)" type="button" aria-label="上一处变更">↑</button>
-        <button class="btn" @click="jump(1)" type="button" aria-label="下一处变更">↓</button>
+        <button class="btn subtle icon-only" @click="jump(-1)" type="button" aria-label="上一处变更"><ActionIcon name="up" /></button>
+        <button class="btn subtle icon-only" @click="jump(1)" type="button" aria-label="下一处变更"><ActionIcon name="down" /></button>
       </template>
       <button class="btn wrap-button" type="button" :aria-pressed="wrap" @click="wrap = !wrap">自动换行</button>
     </div>
@@ -23,6 +23,7 @@
   </div>
 </template>
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, ref, watch } from 'vue';
 import { parseDiff } from '../codeDiff.js';
 
@@ -59,7 +60,8 @@ async function jump(step) {
 .diff-count { display: inline-flex; gap: 8px; font-family: var(--mono); margin-right: 4px; }
 .diff-count b:first-child { color: var(--success); }
 .diff-count b:last-child { color: var(--danger); }
-.diff-tools .btn { padding: 4px 9px; min-height: 32px; min-width: 32px; border-radius: 6px; }
+.diff-tools .btn { min-height: var(--compact-height); min-width: var(--compact-height); }
+.diff-tools .btn:not(.icon-only) { padding: 4px 9px; }
 .diff-tools .wrap-button { margin-left: auto; }
 .diff-tools [aria-pressed=true] { background: var(--brand-soft); color: var(--brand-strong); border-color: var(--brand); }
 .segment { justify-content: space-between; margin: 8px 0 0; }

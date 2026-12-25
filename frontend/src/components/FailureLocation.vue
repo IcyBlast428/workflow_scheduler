@@ -2,11 +2,11 @@
   <div class="location">
     <span v-if="location">任务调用位置 <b>{{ location.file }}</b> 第 {{ location.line }} 行</span>
     <span v-else-if="frame">堆栈末帧 <b>{{ frame.path.split('/').at(-1) }}</b> 第 {{ frame.line }} 行</span>
-    <button v-if="location" type="button" :disabled="reading" :aria-expanded="expanded" @click="toggleSource">
-      {{ reading ? '正在核对版本…' : expanded ? '收起代码' : '查看对应代码' }}
+    <button v-if="location" class="btn subtle" type="button" :disabled="reading" :aria-expanded="expanded" @click="toggleSource">
+      <ActionIcon name="code" />{{ reading ? '正在核对版本…' : expanded ? '收起代码' : '查看对应代码' }}
     </button>
     <span v-if="streak" role="status">{{ streak }}</span>
-    <button v-else type="button" :disabled="checking" @click="checkStreak">{{ checking ? '正在读取…' : '查看连续失败次数' }}</button>
+    <button v-else class="btn subtle" type="button" :disabled="checking" @click="checkStreak"><ActionIcon name="history" />{{ checking ? '正在读取…' : '查看连续失败次数' }}</button>
   </div>
   <p v-if="expanded && notice" role="status">{{ notice }}</p>
   <pre v-if="expanded && excerpt.length" class="excerpt" aria-label="执行版本代码片段"><span
@@ -14,6 +14,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, ref } from 'vue';
 import { api } from '../api.js';
 import { taskFrame } from '../logStructure.js';
@@ -76,9 +77,7 @@ async function checkStreak() {
 </script>
 
 <style scoped>
-.location { display: flex; gap: 6px 16px; align-items: center; flex-wrap: wrap; font-size: 13px; overflow-wrap: anywhere; }
-.location button { border: 0; padding: 3px 0; color: var(--brand-strong); background: transparent; }
-.location button:hover { text-decoration: underline; }
+.location { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; font-size: 13px; overflow-wrap: anywhere; }
 .excerpt { margin: 0; background: var(--panel-soft); border-radius: var(--radius); overflow: auto; max-height: 220px; padding: 6px 0; font: 13px/1.65 var(--mono); }
 .excerpt span { display: block; min-width: max-content; }
 .excerpt i { display: inline-block; min-width: 6ch; margin-right: 2ch; text-align: right; color: var(--muted); font-style: normal; user-select: none; }

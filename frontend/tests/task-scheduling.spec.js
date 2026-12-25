@@ -107,7 +107,8 @@ test('task row styling and daily paired times survive saving and reopening', asy
   await expect(toast).toBeVisible();
   // Success notifications share the semantic color of successful executions.
   await expect(toast).toHaveCSS('border-left-color', 'rgb(85, 220, 177)');
-  await expect(toast.locator('svg')).toHaveCSS('stroke', 'rgb(85, 220, 177)');
+  await expect(toast.locator(':scope > svg')).toHaveCSS('stroke', 'rgb(85, 220, 177)');
+  await expect(toast.getByRole('button', { name: /关闭提示/ }).locator('svg')).toBeVisible();
   await row.getByRole('button', { name: '更多', exact: true }).click();
   await page
     .locator('.action-menu')

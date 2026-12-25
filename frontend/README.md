@@ -26,6 +26,16 @@ npm.cmd run dev
 
 主题变量集中在 [tokens.css](src/tokens.css)，由 [main.js](src/main.js) 先加载。公共按钮、表单、表格和面板使用 [styles.css](src/styles.css)，导航布局和任务列表使用 [workspace.css](src/workspace.css)。单个组件的布局保留在它自己的 `<style scoped>` 内。
 
+### 操作按钮
+
+- 提交、保存等主要操作使用 `.btn.primary`，常规工具栏操作使用 `.btn`。风险操作使用 `.btn.warning` 或 `.btn.danger`。
+- 查看记录、展开内容和清除选择等次要操作使用 `.btn.subtle`。文字和线性图标使用相同颜色，悬停或键盘聚焦时显示金色描边。图标来自 [ActionIcon.vue](src/components/ActionIcon.vue)，不在操作文字末尾拼接箭头。
+- 整行可点击时，行本身使用 `button.action-row`，行内用 `span.btn.subtle` 提示操作。独立操作放在行按钮旁边，避免嵌套按钮和重复的 Tab 停靠点。
+- 顶栏图标操作使用 `.btn.ghost.icon-only`，提供可访问名称。紧凑按钮的最小高度由 `--compact-height` 控制，桌面 32px，窄屏 36px。
+- 工作区分栏使用 `.btn.section-tab` 和 `aria-pressed`，选中状态采用浅金色底。设置和详情中的次级页签使用 `.line-tab`，依据 `aria-pressed` 或 `aria-selected` 显示金色底线。
+
+### 布局与主题
+
 | 用途 | 约定 |
 | --- | --- |
 | 页面与面板 | `--page-padding` 控制页边距，`--page-gap` 控制分区间距，`--panel-padding` 控制面板内边距。桌面分别为 5、6、12 px，760 px 及以下为 5、6、10 px。面板圆角为 8 px，常规控件圆角为 5 px |

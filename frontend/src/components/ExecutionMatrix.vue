@@ -24,7 +24,7 @@
         <label class="checkbox-row"><input type="checkbox" v-model="live" @change="changeMode">实时跟随今天</label>
         <label class="checkbox-row"><input type="checkbox" v-model="onlyAbnormal">仅看异常</label>
         <button class="btn" :disabled="loading" @click="load(true)">{{ loading ? '刷新中…' : '刷新' }}</button>
-        <button class="btn clear-filters" :disabled="!filtered" @click="clearFilters">清空筛选</button>
+        <button class="btn subtle clear-filters" :disabled="!filtered" @click="clearFilters"><ActionIcon name="close" />清空筛选</button>
       </div>
       <LoadingStatus class="matrix-loading" :active="loading && !data" label="正在读取执行矩阵…" />
     </div>
@@ -75,7 +75,7 @@
           </select>
           <template v-if="selectedTask">
             <p>{{ selectedTask.group }} · {{ selectedTask.invalid ? '配置异常' : !selectedTask.configured ? '尚未配置调度策略' : selectedTask.enabled ? '调度已启用' : '调度未运行' }}</p>
-            <button class="btn" @click="$emit('task', selectedPid)">任务详情</button>
+            <button class="btn subtle" @click="$emit('task', selectedPid)"><ActionIcon name="task" />任务详情</button>
             <label v-if="displayMode === '3d'" class="matrix-focus"><input type="checkbox" v-model="focus">突出所选任务</label>
           </template>
           <p v-else>选择任务后，可按时间浏览该任务的执行轨迹。</p>
@@ -106,8 +106,8 @@
               <p>开始 {{ displayDateTime(selectedRecord.start_time) }}<template v-if="selectedRecord.end_time"> · 结束 {{ displayDateTime(selectedRecord.end_time) }}</template></p>
               <p v-if="selectedRecord.duration != null">耗时 {{ selectedRecord.duration.toFixed(2) }} 秒</p>
             </template>
-            <button v-if="isRun(selectedRecord)" class="btn" @click="$emit('execution', selectedRecord.run_id)">执行详情</button>
-            <button v-else-if="selectedRecord.end_time" class="btn" @click="$emit('logs', selectedRecord)">查看{{ recordAggregated ? '该时间段' : '原始' }}日志</button>
+            <button v-if="isRun(selectedRecord)" class="btn subtle" @click="$emit('execution', selectedRecord.run_id)"><ActionIcon name="log" />执行详情</button>
+            <button v-else-if="selectedRecord.end_time" class="btn subtle" @click="$emit('logs', selectedRecord)"><ActionIcon name="log" />查看{{ recordAggregated ? '该时间段' : '原始' }}日志</button>
           </template>
           <p v-else>选择一条执行记录，查看状态和时间。</p>
         </section>
@@ -121,7 +121,7 @@
               <span>{{ record.time.slice(11,19) }} · {{ statusLabel(record.status) }}</span>
               <small v-if="record.count > 1">{{ record.count }} 次</small>
             </button>
-            <button v-if="taskRecords.length > recordLimit" @click="recordLimit += 200">显示更多记录（已显示 {{ recordLimit }} 片）</button>
+            <button v-if="taskRecords.length > recordLimit" class="btn subtle" @click="recordLimit += 200"><ActionIcon name="down" />显示更多记录（已显示 {{ recordLimit }} 片）</button>
             <p v-if="!taskRecords.length">当前范围暂无执行记录或计划。</p>
           </div>
         </section>
@@ -131,6 +131,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { displayDateTime } from '../timebase';
 import { timelineView, heatmapRows, abnormalCount } from '../heatmapData.js';
 import MatrixHeatmap from './MatrixHeatmap.vue';
@@ -350,7 +351,6 @@ onBeforeUnmount(()=>{disposed=true;++serial;window.removeEventListener('wfs:matr
 .matrix-filters .select { max-width: 160px; }
 .matrix-filters .task-search { flex: 1 1 164px; max-width: 300px; }
 .matrix-filters label { white-space: nowrap; }
-.matrix-filters .clear-filters { color: var(--muted-strong); border-color: transparent; background: transparent; }
 .matrix-toolbar .matrix-loading { position:absolute; bottom:0; left:0; right:0; height:3px; padding:0; pointer-events:none; }
 .matrix-loading :deep(.loading-status-content > span) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 
@@ -384,13 +384,14 @@ onBeforeUnmount(()=>{disposed=true;++serial;window.removeEventListener('wfs:matr
 .matrix-current { scroll-margin-block: 14px; font-variant-numeric: tabular-nums; }
 .bucket-details { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .matrix-record-list { max-height: 205px; overflow: auto; position: relative; }
-.matrix-record-list button {
+.matrix-record-list button:not(.btn) {
   display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px; min-height: 36px;
   color: var(--ink); background: transparent; border: 0; border-bottom: 1px solid var(--line); font-size: 13px;
   font-variant-numeric: tabular-nums; text-align: left;
 }
 .matrix-record-list small { margin-left: auto; }
-.matrix-record-list button:hover { background: var(--row-hover); }
+.matrix-record-list button:not(.btn):hover { background: var(--row-hover); }
+.matrix-record-list .btn { margin-block: 6px; white-space: normal; }
 .matrix-record-list button.chosen { color: var(--brand-strong); background: var(--brand-soft); border-radius: 5px; }
 @media (max-width: 900px) {
   .matrix-details { grid-template-columns: minmax(0,1fr); }
@@ -436,7 +437,7 @@ onBeforeUnmount(()=>{disposed=true;++serial;window.removeEventListener('wfs:matr
 .matrix-legend { max-width:calc(100% - 40px); padding:12px 16px; gap:12px 18px; border:1px solid var(--surface-glass-edge); }
 .matrix-surface-note { padding:10px 14px; bottom:18px; max-width:calc(100% - 40px); border:1px solid var(--surface-glass-edge); }
 .matrix-camera-bar { position:absolute; right:20px; bottom:18px; padding:8px 10px 8px 16px; gap:12px; border:1px solid var(--surface-glass-edge); font-size:11px; }
-.matrix-camera-bar .btn { min-height:34px; padding:6px 10px; border-radius:12px; }
+.matrix-camera-bar .btn { min-height:var(--compact-height); padding:5px 10px; }
 .matrix-selection { position:absolute; right:20px; top:112px; max-width:min(340px,calc(100% - 40px)); padding:14px 18px; display:grid; gap:6px; border:1px solid var(--surface-glass-edge); pointer-events:none; }
 .matrix-selection strong { font-size:13px; overflow-wrap:anywhere; }
 @media (max-width:1100px) { .matrix-camera-bar span { display:none; } .matrix-surface-note { max-width:calc(100% - 150px); } }

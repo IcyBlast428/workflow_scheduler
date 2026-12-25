@@ -289,8 +289,6 @@ input:enabled { cursor: pointer; }
 .favorite-mark { width: 15px; height: 15px; flex: none; fill: var(--chart-gold); }
 .task-table tbody tr[data-selected=true] .task-name-cell { box-shadow: inset 3px 0 var(--brand); }
 .task-table tbody tr[data-selected=true]:is(:hover, :focus-within) { background: color-mix(in srgb, var(--brand) 16%, var(--panel)); }
-.task-table :deep(.run-once) { color: var(--brand-strong); background: var(--accent-soft); border-color: transparent; gap: 4px; }
-.task-table :deep(.run-once:hover:not(:disabled)) { border-color: var(--brand); }
 .task-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .task-title-line > .task-name-link { flex: 0 1 auto; max-width: 100%; }
 .task-table .task-compact-tags {

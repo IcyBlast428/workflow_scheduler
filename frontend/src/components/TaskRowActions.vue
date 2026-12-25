@@ -10,7 +10,7 @@
       手动执行
     </button>
 
-    <button v-if="canOperate && canSchedule && row.state === 'true'" class="btn" type="button"
+    <button v-if="canOperate && canSchedule && row.state === 'true'" class="btn subtle" type="button"
       :disabled="disabled" title="暂停后续自动调度，当前执行不受影响" @click="$emit('pause', row)">暂停调度</button>
     <ActionMenu>
       <button v-if="canRun && row.pending" class="btn" type="button" :disabled="disabled" @click="$emit('call', row)">
@@ -32,7 +32,7 @@
         :aria-label="`${favorite ? '取消收藏' : '收藏'}任务 ${row.id}`"
         @click="$emit('favorite', row.id)"
       >
-        <span aria-hidden="true">{{ favorite ? '★' : '☆' }}</span>
+        <ActionIcon name="star" />
         {{ favorite ? '已收藏' : '收藏' }}
       </button>
     </ActionMenu>
@@ -40,6 +40,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed } from 'vue';
 import ActionMenu from './ActionMenu.vue';
 import { callTaskTitle, canTrigger } from '../executionLabels';

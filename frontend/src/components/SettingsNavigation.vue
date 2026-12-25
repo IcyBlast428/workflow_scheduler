@@ -1,7 +1,7 @@
 <template>
   <div class="settings-heading">
     <nav class="settings-groups" aria-label="平台设置分组">
-      <button v-for="item in groups" :key="item.id" type="button" class="btn" :aria-pressed="group === item"
+      <button v-for="item in groups" :key="item.id" type="button" class="btn section-tab" :aria-pressed="group === item"
         @click="choose(item.sections[0])">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path :d="item.icon" /></svg>{{ item.label }}
       </button>
@@ -22,7 +22,7 @@
     </div>
   </div>
   <nav v-if="group.sections.length > 1" class="settings-tabs" aria-label="平台设置分栏">
-    <button v-for="item in group.sections" :key="item.id" type="button" :aria-pressed="item.id === section"
+    <button v-for="item in group.sections" :key="item.id" type="button" class="line-tab" :aria-pressed="item.id === section"
       @click="choose(item)">{{ item.label }}</button>
   </nav>
 </template>
@@ -93,13 +93,10 @@ function move(direction) {
 }
 .settings-heading, .settings-tabs { padding: 12px var(--panel-padding); border-bottom: 1px solid var(--line); }
 .settings-heading { gap: 12px; }
-.settings-groups .btn { background: transparent; border-color: transparent; min-height: 40px; padding: 7px 10px; color: var(--muted-strong); }
-.settings-groups .btn[aria-pressed=true] { background: var(--brand-soft); color: var(--brand-strong); font-weight: 650; }
+.settings-groups .btn { min-height: 40px; padding: 7px 10px; }
 svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
 .settings-tabs { gap: 20px; padding-block: 0; background: var(--panel-soft); }
-.settings-tabs button { min-height: 42px; padding: 8px 2px; color: var(--muted-strong); background: transparent; border: 0; border-bottom: 2px solid transparent; }
-.settings-tabs button:hover, .settings-tabs [aria-pressed=true] { color: var(--brand-strong); }
-.settings-tabs [aria-pressed=true] { font-weight: 650; border-bottom-color: var(--brand); }
+.settings-tabs button { min-height: 42px; padding: 8px 2px; }
 .settings-tools { margin-left: auto; flex-wrap: nowrap; min-width: 0; }
 .finder { position: relative; width: 184px; min-width: 0; }
 .finder svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }

@@ -16,20 +16,21 @@
           <span class="version-state" :class="item.current ? 'current' : item.status">{{ item.current ? '当前' : labels[item.status] || '历史' }}</span>
           <time :title="item.time">{{ displayDateTime(item.time) }}</time>
           <span class="version-actor" :title="item.actor">{{ item.actor || '—' }}</span>
-          <button v-if="item.kind === 'code' && item.status !== 'cleaned'" type="button" class="btn"
+          <button v-if="item.kind === 'code' && item.status !== 'cleaned'" type="button" class="btn subtle"
             :disabled="busy || !inspect" @click="inspect(item.version, $event.currentTarget)">查看版本</button>
           <button v-else-if="item.kind === 'config' && !item.current" type="button" class="btn" :disabled="loading || busy"
             @click="$emit('restore', item.version)">恢复此配置</button>
         </li>
       </ul>
-      <button v-if="filtered.length > recentLimit" type="button" class="btn older" :aria-expanded="expanded" @click="expanded = !expanded">
-        {{ expanded ? '收起更早记录' : '查看更早记录' }}
+      <button v-if="filtered.length > recentLimit" type="button" class="btn subtle older" :aria-expanded="expanded" @click="expanded = !expanded">
+        <ActionIcon :name="expanded ? 'up' : 'down'" />{{ expanded ? '收起更早记录' : '查看更早记录' }}
       </button>
     </template>
   </div>
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, ref, watch } from 'vue';
 import { displayDateTime, timestamp } from '../timebase';
 

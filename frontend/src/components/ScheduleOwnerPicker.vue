@@ -11,19 +11,19 @@
       @click="toggle"
     >
       选择负责人
-      <span aria-hidden="true">{{ expanded ? '▴' : '▾' }}</span>
+      <ActionIcon :name="expanded ? 'up' : 'down'" />
     </button>
     <ul v-if="selectedIds.length" class="owner-selection" aria-label="已选负责人">
       <li v-for="id in selectedIds" :key="id">
         <button
-          class="btn owner-selection-item"
+          class="filter-chip owner-selection-item"
           type="button"
           :aria-label="`移除${ownerLabels.get(id)}`"
           :disabled="disabled"
           @click="selectedIds = selectedIds.filter((selected) => selected !== id)"
         >
           {{ ownerLabels.get(id) }}
-          <span aria-hidden="true">×</span>
+          <ActionIcon name="close" />
         </button>
       </li>
     </ul>
@@ -67,6 +67,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, ref } from 'vue';
 
 const props = defineProps({

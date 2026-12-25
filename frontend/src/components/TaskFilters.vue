@@ -39,15 +39,15 @@
       <label>负责人<input v-model.trim="tasks.draft.owner" class="input" placeholder="负责人关键字"></label>
     </div>
     <div v-if="chips.length || tasks.overview || hasDraft" class="conditions" role="group" aria-label="当前筛选">
-      <button v-if="tasks.overview" type="button" class="restore" @click="$emit('restore-list')">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5-5 5 5 5M3 10h14"/></svg>
+      <button v-if="tasks.overview" type="button" class="btn subtle restore" @click="$emit('restore-list')">
+        <ActionIcon name="back" />
         恢复我的筛选
       </button>
       <span v-if="chips.length">已应用</span>
-      <button v-for="chip in chips" :key="chip.key" class="condition" type="button"
+      <button v-for="chip in chips" :key="chip.key" class="filter-chip condition" type="button"
         :aria-label="'移除筛选 ' + chip.text" :title="chip.text" @click="remove(chip.key, $event)">
         <span class="clip">{{ chip.text }}</span>
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10m0-10L5 15"/></svg>
+        <ActionIcon name="close" />
       </button>
       <span v-if="hasDraft" class="unsaved" role="status">有未应用的输入，按回车搜索</span>
     </div>
@@ -62,6 +62,7 @@
   </TaskQuickFilters>
 </template>
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue';
 import TaskQuickFilters from './TaskQuickFilters.vue';
 
@@ -144,14 +145,7 @@ kbd { right: 10px; padding: 2px 6px; font: 12px var(--mono); border-radius: 4px;
 .advanced[aria-expanded=true] svg { transform: rotate(180deg); }
 .checkbox-row { display: flex; align-items: center; min-height: 30px; cursor: pointer; white-space: nowrap; }
 .checkbox-row.active { color: var(--brand-strong); }
-.conditions, .conditions button { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.conditions { flex-wrap: wrap; min-width: 0; color: var(--muted); gap: 6px 8px; }
-.condition .clip { min-width: 0; }
-.conditions button { max-width: 100%; border: 1px solid transparent; border-radius: 6px; min-height: 27px; padding: 3px 8px; }
-.conditions svg { width: 14px; height: 14px; }
-.conditions .condition { background: var(--brand-soft); color: var(--brand-strong); }
-.conditions .restore { background: var(--panel-soft); border-color: var(--line); color: var(--ink); }
-.conditions button:hover { border-color: var(--brand); }
+.conditions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; color: var(--muted); font-size: 13px; }
 .unsaved { color: var(--warning-ink); }
 @container search (max-width: 895px) {
   .task-search-basic { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); }
@@ -166,7 +160,6 @@ kbd { right: 10px; padding: 2px 6px; font: 12px var(--mono); border-radius: 4px;
   kbd { display: none; }
   .search-field .input { padding-left: 9px; }
   .search-field svg { display: none; }
-  .conditions button { min-height: 32px; }
 }
 @container search (max-width: 300px) {
   .filter-actions .btn, .filter-actions .primary { padding-inline: 6px; font-size: 12px; }

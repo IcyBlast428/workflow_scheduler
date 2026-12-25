@@ -5,7 +5,7 @@
           <p class="eyebrow">{{ modelValue.eyebrow || '高风险操作' }}</p>
           <h3>{{ modelValue.title }}</h3>
         </div>
-        <button class="btn icon-only" type="button" title="关闭" aria-label="关闭" @click="dismiss">×</button>
+        <button class="btn icon-only" type="button" title="关闭" aria-label="关闭" @click="dismiss"><ActionIcon name="close" /></button>
       </header>
       <div :id="descriptionId" class="modal-body confirm-body">
         <p>{{ modelValue.message }}</p>
@@ -23,6 +23,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { useId } from 'vue';
 import ModalShell from './ModalShell.vue';
 const descriptionId = useId();

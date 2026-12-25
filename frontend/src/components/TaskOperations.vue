@@ -74,10 +74,11 @@
 </details>
 <div class="filter-actions"><h4>执行请求</h4><button class="btn" :disabled="busy" @click="loadRequests">刷新请求</button></div>
 <p v-if="requestError" role="alert" class="inline-alert danger">读取执行请求失败。{{ requestError }}{{ requests.length ? ' 仍显示上次读取的记录。' : '' }}</p>
-<div class="table-wrap"><table><thead><tr><th>类型</th><th>状态</th><th>时间</th><th>结果</th></tr></thead><tbody><tr v-for="item in requests" :key="item.id"><td>{{ kinds[item.kind] || item.kind }}<small class="cell-subtitle" :title="item.id">{{ shortRequestId(item.id) }}</small></td><td>{{ item.kind==='missed' && item.status==='expired' ? '已错过' : statuses[item.status] || item.status }}</td><td>{{ displayDateTime(item.due_at) }}</td><td>{{ item.message }}<button v-if="item.confirmable" type="button" class="btn" :disabled="busy || !loaded" @click="confirmMissed(item)">确认补跑最近一次</button><button v-if="item.status === 'pending'" class="btn" :disabled="busy" @click="cancelRequest(item)">取消待派发请求</button><button v-if="item.run_id" class="btn" @click="$emit('execution',item.run_id)">查看执行</button></td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>类型</th><th>状态</th><th>时间</th><th>结果</th></tr></thead><tbody><tr v-for="item in requests" :key="item.id"><td>{{ kinds[item.kind] || item.kind }}<small class="cell-subtitle" :title="item.id">{{ shortRequestId(item.id) }}</small></td><td>{{ item.kind==='missed' && item.status==='expired' ? '已错过' : statuses[item.status] || item.status }}</td><td>{{ displayDateTime(item.due_at) }}</td><td>{{ item.message }}<button v-if="item.confirmable" type="button" class="btn warning" :disabled="busy || !loaded" @click="confirmMissed(item)">确认补跑最近一次</button><button v-if="item.status === 'pending'" class="btn danger" :disabled="busy" @click="cancelRequest(item)">取消待派发请求</button><button v-if="item.run_id" class="btn subtle" @click="$emit('execution',item.run_id)"><ActionIcon name="log" />查看执行</button></td></tr></tbody></table></div>
 </section>
 </template>
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed,ref,watch,onBeforeUnmount } from 'vue';import { api } from '../api';
 import {businessDate as today, displayDateTime} from '../timebase.js';
 import {cancelRequestPrompt, missedRequestPrompt, shortRequestId} from '../composables/useTaskActions.js';

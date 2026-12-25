@@ -11,7 +11,7 @@
         <option value="failed">失败</option>
         <option v-if="hasOther || outcome === 'other'" value="other">其他结果</option>
       </select>
-      <button type="button" class="btn" :disabled="!query && !outcome" @click="clear">清空筛选</button>
+      <button type="button" class="btn" :disabled="!query && !outcome" @click="clear"><ActionIcon name="close" />清空筛选</button>
     </div>
     <div v-if="records.length" class="results">
       <span role="status">
@@ -45,6 +45,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, ref, watch } from 'vue';
 import { actionLabel } from '../executionLabels.js';
 import { displayDateTime } from '../timebase.js';

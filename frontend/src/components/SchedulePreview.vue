@@ -27,15 +27,16 @@
           </li>
         </ul>
         <button
-          v-if="preview.length > limit" type="button" class="preview-expand"
+          v-if="preview.length > limit" type="button" class="btn subtle preview-expand"
           :aria-expanded="expanded" @click="expanded = !expanded"
-        >{{ expanded ? '收起预览' : `查看全部 ${preview.length} 次` }}</button>
+        ><ActionIcon :name="expanded ? 'up' : 'down'" />{{ expanded ? '收起预览' : `查看全部 ${preview.length} 次` }}</button>
       </template>
     </template>
   </section>
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, ref, watch } from 'vue';
 
 const props = defineProps({
@@ -62,10 +63,5 @@ watch(() => props.preview, () => { expanded.value = false; });
 .preview-problem { color: var(--danger); }
 .preview-time { padding: 10px 8px; font-variant-numeric: tabular-nums; }
 .preview-time:first-child { border-color: var(--brand); background: var(--accent-soft); }
-.preview-expand {
-  justify-self: start; font-size: 12px; font-weight: 600; padding: 5px 0;
-  color: var(--brand-strong); background: transparent; border: 0;
-}
-.preview-expand:hover { text-decoration: underline; }
 .inline-alert .btn { justify-self: start; }
 </style>

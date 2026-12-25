@@ -1,5 +1,5 @@
 <template>
-  <button ref="anchor" class="btn" type="button" aria-haspopup="true" :aria-expanded="open" @click="toggle" @keydown.down.prevent="show">更多</button>
+  <button ref="anchor" class="btn subtle" type="button" aria-haspopup="true" :aria-expanded="open" @click="toggle" @keydown.down.prevent="show">更多</button>
   <Teleport to="body">
     <div v-if="open" ref="menu" class="action-menu glass-surface" :style="position" aria-label="任务更多操作" @click.capture="restoreAnchor" @click="close" @keydown.esc.prevent.stop="close" @keydown="navigate"><slot /></div>
   </Teleport>

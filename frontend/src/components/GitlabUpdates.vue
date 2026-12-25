@@ -103,7 +103,7 @@
       class="surface-card gitlab-task-list" aria-label="待审查任务">
       <div class="gitlab-heading">
         <h3>待审查任务 <span class="badge">{{ byDirectory.length }}</span></h3>
-        <button type="button" v-if="state?.count && pendingTasks.length" class="jump" @click="jumpToReview">查看代码差异 · {{ state.count }} ↓</button>
+        <button type="button" v-if="state?.count && pendingTasks.length" class="btn subtle jump" @click="jumpToReview"><ActionIcon name="code" />查看代码差异 · {{ state.count }}</button>
       </div>
       <p v-if="taskError || taskChanges?.error" class="inline-alert warning" role="alert">
         {{ taskError || taskChanges.error }}
@@ -123,7 +123,7 @@
         </div>
         <div v-if="hasFilters || matching.length > pageSize" class="task-summary">
           <span>{{ hasFilters ? '匹配 ' + matching.length + ' 项' : '每页 ' + pageSize + ' 项' }}
-            <button class="jump" v-if="hasFilters" @click="clearTaskFilters">清空筛选</button>
+            <button class="btn subtle jump" v-if="hasFilters" @click="clearTaskFilters"><ActionIcon name="close" />清空筛选</button>
           </span>
           <ReviewPager v-model="page" :total="matching.length" :size="pageSize" label="待审查任务分页" />
         </div>
@@ -157,6 +157,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, onMounted, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue';
 import { useRefreshLoop } from '../composables/useRefreshLoop.js';
 import { api } from '../api';
@@ -372,7 +373,7 @@ onBeforeUnmount(() => {
 }
 .gitlab-heading, .task-summary, .connect-help { justify-content: space-between; gap: 12px; }
 .gitlab-heading h3 { margin: 0; font-size: 16px; color: var(--ink-strong); }
-.gitlab-workspace .btn { font-size: 13px; min-height: 36px; padding: 6px 12px; }
+.gitlab-workspace .btn:not(.subtle) { font-size: 13px; min-height: 36px; padding: 6px 12px; }
 .project { min-width: 0; }
 .project-name svg { color: var(--brand); }
 .project-name span { color: var(--muted-strong); }
@@ -396,8 +397,6 @@ onBeforeUnmount(() => {
 .gitlab-baseline { display: grid; gap: 8px; margin: 20px 0; }
 .gitlab-baseline .input { flex: 1; min-width: 160px; }
 .gitlab-task-list { container-type: inline-size; }
-.jump { cursor: pointer; color: var(--brand-strong); background: transparent; border: 0; padding: 4px; font-size: 13px; }
-.jump:hover { text-decoration: underline; }
 .task-controls { margin: 16px 0 8px; }
 .task-controls .input { max-width: 270px; min-width: 0; font-size: 13px; }
 .task-kinds { gap: 4px; }

@@ -32,18 +32,18 @@
         <button class="btn" type="button" :aria-pressed="wrap" @click="wrap = !wrap">自动换行</button>
         <button v-if="longLines && wrap" class="btn" type="button" :aria-pressed="fold" @click="fold = !fold">折叠长行</button>
         <button class="btn" type="button" :disabled="!content" @click="copy(content)">{{ copyLabel }}</button>
-        <button v-if="newOutput" class="btn primary" type="button" aria-label="跳到新输出" @click="jumpToEnd">新输出 ↓</button>
+        <button v-if="newOutput" class="btn primary" type="button" aria-label="跳到新输出" @click="jumpToEnd"><ActionIcon name="down" />新输出</button>
       </div>
     </div>
     <div v-if="content" class="line-tools">
       <span v-if="!structure">本段行数过多，已使用原文模式</span>
       <template v-else>
         <span>{{ pageStart ? '段内' : '' }}共 {{ structure.rows.length }} 行</span>
-        <button v-if="activeRow" type="button" @click="copy(activeRow.raw)">复制第 {{ activeRow.number }} 行</button>
+        <button v-if="activeRow" class="btn subtle" type="button" @click="copy(activeRow.raw)"><ActionIcon name="copy" />复制第 {{ activeRow.number }} 行</button>
         <span v-else>点击行可复制或预览 JSON</span>
-        <button v-if="activeTrace" type="button" @click="copy(content.slice(activeTrace.start, activeTrace.end))">复制异常堆栈</button>
+        <button v-if="activeTrace" class="btn subtle" type="button" @click="copy(content.slice(activeTrace.start, activeTrace.end))"><ActionIcon name="copy" />复制异常堆栈</button>
       </template>
-      <button v-if="selection" type="button" @mousedown.prevent @click="copy(selection)">复制选中内容</button>
+      <button v-if="selection" class="btn subtle" type="button" @mousedown.prevent @click="copy(selection)"><ActionIcon name="copy" />复制选中内容</button>
     </div>
     <pre v-if="pretty" class="json-preview" aria-label="JSON 格式化预览">{{ pretty }}</pre>
     <pre ref="output" class="log-pre execution-output" :class="{ nowrap: !wrap, marked: markers.length }" tabindex="0" aria-label="执行日志"
@@ -61,6 +61,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { decorateLog, prettyLine } from '../logStructure.js';
 import { emptyExecutionLog } from '../executionLabels.js';
@@ -262,9 +263,7 @@ defineExpose({
 
 <style scoped>
 .execution-log-panel { container-type: inline-size; position: relative; }
-.line-tools { display: flex; gap: 2px 14px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); min-height: 22px; }
-.line-tools button { color: var(--brand-strong); background: transparent; border: 0; padding: 2px 0; }
-.line-tools button:hover { text-decoration: underline; }
+.line-tools { display: flex; gap: 4px 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); min-height: var(--compact-height); }
 .json-preview { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 130px; border-left: 2px solid var(--brand); background: var(--panel-soft); font: 12px/1.6 var(--mono); }
 .log-row { display: block; position: relative; min-height: 1.7em; padding-left: 5.5ch; }
 .log-row::before {

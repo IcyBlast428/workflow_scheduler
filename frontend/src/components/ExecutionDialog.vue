@@ -1,7 +1,7 @@
 <template>
   <ModalShell :embedded="embedded" :open="open" :label="title" panel-class="execution-modal" drawer @close="$emit('close')">
       <header class="modal-head execution-head"><h3>{{ title }}</h3>
-        <button class="btn icon-only" title="关闭" aria-label="关闭" @click="$emit('close')">×</button></header>
+        <button class="btn icon-only" title="关闭" aria-label="关闭" @click="$emit('close')"><ActionIcon name="close" /></button></header>
       <div class="modal-body execution-body">
         <LoadingStatus compact :active="initialLoading" label="正在读取执行详情与日志…" />
         <div v-if="error" class="inline-alert danger">{{ error }} <button class="btn" @click="refresh(true)">重试</button></div>
@@ -16,7 +16,7 @@
             <h4>{{ record.status === 'failed' ? '任务执行失败' : '故障证据' }}</h4>
             <span class="tag warning">{{ evidence.category }}</span>
             <button v-if="evidence.log_available && (evidence.log_offset != null || contentView !== 'logs' || historical)"
-              type="button" class="btn" @click="openEvidenceLog">{{ evidence.log_offset == null ? '查看日志' : '定位日志' }}</button>
+              type="button" class="btn subtle" @click="openEvidenceLog"><ActionIcon name="log" />{{ evidence.log_offset == null ? '查看日志' : '定位日志' }}</button>
           </div>
           <div v-if="evidence.log_clue" class="failure-clue">{{ evidence.log_clue }}</div>
           <FailureLocation v-if="runId && record.pid && ['failed','timed_out'].includes(record.status)"
@@ -32,9 +32,9 @@
         </section>
         <div v-else-if="reason" class="inline-alert warning execution-reason"><strong>执行说明</strong><p>{{ reason.length > 320 ? reason.slice(0,320) + '…' : reason }}</p></div>
         <div v-if="record.status" class="filter-actions execution-content-tabs" aria-label="执行内容切换">
-          <button class="btn" :class="contentView === 'logs' ? 'primary' : ''" :aria-pressed="contentView === 'logs'" @click="contentView='logs'">执行日志</button>
-          <button class="btn" :class="contentView === 'outputs' ? 'primary' : ''" :aria-pressed="contentView === 'outputs'" @click="outputsVisited=true;contentView='outputs'">输出文件</button>
-          <button v-if="canCompare" class="btn" :class="{ primary: contentView === 'compare' }" :aria-pressed="contentView === 'compare'"
+          <button class="line-tab" :aria-pressed="contentView === 'logs'" @click="contentView='logs'">执行日志</button>
+          <button class="line-tab" :aria-pressed="contentView === 'outputs'" @click="outputsVisited=true;contentView='outputs'">输出文件</button>
+          <button v-if="canCompare" class="line-tab" :aria-pressed="contentView === 'compare'"
             @click="comparisonVisited = true; contentView = 'compare'">历史对比</button>
         </div>
         <details v-if="record.status" class="disclosure">
@@ -94,6 +94,7 @@
   </ModalShell>
 </template>
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { inspectLog } from '../logStructure.js';
 import { verifiedLogLines } from '../logReading.js';
 import FailureLocation from './FailureLocation.vue';
@@ -299,13 +300,7 @@ onUnmounted(() => { generation++; });
 .execution-body > .execution-content-tabs {
   gap: 16px; margin: 0 0 8px; border-bottom: 1px solid var(--line); padding-top: 4px;
 }
-.execution-content-tabs .btn {
-  border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 2px 9px;
-  background: transparent; color: var(--muted-strong); font-weight: 600; min-height: 36px; transition: none;
-}
-.execution-content-tabs .btn.primary { border-bottom-color: var(--brand); color: var(--brand-strong); }
-.execution-content-tabs .btn:hover:not(:disabled) { color: var(--brand-strong); background: transparent; box-shadow: none; }
-.execution-content-tabs .btn.primary:hover:not(:disabled) { background: transparent; }
+.execution-content-tabs .line-tab { padding: 6px 2px 9px; }
 .execution-body > .disclosure { margin-bottom: 10px; border-color: transparent; background: transparent; }
 .execution-body > .disclosure[open] { border-color: var(--line); }
 .execution-body > .disclosure summary { padding: 6px 0; color: var(--muted-strong); }
@@ -318,7 +313,7 @@ onUnmounted(() => { generation++; });
   .workbench-summary > div:nth-child(3) { border: 0; }
   .workbench-summary strong { font-size: 13px; }
   .execution-body > .execution-content-tabs { gap: 8px; }
-  .execution-content-tabs .btn { font-size: 13px; }
+  .execution-content-tabs .line-tab { font-size: 13px; }
 }
 @media (max-width: 600px) {
   .execution-body { padding: 12px; }

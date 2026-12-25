@@ -19,7 +19,7 @@
           </span>
         </button>
       </div>
-      <div class="no-match" v-else>没有匹配的更新。<button class="btn" @click="filter='all'; query=''">清空筛选</button></div>
+      <div class="no-match" v-else>没有匹配的更新。<button class="btn" @click="filter='all'; query=''"><ActionIcon name="close" />清空筛选</button></div>
     </section>
     <section v-if="selected" ref="review" class="surface-card gitlab-review" aria-label="代码差异审查">
       <div class="review-heading">
@@ -78,6 +78,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { api } from '../api';
 import CodeDiff from './CodeDiff.vue';

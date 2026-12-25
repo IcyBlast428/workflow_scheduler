@@ -18,7 +18,7 @@
     <div v-if="presets.length" class="saved-list">
       <div v-for="item in presets" :key="item.name" class="saved">
         <button type="button" :title="describe(item)" @click="apply(item)">{{ item.name }}</button>
-        <button type="button" :aria-label="'删除筛选 ' + item.name" @click="persist(presets.filter(p => p !== item))">×</button>
+        <button type="button" :aria-label="'删除筛选 ' + item.name" @click="persist(presets.filter(p => p !== item))"><ActionIcon name="close" /></button>
       </div>
     </div>
     <form @submit.prevent="save">
@@ -30,6 +30,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, ref } from 'vue';
 import { readPreference } from '../workspacePreferences.js';
 

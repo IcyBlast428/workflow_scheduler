@@ -1,7 +1,11 @@
 <template>
   <section class="panel connection-panel">
     <div class="panel-head"><h2>数据库连接</h2></div>
-    <nav class="connection-tabs" aria-label="数据库连接分类"><button class="btn" :class="{primary:tab==='business'}" :aria-pressed="tab==='business'" @click="tab='business'">业务数据库 · {{ profiles.length }}</button><button class="btn" :class="{primary:tab==='platform'}" :aria-pressed="tab==='platform'" @click="tab='platform'">平台数据库</button><button class="btn" :class="{primary:tab==='nacos'}" :aria-pressed="tab==='nacos'" @click="tab='nacos'">Nacos 连接</button></nav>
+    <nav class="connection-tabs" aria-label="数据库连接分类">
+      <button class="btn section-tab" :aria-pressed="tab==='business'" @click="tab='business'">业务数据库 · {{ profiles.length }}</button>
+      <button class="btn section-tab" :aria-pressed="tab==='platform'" @click="tab='platform'">平台数据库</button>
+      <button class="btn section-tab" :aria-pressed="tab==='nacos'" @click="tab='nacos'">Nacos 连接</button>
+    </nav>
     <PlatformDatabase v-show="tab==='platform'" :confirm="confirm" />
     <NacosSettings v-if="nacosVisited" v-show="tab==='nacos'" :active="tab==='nacos'" :confirm="confirm" />
     <div v-show="tab==='business'" class="panel-body connection-body">
@@ -12,13 +16,13 @@
           <option v-for="(label, key) in statuses" :key="key" :value="key">{{ label }} · {{ counts[key] }}</option>
         </select></label>
         <button class="btn" :disabled="locked" @click="load">刷新业务连接</button>
-        <button class="btn primary" :disabled="locked || Boolean(pendingId)" @click="choose(empty())">＋ 新建业务连接</button>
+        <button class="btn primary" :disabled="locked || Boolean(pendingId)" @click="choose(empty())"><ActionIcon name="add" />新建业务连接</button>
       </div>
       <div class="inventory-bar">
         <div class="inventory-summary">
           <span>匹配 <strong>{{ filteredProfiles.length }}</strong> / {{ profiles.length }} 条</span>
-          <button v-if="query || status" class="link-btn" @click="query=''; status=''">清空筛选</button>
-          <button v-if="form.revision || dirty" class="link-btn" @click="locate(editor)">{{ dirty ? '继续编辑草稿' : '定位编辑区' }}</button>
+          <button v-if="query || status" class="btn subtle link-btn" @click="query=''; status=''"><ActionIcon name="close" />清空筛选</button>
+          <button v-if="form.revision || dirty" class="btn subtle link-btn" @click="locate(editor)"><ActionIcon name="down" />{{ dirty ? '继续编辑草稿' : '定位编辑区' }}</button>
         </div>
         <ReviewPager v-model="page" :total="filteredProfiles.length" :size="pageSize" label="业务连接分页" />
       </div>
@@ -45,7 +49,7 @@
           <h3>{{ form.revision ? '编辑业务连接 · ' + form.id : '新建业务连接' }}</h3>
           <span v-if="form.revision" class="tag" :class="tone(form)">{{ statuses[statusOf(form)] }}</span>
           <span v-if="dirty" class="tag warning">未保存</span>
-          <button type="button" class="link-btn" @click="locate(tools)">返回连接列表</button>
+          <button type="button" class="btn subtle link-btn" @click="locate(tools)"><ActionIcon name="up" />返回连接列表</button>
         </header>
         <section v-if="form.revision" class="usage-summary">
           <h4>关联任务与测试</h4>
@@ -60,7 +64,7 @@
         <p v-if="!canEditForm" class="inline-alert warning">此连接来自 Nacos，当前账号仅可查看。远端读取、修改及状态管理仅限内置管理员。</p>
         <p v-if="pendingId" class="inline-alert warning">状态已写入，正在等待刷新后的连接信息。</p>
         <p v-else-if="stale" class="inline-alert warning">列表中的连接已更新或移除，编辑区仍保留原内容。请刷新列表并重新选择。</p>
-        <div v-if="loadError && message" class="inline-alert warning">列表未能刷新，请勿重复提交。<button type="button" class="link-btn" @click="load">重试刷新</button></div>
+        <div v-if="loadError && message" class="inline-alert warning">列表未能刷新，请勿重复提交。<button type="button" class="btn subtle link-btn" @click="load"><ActionIcon name="retry" />重试刷新</button></div>
         <fieldset :disabled="locked || !canEditForm || stale">
           <label>业务配置来源<select class="select" v-model="form.source" @change="invalidateNacos"><option value="direct">直接配置</option><option value="nacos" :disabled="!canManageNacos">Nacos 配置</option></select></label>
           <NacosBindingFields v-if="form.source==='nacos'" v-model="form.nacos" :md5="form.nacos_md5" :disabled="!canEditForm || Boolean(busy) || loading" @invalidated="invalidateNacos" @loaded="loadNacos" @busy="nacosLoading=$event" />
@@ -104,6 +108,7 @@
   </section>
 </template>
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import {computed,nextTick,ref,watch,onMounted,onBeforeUnmount} from 'vue';
 import ReviewPager from './ReviewPager.vue';
 import {api} from '../api';
@@ -261,8 +266,7 @@ onMounted(load);onBeforeUnmount(()=>generation++);
 .inventory-bar { justify-content:space-between; }
 .inventory-summary { color:var(--muted-strong); font-size:13px; font-variant-numeric:tabular-nums; }
 .inventory-summary strong,h3,h4,.identity strong { color:var(--ink-strong); }
-.link-btn { border:none; background:none; color:var(--brand); font-weight:600; font-size:13px; padding:3px; cursor:pointer; }
-.link-btn:hover { text-decoration:underline; }
+.inline-alert .link-btn { justify-self: start; }
 .connection-body > .loading-status { margin-block:-6px; }
 .table-scroll { overflow:auto; max-height:clamp(300px,44vh,500px); border:1px solid var(--line); border-radius:var(--radius); }
 .connection-table { min-width:0; table-layout:fixed; }

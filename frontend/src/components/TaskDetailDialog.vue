@@ -8,7 +8,7 @@
         <button v-if="data.current_version && permitted('publish')" class="btn edit-dependencies" type="button"
           :disabled="loading" title="用当前代码创建新版本，补充或重装 Python 依赖"
           @click="$emit('reinstall', pid)">重装依赖</button>
-        <button class="btn icon-only" type="button" title="关闭" aria-label="关闭" @click="close">×</button>
+        <button class="btn icon-only" type="button" title="关闭" aria-label="关闭" @click="close"><ActionIcon name="close" /></button>
       </header>
       <div class="modal-body task-detail-body">
         <dl v-if="data.pid" class="task-overview" aria-label="任务运行摘要">
@@ -30,16 +30,16 @@
         <div v-if="taskIssue" class="inline-alert task-issue" :class="configurationIssue ? 'warning' : 'danger'">
           <strong>{{ configurationIssue ? '调度配置异常' : '最近执行异常' }}</strong>
           <span class="issue-reason">{{ taskIssue }}</span>
-          <button v-if="!configurationIssue && latestRunIssue && latestCompleted.run_id" type="button" class="btn" @click="openLatestRun">查看最近执行</button>
+          <button v-if="!configurationIssue && latestRunIssue && latestCompleted.run_id" type="button" class="btn subtle" @click="openLatestRun"><ActionIcon name="history" />查看最近执行</button>
         </div>
         <div class="detail-toolbar">
           <div class="detail-tabs" role="tablist" aria-label="详情内容">
             <button v-for="(item,index) in tabs" :key="item.id" :id="`${dialogId}-${item.id}`" role="tab"
               :aria-controls="`${dialogId}-panel-${item.id}`" :disabled="!data.pid || loading" :aria-selected="tab === item.id"
-              :tabindex="tab === item.id ? 0 : -1" class="btn" :class="{primary:tab === item.id}"
+              :tabindex="tab === item.id ? 0 : -1" class="line-tab"
               @keydown="tabKey($event,index)" @click="selectTab(item.id)">{{ item.label }}</button>
           </div>
-          <button type="button" class="btn refresh-detail" :aria-disabled="refreshBusy"
+          <button type="button" class="btn subtle refresh-detail" :aria-disabled="refreshBusy"
             :aria-label="refreshBusy ? '刷新中…' : '刷新详情'" title="刷新详情" @click="refreshDetail">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"
               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -93,7 +93,7 @@
         </div>
         <div v-if="tab === 'schema'" class="detail-tab-panel" role="tabpanel" :id="`${dialogId}-panel-schema`" :aria-labelledby="`${dialogId}-schema`" tabindex="0"><TaskSchema :key="pid" :pid="pid" :editable="permitted('publish')" :confirm="confirm" /></div>
         <div v-show="tab === 'runs'" role="tabpanel" :id="`${dialogId}-panel-runs`" :aria-labelledby="`${dialogId}-runs`" tabindex="0" class="table-wrap detail-tab-panel" aria-label="执行记录"><table><thead><tr><th>执行编号</th><th>状态</th><th>来源 / 操作人</th><th>时间 / 耗时</th><th>操作</th></tr></thead><tbody>
-          <tr v-for="run in sections.runs || []" :key="run.run_id"><td class="mono">{{ run.run_id.slice(0,12) }}</td><td><span class="tag" :class="statusClass(run.status)">{{ statusLabel(run.status) }}</span><small class="cell-subtitle">{{ run.reason }}</small></td><td>{{ executionSource(run) }} / {{ run.actor }}</td><td :title="run.created_at">{{ displayDateTime(run.created_at) }}<small class="cell-subtitle">{{ duration(run) }}</small></td><td><button class="btn" @click="selectedRun = run.run_id">查看执行</button></td></tr>
+          <tr v-for="run in sections.runs || []" :key="run.run_id"><td class="mono">{{ run.run_id.slice(0,12) }}</td><td><span class="tag" :class="statusClass(run.status)">{{ statusLabel(run.status) }}</span><small class="cell-subtitle">{{ run.reason }}</small></td><td>{{ executionSource(run) }} / {{ run.actor }}</td><td :title="run.created_at">{{ displayDateTime(run.created_at) }}<small class="cell-subtitle">{{ duration(run) }}</small></td><td><button class="btn subtle" @click="selectedRun = run.run_id"><ActionIcon name="log" />查看执行</button></td></tr>
         </tbody></table><p v-if="sections.runs && !sections.runs.length" class="hint">还没有新版本的执行记录；旧历史可在执行记录中查看。</p></div>
         <section v-if="tab === 'history'" class="detail-tab-panel history-panel" role="tabpanel" :id="`${dialogId}-panel-history`" :aria-labelledby="`${dialogId}-history`" tabindex="0">
           <TaskReleaseDialog v-if="permitted('publish')" ref="releasePanel" embedded :pid="pid" :allow-operations="canManage"
@@ -118,6 +118,7 @@
   </ModalShell>
 </template>
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import TaskDescription from './TaskDescription.vue';
 import { timestamp, displayDateTime } from '../timebase';
 const TaskReleaseDialog = defineAsyncComponent(() => import('./TaskReleaseDialog.vue'));
@@ -362,15 +363,10 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
 .task-issue .issue-reason { flex:1; min-width:0; max-height:4.5em; overflow:auto; overflow-wrap:anywhere; color:var(--ink); }
 .detail-toolbar { display:flex; align-items:center; flex:none; gap:18px; border-bottom:1px solid var(--line); }
 .detail-tabs { display:flex; flex-wrap:wrap; min-width:0; gap:2px clamp(12px, 1.65vw, 22px); }
-.detail-tabs .btn, .detail-tabs .btn:hover:not(:disabled) {
-  margin-bottom:-1px; padding:10px 2px; border:0; border-bottom:2px solid transparent;
-  border-radius:0; background:none; box-shadow:none; color:var(--muted-strong);
-}
-.detail-tabs .btn.primary, .detail-tabs .btn:hover:not(:disabled) { color:var(--brand-strong); border-bottom-color:var(--brand); }
+.detail-tabs .line-tab { margin-bottom:-1px; padding:10px 2px; }
 .refresh-detail, .task-issue .btn, .edit-schedule { min-height:32px; padding:4px 10px; }
-.refresh-detail { flex:none; gap:5px; padding-inline:8px; color:var(--muted-strong); background:transparent; border-color:transparent; box-shadow:none; }
+.refresh-detail { flex:none; padding-inline:8px; }
 .refresh-detail[aria-disabled="true"] { opacity:.65; cursor:progress; }
-.refresh-detail[aria-disabled="false"]:hover { color:var(--brand-strong); background:var(--brand-soft); }
 .detail-panels { overflow:auto; padding-top:12px; }
 .detail-panels > .detail-tab-panel { min-height:200px; height:auto; }
 .detail-panels > .history-panel { overflow:visible; scrollbar-gutter:auto; }
@@ -393,7 +389,7 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
 @media (max-width: 740px) {
   .detail-toolbar { gap:8px; }
   .detail-tabs { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); flex:1; gap:2px 6px; }
-  .detail-tabs .btn { padding:6px 1px; font-size:13px; white-space:nowrap; }
+  .detail-tabs .line-tab { padding:6px 1px; font-size:13px; }
   .refresh-detail { min-height:36px; min-width:36px; padding:6px; border-color:var(--line); }
   .refresh-detail span { display:none; }
 }
@@ -412,7 +408,7 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
 }
 @media (max-width: 420px) {
   .detail-toolbar, .detail-tabs { gap:4px; }
-  .detail-toolbar .btn { font-size:12px; }
+  .detail-toolbar :is(.btn, .line-tab) { font-size:12px; }
 }
 @media (max-width: 600px), (max-height: 600px) {
   .task-detail-body { overflow:auto; }

@@ -20,14 +20,15 @@
         </div>
       </dl>
     </div>
-    <button type="button" class="btn" @click="$emit('tasks', summary.running ? 'enabled' : '')">
+    <button type="button" class="btn subtle" @click="$emit('tasks', summary.running ? 'enabled' : '')">
+      <ActionIcon name="task" />
       {{ summary.running ? '查看已启用任务' : '查看全部任务' }}
-      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-5-5 5 5-5 5" /></svg>
     </button>
   </section>
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed } from 'vue';
 
 const props = defineProps({ summary: { type: Object, required: true } });
@@ -82,8 +83,6 @@ dt { color: var(--muted-strong); font-size: 13px; }
 dt::before { content: ''; width: 9px; height: 9px; border-radius: 3px; background: var(--tone); }
 dd { font-weight: 600; }
 dd span { min-width: 52px; text-align: end; color: var(--muted); font-weight: 400; font-size: 12px; }
-.btn { font-size: 13px; }
-.btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .distribution:not(.surface-card) { border-top: 1px solid var(--line); padding: 16px 0 6px; margin-top: 10px; }
 .distribution-body { grid-template-columns: minmax(0, 1fr) minmax(220px, 1.5fr); }
 .ring { max-width: 152px; }

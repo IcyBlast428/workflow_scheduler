@@ -63,7 +63,7 @@
                 <button type="button" class="btn" :disabled="busy" @click="preview = null">取消预览</button>
               </div>
             </template>
-            <a v-if="receipt" :href="receipt.url" target="_blank" rel="noopener noreferrer">在 GitLab 创建合并请求</a>
+            <a v-if="receipt" class="btn subtle" :href="receipt.url" target="_blank" rel="noopener noreferrer">在 GitLab 创建合并请求</a>
           </div>
         </details>
       </section>
@@ -74,7 +74,7 @@
           <li v-for="tag in tags" :key="tag" class="tag info">
             <span>{{ tag }}</span>
             <button v-if="editable" class="remove-tag" type="button" :disabled="busy"
-              :aria-label="'移除标签 ' + tag" @click="tags = tags.filter(value => value !== tag)">×</button>
+              :aria-label="'移除标签 ' + tag" @click="tags = tags.filter(value => value !== tag)"><ActionIcon name="close" /></button>
           </li>
         </ul>
         <p v-else-if="!editable" class="hint">暂无标签</p>
@@ -93,6 +93,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { api } from '../api';
 import { useUnsavedChanges } from '../composables/useUnsavedChanges';
@@ -302,6 +303,8 @@ onBeforeUnmount(() => { alive = false; });
 .schema-tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; }
 .schema-tags .tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .remove-tag {
+  display: inline-grid;
+  place-items: center;
   flex: none;
   border: 0;
   border-radius: 50%;

@@ -64,9 +64,9 @@
       <div v-if="chips.length || taskLogs.hasDraft || matrixRangeText" class="record-conditions">
         <span>已应用</span>
         <span v-if="taskLogs.params.scope === 'online'">{{ scopes.online }}</span>
-        <button v-for="chip in chips" :key="chip.key" type="button" class="condition"
+        <button v-for="chip in chips" :key="chip.key" type="button" class="filter-chip condition"
           :aria-label="'移除筛选 ' + chip.text" :title="chip.text" @click="remove(chip.key, $event)">
-          <span class="clip">{{ chip.text }}</span><span aria-hidden="true">×</span>
+          <span class="clip">{{ chip.text }}</span><ActionIcon name="close" />
         </button>
         <span v-if="matrixRangeText" class="matrix-log-note" :title="matrixLogRange.join(' 至 ')">
           结束时间段 {{ matrixRangeText }} · 搜索将按整日查询
@@ -76,7 +76,7 @@
         </span>
         <span v-if="taskLogs.hasDraft" class="draft-note" role="status">
           筛选条件尚未应用
-          <button type="button" @click="discardDraft">撤销修改</button>
+          <button type="button" class="btn subtle" @click="discardDraft"><ActionIcon name="back" />撤销修改</button>
         </span>
       </div>
       <p v-if="taskLogs.refreshError" class="record-filter-note hint" role="status">{{ taskLogs.refreshError }}</p>
@@ -91,6 +91,7 @@
 </template>
 
 <script setup>
+import ActionIcon from '../components/ActionIcon.vue';
 import { computed, nextTick, ref } from 'vue';
 import LogTable from '../components/LogTable.vue';
 import Pagination from '../components/Pagination.vue';
@@ -172,25 +173,13 @@ async function remove(key, event) {
 .log-update-state.is-hidden { visibility: hidden; }
 .record-filter-note { margin: 0; overflow-wrap: anywhere; }
 .date-error { color: var(--danger); font-size: 13px; }
-.record-conditions, .record-conditions button, .record-conditions .draft-note {
+.record-conditions, .record-conditions .draft-note {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 .record-conditions { color: var(--muted-strong); font-size: 13px; overflow-wrap: anywhere; }
-.record-conditions button {
-  max-width: 100%;
-  min-height: 30px;
-  padding: 3px 8px;
-  flex-wrap: nowrap;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--button-bg);
-  color: var(--ink);
-}
-.record-conditions .condition { background: var(--brand-soft); color: var(--brand-strong); border-color: transparent; }
-.record-conditions button:hover { border-color: var(--brand); }
 .draft-note { color: var(--warning-ink); }
 
 @media (max-width: 1120px) {

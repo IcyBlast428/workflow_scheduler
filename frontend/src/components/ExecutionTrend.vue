@@ -14,7 +14,7 @@
           @click="ratePreference = !showRate">成功率 {{ rateLabel(totals) }}</button>
       </template>
     </div>
-    <p v-if="error" class="trend-empty" role="alert">每日趋势暂不可用 <button type="button" class="trend-logs" @click="loadDays()">重试</button></p>
+    <p v-if="error" class="trend-empty" role="alert">每日趋势暂不可用 <button type="button" class="btn subtle trend-logs" @click="loadDays()"><ActionIcon name="retry" />重试</button></p>
     <p v-else-if="loading && !buckets.length" class="trend-empty" role="status">正在读取每日趋势…</p>
     <template v-else-if="total">
       <div class="trend-chart" :style="{ '--slots': buckets.length }">
@@ -69,9 +69,9 @@
             {{ item.label }} <strong :class="{ abnormal: item.key === 'failed' && selected.failed }">{{ format(selected[item.key]) }}</strong>
           </span>
         </div>
-        <button type="button" class="trend-logs" :disabled="!selected.total" @click="openLogs(selected)">
+        <button type="button" class="btn subtle trend-logs" :disabled="!selected.total" @click="openLogs(selected)">
+          <ActionIcon name="history" />
           {{ selected.total ? '查看记录' : '暂无记录' }}
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12m-5-5 5 5-5 5" /></svg>
         </button>
       </div>
     </template>
@@ -83,6 +83,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, onScopeDispose, ref, watch, toRef } from 'vue';
 import { api } from '../api.js';
 import { successRate } from '../trendMetrics.js';
@@ -215,7 +216,7 @@ function navigate(event, index) {
   font-variant-numeric: tabular-nums;
 }
 .trend-summary, .trend-legend, .trend-legend > div,
-.trend-detail, .trend-breakdown, .trend-period, .trend-logs, .trend-empty {
+.trend-detail, .trend-breakdown, .trend-period, .trend-empty {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -286,15 +287,12 @@ dd { font-size: 13px; }
 .trend-period { flex-wrap: nowrap; gap: 6px; white-space: nowrap; }
 .trend-period button {
   display: none; place-items: center; width: 34px; height: 34px;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-soft); color: var(--ink);
 }
-.trend-logs {
-  color: var(--brand); font-weight: 600; padding: 0; min-height: 30px; gap: 5px;
-  border: 0; background: none; white-space: nowrap;
+.trend-logs { margin-inline-start: auto; }
+@container trend (min-width: 620px) {
+  .trend-detail .trend-logs { min-width: var(--overview-action-width); }
 }
-.trend-logs:enabled:hover { text-decoration: underline; text-underline-offset: 3px; }
-.trend-logs:disabled { color: var(--muted); opacity: 1; }
-.trend-logs:disabled svg { visibility: hidden; }
 .abnormal { color: var(--danger); }
 svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .trend-empty { gap: 7px; justify-content: center; padding-block: 36px; font-size: 13px; }
@@ -307,7 +305,6 @@ svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.6; fill: 
   .trend-detail { gap: 8px; }
   .trend-breakdown { order: 1; width: 100%; }
   .trend-period button { display: grid; }
-  .trend-logs { min-height: 34px; }
 }
 @container trend (max-width: 300px) {
   .trend-period { width: 100%; justify-content: space-between; }

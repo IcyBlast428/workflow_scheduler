@@ -33,7 +33,7 @@
             :aria-pressed="isPeriod(Number(days))" @click="period(Number(days))">{{ label }}</button>
         </div>
         <span v-if="systemLogs.hasDraft" class="event-draft">
-          筛选尚未应用 <button type="button" @click="$emit('revert')">撤销修改</button>
+          筛选尚未应用 <button type="button" class="btn subtle" @click="$emit('revert')"><ActionIcon name="back" />撤销修改</button>
         </span>
       </div>
       <p v-if="systemLogs.validation" role="alert" class="inline-alert warning">{{ systemLogs.validation }}</p>
@@ -63,15 +63,15 @@
           <time :title="item.row.datetime">{{ displayDateTime(item.row.datetime) }}</time>
           <p class="event-message" :title="item.message">{{ item.message }}</p>
           <div class="event-actions">
-            <button class="btn" type="button" @click="$emit('open', item.row)">详情</button>
-            <button v-if="item.pid" class="btn relate" type="button" :aria-expanded="expanded === item.key"
+            <button class="btn subtle" type="button" @click="$emit('open', item.row)">详情</button>
+            <button v-if="item.pid" class="btn subtle relate" type="button" :aria-expanded="expanded === item.key"
               @click="expanded = expanded === item.key ? '' : item.key">关联排查</button>
           </div>
         </div>
         <div v-if="item.pid && expanded === item.key" role="group" aria-label="关联排查" class="related">
           <span class="mono">{{ item.pid }}</span>
-          <button v-if="tasks.has(item.pid)" class="btn" type="button" @click="$emit('detail', item.pid)">任务详情</button>
-          <button v-for="(label, target) in links" :key="target" class="btn" type="button"
+          <button v-if="tasks.has(item.pid)" class="btn subtle" type="button" @click="$emit('detail', item.pid)"><ActionIcon name="task" />任务详情</button>
+          <button v-for="(label, target) in links" :key="target" class="btn subtle" type="button"
             @click="$emit('investigate', {target, pid:item.pid, at:item.row.datetime})">{{ label }}</button>
         </div>
       </article>
@@ -82,7 +82,7 @@
       <div class="event-actions">
         <button v-if="params.systemids" class="btn" type="button"
           @click="$emit('investigate', {target:'history', pid:params.systemids, at:params.endDate ? params.endDate+' 12:00:00' : ''})">查看执行记录</button>
-        <button v-if="filtered" type="button" class="btn" @click="$emit('reset')">清空筛选</button>
+        <button v-if="filtered" type="button" class="btn subtle" @click="$emit('reset')"><ActionIcon name="close" />清空筛选</button>
       </div>
     </div>
     <Pagination v-if="rows.length || params.currentPage > 1" :busy="systemLogs.loading" :page="params.currentPage"
@@ -92,6 +92,7 @@
 </template>
 
 <script setup>
+import ActionIcon from '../components/ActionIcon.vue';
 import { computed, ref, watch } from 'vue';
 import Pagination from '../components/Pagination.vue';
 import LoadingStatus from '../components/LoadingStatus.vue';
@@ -147,13 +148,13 @@ function period(days) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
 }
 .event-options { font-size: 13px; color: var(--muted); gap: 8px 16px; }
-.event-options button { font-size: 13px; min-height: 34px; }
+.event-presets button { font-size: 13px; min-height: var(--compact-height); }
 .event-presets { gap: 4px; }
-.event-presets button, .event-draft button {
-  background: transparent; color: var(--muted-strong); border: 0; padding: 6px 10px; border-radius: 7px;
+.event-presets button {
+  background: transparent; color: var(--muted-strong); border: 0; padding: 6px 10px; border-radius: var(--radius);
 }
 .event-presets button:hover { background: var(--row-hover); }
-.event-presets button[aria-pressed=true], .event-draft button { background: var(--brand-soft); color: var(--brand-strong); }
+.event-presets button[aria-pressed=true] { background: var(--brand-soft); color: var(--brand-strong); }
 .event-status { padding: 15px var(--panel-padding); color: var(--muted-strong); font-size: 13px; gap: 8px 16px; }
 .event-status h3 { font-size: 16px; color: var(--ink-strong); margin: 0; }
 .scope-id { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -178,8 +179,6 @@ function period(days) {
 }
 .event-actions { justify-content: flex-end; }
 .event-actions .btn, .related .btn { padding-inline: 10px; min-height: 34px; }
-.event-actions .relate { color: var(--brand-strong); }
-.event-actions .relate[aria-expanded=true] { border-color: var(--brand); background: var(--brand-soft); }
 .related { padding: 12px var(--panel-padding); background: var(--panel-soft); }
 .related span { font-size: 13px; margin-right: auto; overflow-wrap: anywhere; }
 @container events (max-width: 920px) {

@@ -16,11 +16,11 @@
           <span class="memory">内存 {{ percent(selected.memory) }}</span>
         </template>
       </div>
-      <button type="button" class="clear" @click="$emit('clear')">清除选择 <span aria-hidden="true">×</span></button>
+      <button type="button" class="btn subtle clear" @click="$emit('clear')"><ActionIcon name="close" />清除选择</button>
     </header>
     <p v-if="loading" class="resource-note" role="status">正在查找当时运行的任务…</p>
     <p v-else-if="error" class="resource-note" role="alert">
-      {{ error }} <button type="button" class="btn" @click="retry++">重试</button>
+      {{ error }} <button type="button" class="btn subtle" @click="retry++"><ActionIcon name="retry" />重试</button>
     </p>
     <ul v-else-if="runs.length">
       <li v-for="run in runs" :key="run.run_id" class="resource-run">
@@ -43,6 +43,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, ref, watch } from 'vue';
 import { api } from '../api.js';
 import { displayDateTime, timestamp } from '../timebase.js';
@@ -98,14 +99,13 @@ watch([() => timeline.selected?.time, () => timeline.selected?.from, retry], asy
 header, .sample { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; }
 header { padding-bottom: 9px; border-bottom: 1px solid var(--line); }
 h3 { margin: 0; font-size: 16px; font-weight: 600; }
-.count, .clear, .run-time, .run-timing, .resource-note { color: var(--muted); font-size: 13px; }
+.count, .run-time, .run-timing, .resource-note { color: var(--muted); font-size: 13px; }
 .sample { padding-left: 16px; border-left: 1px solid var(--line-strong); }
 .cpu { color: var(--dashboard-accent); }
 .memory { color: var(--memory-line); }
-.clear, .resource-task { background: transparent; border: none; padding: 0; }
-.clear { margin-inline-start: auto; min-height: 36px; color: var(--muted-strong); }
-.clear span { font-size: 18px; vertical-align: -1px; }
-.clear:hover, .resource-task:hover { color: var(--brand-strong); text-decoration: underline; text-underline-offset: 3px; }
+.resource-task { background: transparent; border: none; padding: 0; }
+.clear { margin-inline-start: auto; }
+.resource-task:is(:hover, :focus-visible) { color: var(--brand-strong); text-decoration: underline; text-underline-offset: 3px; }
 .resource-note { text-align: center; padding-block: 22px; margin: 0; overflow-wrap: anywhere; }
 .resource-note[role='alert'] { color: var(--danger); }
 ul { padding: 0; margin: 0; list-style: none; }

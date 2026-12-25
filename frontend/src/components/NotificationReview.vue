@@ -11,7 +11,7 @@
           <option v-for="(label, key) in labels" :key="key" :value="key">{{ label }}</option>
         </select>
         <button class="btn primary" type="submit">搜索</button>
-        <button v-if="filtered || query" type="button" class="btn" @click="clear">清空筛选</button>
+        <button v-if="filtered || query" type="button" class="btn" @click="clear"><ActionIcon name="close" />清空筛选</button>
         <button type="button" class="btn" :disabled="state.loading || saving" @click="$emit('refresh')">刷新通知</button>
       </form>
       <div v-if="state.filters.pid" class="linked-task">
@@ -37,7 +37,7 @@
       </p>
       <div class="notification-list" :aria-busy="state.loading">
         <article v-for="item in state.items" :key="item.id" class="notification-row" :data-status="item.status">
-          <button class="review-row" type="button" :disabled="saving" :aria-expanded="expanded === item.id" @click="toggle(item)">
+          <button class="review-row action-row" type="button" :disabled="saving" :aria-expanded="expanded === item.id" @click="toggle(item)">
             <span class="tag" :class="tones[item.status]">{{ labels[item.status] || item.status }}</span>
             <span class="identity">
               <strong :title="item.pid">{{ item.pid || '未关联任务' }}</strong>
@@ -45,7 +45,10 @@
             </span>
             <span>{{ channels[item.channel] || item.channel }}</span>
             <time :title="item.created_at">{{ displayDateTime(item.created_at) }}</time>
-            <span class="action">{{ expanded === item.id ? '收起' : hasDraft(item.id) ? '有草稿' : reviewable(item) ? '核对' : '详情' }}</span>
+            <span class="btn subtle action">
+              {{ expanded === item.id ? '收起' : hasDraft(item.id) ? '有草稿' : reviewable(item) ? '核对' : '详情' }}
+              <ActionIcon :name="expanded === item.id ? 'up' : 'down'" />
+            </span>
           </button>
           <div v-if="expanded === item.id" class="review-detail">
             <p><strong>任务编号</strong> {{ item.pid || '—' }}</p>
@@ -81,8 +84,8 @@
             <p v-if="blocked.has(item.id)" role="alert" class="inline-alert danger">
               保存结果未确认。{{ blocked.get(item.id) }} 请刷新通知核实状态后再操作。
             </p>
-            <button v-if="hasDraft(item.id)" type="button" class="btn discard" :disabled="saving"
-              @click="discard(item.id)">撤销修改</button>
+            <button v-if="hasDraft(item.id)" type="button" class="btn subtle discard" :disabled="saving"
+              @click="discard(item.id)"><ActionIcon name="back" />撤销修改</button>
           </div>
         </article>
       </div>
@@ -91,6 +94,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { api } from '../api.js';
 import { displayDateTime } from '../timebase.js';
@@ -186,7 +190,7 @@ async function save(item) {
 .feedback { color: var(--success); }
 .notification-row { border-top: 1px solid var(--line); min-width: 0; }
 .review-row {
-  width: 100%; display: grid; grid-template-columns: 112px minmax(0, 1fr) auto auto 48px;
+  width: 100%; display: grid; grid-template-columns: 112px minmax(0, 1fr) auto auto 82px;
   gap: 12px; align-items: center; text-align: left; padding: 12px 8px;
   font-size: 13px; color: var(--muted-strong); background: transparent; border: none;
 }
@@ -195,7 +199,7 @@ async function save(item) {
 .identity { min-width: 0; display: grid; gap: 4px; }
 .identity > * { color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .identity small, time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.action { color: var(--brand-strong); text-align: right; }
+.action { justify-self: end; }
 .review-detail { padding: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; font-size: 13px; overflow-wrap: anywhere; }
 .review-detail p { margin: 0; line-height: 1.6; }
 .message, .resolution { white-space: pre-wrap; }

@@ -95,8 +95,7 @@
           aria-label="登录"
           :disabled="loginLoading || !backendStatus.reachable"
         >
-          <span class="btn-icon">></span>
-          {{ loginLoading ? '登录中...' : '登录' }}
+          {{ loginLoading ? '登录中…' : '登录' }}<ActionIcon name="right" />
         </button>
 
       </form>
@@ -115,7 +114,7 @@
       </div>
       <button
         ref="mobileToggle"
-        class="btn icon-only mobile-menu"
+        class="btn ghost icon-only mobile-menu"
         type="button"
         title="菜单"
         aria-label="菜单"
@@ -173,7 +172,7 @@
     <div class="main" :class="{ 'dashboard-page': view === 'dashboard' }">
       <header class="topbar">
         <button
-          class="btn icon-only sidebar-toggle"
+          class="btn ghost icon-only sidebar-toggle"
           type="button"
           :aria-expanded="navExpanded"
           aria-controls="workspace-navigation"
@@ -201,7 +200,7 @@
             <span v-if="dashboard.updatedAt" class="dashboard-updated" :title="dashboard.updatedAt">
               更新于 {{ dashboard.updatedAt.slice(11) }}
             </span>
-            <button class="btn icon-only dashboard-refresh" type="button" :disabled="dashboard.loading"
+            <button class="btn ghost icon-only dashboard-refresh" type="button" :disabled="dashboard.loading"
               :aria-busy="dashboard.loading" aria-label="刷新总览" title="刷新总览" @click="loadDashboard()">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M20 10a8 8 0 1 0-1.2 6M20 4v6h-6" />
@@ -344,9 +343,10 @@
           class="btn icon-only"
           type="button"
           title="关闭"
+          aria-label="关闭"
           @click="closeModal"
         >
-          ×
+          <ActionIcon name="close" />
         </button>
       </div>
     </header>
@@ -411,6 +411,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './components/ActionIcon.vue';
 import ServiceStatus from './components/ServiceStatus.vue';
 import ThemeToggle from './components/ThemeToggle.vue';
 import ToastStack from './components/ToastStack.vue';
@@ -1093,8 +1094,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.skip-navigation { position: fixed; inset: 10px auto auto 12px; z-index: 99; transform: translateY(-180%); }
-.skip-navigation:focus { transform: none; }
+.skip-navigation { position: fixed; inset: 10px auto auto 12px; z-index: 99; }
+.skip-navigation:not(:focus) { clip-path: inset(50%); pointer-events: none; }
 .content { scroll-margin-top: var(--topbar-height); }
 .content:focus { outline: none; }
 .content:focus-visible { outline: 2px solid var(--brand); outline-offset: -3px; }
@@ -1104,19 +1105,12 @@ onUnmounted(() => {
 .topbar > .page-title { margin-inline-end: auto; }
 .dashboard-page .page-title { display: flex; align-items: center; gap: 18px; }
 .dashboard-page .page-title h2 { font-size: 23px; white-space: nowrap; }
-.dashboard-page .topbar-tools :deep(.theme-toggle) {
-  background: transparent; border-color: transparent; width: 36px; padding: 6px;
-}
-.dashboard-page .topbar-tools :deep(.theme-toggle span) { display: none; }
-.dashboard-page .topbar-tools :deep(.theme-toggle:hover) { background: var(--panel-soft); }
 @media (max-width: 760px) {
   .dashboard-page .page-title { gap: 10px; flex-wrap: wrap; row-gap: 0; }
   .dashboard-page .page-title h2 { font-size: 20px; }
   .dashboard-page .topbar-tools { gap: 3px; }
 }
 .dashboard-updated { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.dashboard-refresh, .sidebar-toggle { background: transparent; border-color: transparent; color: var(--muted-strong); }
-.dashboard-refresh:hover, .sidebar-toggle:hover { background: var(--panel-soft); }
 .dashboard-refresh svg, .sidebar-toggle svg, .mobile-menu svg {
   width: 20px; height: 20px; stroke: currentColor; fill: none;
   stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;

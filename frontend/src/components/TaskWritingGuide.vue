@@ -15,7 +15,7 @@
         </div>
         <div class="guide-count hint">
           <span aria-live="polite">匹配 {{ matches.length }} / {{ examples.length }} 个示例</span>
-          <button v-if="keyword || language" class="guide-clear" @click="clearFilters">清空筛选</button>
+          <button v-if="keyword || language" class="btn subtle" @click="clearFilters"><ActionIcon name="close" />清空筛选</button>
           <span v-if="full">已达 100 个示例上限</span>
         </div>
         <p v-if="loading" role="status">正在读取示例…</p>
@@ -145,6 +145,7 @@
   </details>
 </template>
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, ref, watch } from 'vue';
 import { api } from '../api';
 import { copyText } from '../clipboard';
@@ -349,8 +350,6 @@ function download() {
 .guide-filters .input, .guide-heading, .guide-layout { scroll-margin-top:var(--guide-offset,86px); }
 .guide-count,.guide-heading { display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; }
 .guide-count { font-variant-numeric:tabular-nums; }
-.guide-clear { background:transparent; border:0; color:var(--brand); padding:0; cursor:pointer; }
-.guide-clear:hover { text-decoration:underline; }
 .guide-empty { padding:20px; background:var(--panel-soft); border-radius:var(--radius); text-align:center; }
 .guide-layout {
   display:grid;

@@ -10,7 +10,7 @@
       <template v-if="data.versions.length">
         <div class="filter-actions">
           <input type="search" class="input version-search" v-model="query" aria-label="搜索版本占用" placeholder="搜索任务编号、名称或版本号">
-          <button type="button" class="btn" :disabled="!query" @click="query = ''">清空筛选</button>
+          <button type="button" class="btn" :disabled="!query" @click="query = ''"><ActionIcon name="close" />清空筛选</button>
         </div>
         <p class="hint">筛选仅影响下表。占用统计和清理计划不受筛选影响。</p>
         <div class="version-results">
@@ -62,6 +62,7 @@
   </section>
 </template>
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import {computed, onBeforeUnmount, ref, watch} from 'vue';
 import {api} from '../api';
 import ReviewPager from './ReviewPager.vue';

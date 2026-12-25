@@ -7,7 +7,7 @@
     <details v-if="batchFailures.length" class="batch-failures" open>
       <summary>批量操作有 {{ batchFailures.length }} 项失败，已保留选择</summary>
       <ul><li v-for="item in batchFailures" :key="item.pid">
-        <button type="button" @click="$emit('detail', item.pid)">{{ item.name }} ({{ item.pid }})</button>
+        <button class="task-name-link" type="button" @click="$emit('detail', item.pid)">{{ item.name }} ({{ item.pid }})</button>
         {{ item.message }}
       </li></ul>
     </details>
@@ -24,14 +24,14 @@
         </button>
       </div>
       <span v-if="tasks.loaded && !selecting" class="result-count">{{ tasks.total }} 个任务</span>
-      <button v-if="!selecting && pages > 1" type="button" class="page-link" :disabled="tasks.loading"
+      <button v-if="!selecting && pages > 1" type="button" class="btn subtle page-link" :disabled="tasks.loading"
         :aria-label="`跳至任务分页，当前第 ${tasks.params.currentPage} 页，共 ${pages} 页`"
         title="跳至任务分页" @click="pager.focusPage()">
         <span>{{ tasks.params.currentPage }}/{{ pages }} 页</span>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 4 4 4-4M4 9l4 4 4-4"/></svg>
       </button>
-      <button v-if="view !== 'list' && selectedTasks.length" type="button" class="return-selection" @click="view = 'list'">
-        已选 {{ selectedTasks.length }} 项 · 返回列表
+      <button v-if="view !== 'list' && selectedTasks.length" type="button" class="btn subtle return-selection" @click="view = 'list'">
+        <ActionIcon name="back" />已选 {{ selectedTasks.length }} 项 · 返回列表
       </button>
       <details v-if="view === 'list'" v-show="narrow || !selecting" class="list-settings" :open="!narrow" :inert="selecting">
         <summary>显示设置</summary>
@@ -120,6 +120,7 @@
   </section>
 </template>
 <script setup>
+import ActionIcon from '../components/ActionIcon.vue';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import TaskFilters from '../components/TaskFilters.vue';
 import { MAX_BATCH } from '../taskBatch.js';
@@ -234,27 +235,12 @@ const hasFilters = computed(() => props.onlyFavorites ||
 .batch-failures summary { cursor: pointer; }
 .batch-failures ul { overflow: auto; max-height: 150px; padding: 0 0 0 18px; margin: 8px 0 0; }
 .batch-failures li { line-height: 1.8; overflow-wrap: anywhere; }
-.batch-failures button, .return-selection { border: 0; background: transparent; color: inherit; padding: 0; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
-.return-selection { margin-left: auto; font-size: 13px; color: var(--brand-strong); min-height: 36px; }
+.batch-failures button { overflow-wrap: anywhere; }
+.return-selection { margin-left: auto; white-space: normal; }
 .result-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .result-start { height: 0; scroll-margin-top: var(--topbar-height); outline: none; }
 .result-start:focus-visible + .list-control-lane { box-shadow: inset 0 -2px var(--brand); }
-.page-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 34px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--panel-soft);
-  color: var(--muted-strong);
-  padding: 4px 9px;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.page-link:hover { border-color: var(--brand); color: var(--brand-strong); }
+.page-link { font-variant-numeric: tabular-nums; }
 .page-link svg { width: 15px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: round; }
 .list-control-lane {
   display: flex;

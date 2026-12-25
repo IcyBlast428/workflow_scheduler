@@ -8,7 +8,7 @@
         <option v-for="group in options" :key="group" :value="group">{{ group }}</option>
       </select>
       <button class="btn">筛选任务</button>
-      <button type="button" class="btn" @click="clear">清空筛选</button>
+      <button type="button" class="btn" @click="clear"><ActionIcon name="close" />清空筛选</button>
     </form>
     <p v-if="groupError" role="alert" class="inline-alert danger">读取任务分组失败。{{ groupError }}
       <button class="btn" @click="readGroups">重试分组</button>
@@ -39,6 +39,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { api } from '../api';
 import ReviewPager from './ReviewPager.vue';

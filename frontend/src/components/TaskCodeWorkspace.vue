@@ -27,7 +27,7 @@
               <button type="button" class="review-link" @click="jump(finding)">
                 <span class="review-priority" :class="finding.priority">{{ priorityName(finding.priority) }}</span>
                 <strong>{{ finding.title }}</strong>
-                <span class="review-location mono">{{ lineLocation(finding) }} ↗</span>
+                <span class="review-location mono"><ActionIcon name="code" />{{ lineLocation(finding) }}</span>
               </button>
             </li>
           </ol>
@@ -50,6 +50,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue';
 import { api } from '../api';
 import AiAnalysis from './AiAnalysis.vue';
@@ -114,8 +115,9 @@ function jump(finding) { return viewer.value?.focusFinding(finding); }
 .review-link { width:100%; display:flex; align-items:baseline; gap:10px; padding:8px 10px; text-align:left; color:var(--ink); border:1px solid var(--line); background:var(--panel); border-radius:6px; cursor:pointer }
 .review-link:hover,.review-link:focus-visible { border-color:var(--brand) }
 .review-priority { flex:none; font-size:12px; color:var(--muted) }
-.review-priority.high { color:var(--danger) }.review-priority.medium,.review-location { color:var(--brand) }
-.review-location { font-size:12px; margin-left:auto; overflow-wrap:anywhere }
+.review-priority.high { color:var(--danger) }.review-priority.medium { color:var(--brand) }
+.review-location { display:inline-flex; align-items:center; gap:5px; color:var(--muted-strong); font-size:12px; margin-left:auto; overflow-wrap:anywhere }
+.review-link:is(:hover,:focus-visible) .review-location { color:var(--brand-strong) }
 .review-link strong { overflow-wrap:anywhere }
 .review-coverage { font-size:12px; color:var(--muted); margin-top:8px }
 .review-coverage ul { margin:8px 0; padding:0 6px; list-style:none; max-height:190px; overflow:auto }

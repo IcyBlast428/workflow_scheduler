@@ -53,7 +53,7 @@
         </label>
         <div class="filter-actions">
           <button class="btn primary" type="submit" :disabled="locked">查询</button>
-          <button class="btn" type="button" :disabled="locked" @click="reset">清空筛选</button>
+          <button class="btn" type="button" :disabled="locked" @click="reset"><ActionIcon name="close" />清空筛选</button>
           <button class="btn" type="button" :disabled="locked" @click="load()">{{ loading ? '刷新中…' : '刷新队列' }}</button>
         </div>
       </form>
@@ -67,7 +67,7 @@
         <h3>请求列表 <small v-if="loaded">共 {{ state.total }} 条</small></h3>
         <span v-if="applied.pid" class="exact-filter">任务 ID 精确匹配
           <span class="mono" :title="applied.pid">{{ applied.pid }}</span>
-          <button type="button" aria-label="移除任务 ID 筛选" :disabled="locked" @click="removePid">×</button>
+          <button type="button" aria-label="移除任务 ID 筛选" :disabled="locked" @click="removePid"><ActionIcon name="close" /></button>
         </span>
         <span v-if="applied.query" class="query-term" :title="applied.query">包含 {{ applied.query }}</span>
         <span v-if="applied.status" class="tag" :class="tone(applied.status)">{{ statuses[applied.status] }}</span>
@@ -108,20 +108,20 @@
               <td role="cell" class="queue-reason"><span :class="{ waiting: item.status === 'pending' }">{{ requestMessage(item) }}</span></td>
               <td role="cell" class="queue-actions">
                 <div class="filter-actions">
-                  <button v-if="item.status === 'pending'" type="button" class="btn cancel-request"
+                  <button v-if="item.status === 'pending'" type="button" class="btn danger cancel-request"
                     :disabled="locked || !!error" @click="updateRequest(item)">取消请求</button>
                   <button v-if="item.confirmable" type="button" class="btn warning"
                     :disabled="locked || !!error" @click="updateRequest(item)">确认补跑最近一次</button>
                   <button v-if="item.status === 'unknown'" type="button" class="btn warning"
                     :disabled="locked || !!error" @click="reviewing = item">核对执行</button>
-                  <button v-if="item.run_id" type="button" class="btn" @click="$emit('execution', item.run_id)">查看执行</button>
-                  <button type="button" class="btn queue-investigate" :aria-expanded="expanded === item.id"
+                  <button v-if="item.run_id" type="button" class="btn subtle" @click="$emit('execution', item.run_id)"><ActionIcon name="log" />查看执行</button>
+                  <button type="button" class="btn subtle queue-investigate" :aria-expanded="expanded === item.id"
                     @click="expanded = expanded === item.id ? '' : item.id">关联排查</button>
                 </div>
                 <div v-if="expanded === item.id" class="queue-related" role="group" aria-label="关联排查">
-                  <button type="button" class="btn" @click="investigate(item, 'history')">执行记录</button>
-                  <button v-if="canInvestigate" type="button" class="btn" @click="investigate(item, 'events')">平台事件</button>
-                  <button v-if="canInvestigate" type="button" class="btn" @click="investigate(item, 'alerts')">通知告警</button>
+                  <button type="button" class="btn subtle" @click="investigate(item, 'history')">执行记录</button>
+                  <button v-if="canInvestigate" type="button" class="btn subtle" @click="investigate(item, 'events')">平台事件</button>
+                  <button v-if="canInvestigate" type="button" class="btn subtle" @click="investigate(item, 'alerts')">通知告警</button>
                 </div>
               </td>
             </tr>
@@ -145,6 +145,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRefreshLoop } from '../composables/useRefreshLoop.js';
 import { cancelRequestPrompt, missedRequestPrompt, shortRequestId } from '../composables/useTaskActions.js';
@@ -411,9 +412,10 @@ button.mini-stat:is(:hover, [aria-pressed='true']) { border-color: var(--brand);
 .query-term, .exact-filter .mono, .task-id {
   display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%;
 }
-.exact-filter { gap: 6px; border-radius: 6px; padding-left: 8px; background: var(--brand-soft); color: var(--brand-strong); }
+.exact-filter { gap: 6px; border-radius: var(--radius); padding-left: 8px; background: var(--brand-soft); color: var(--brand-strong); }
 .exact-filter .mono { max-width: min(42vw, 260px); }
-.exact-filter button { width: 30px; height: 30px; border: 0; color: inherit; font-size: 20px; background: transparent; }
+.exact-filter button { display: grid; place-items: center; width: var(--compact-height); height: var(--compact-height); border: 0; color: inherit; background: transparent; border-radius: var(--radius); }
+.exact-filter button:enabled:hover { background: var(--brand-soft); }
 
 .queue-scroll {
   position: relative; overflow-anchor: none;
@@ -440,8 +442,6 @@ button.mini-stat:is(:hover, [aria-pressed='true']) { border-color: var(--brand);
 .queue-time b { display: none; }
 .queue-actions .filter-actions, .queue-related { gap: 6px; }
 .queue-actions .btn, .queue-pagination .btn { font-size: 13px; padding: 5px 9px; min-height: 32px; }
-.cancel-request { color: var(--danger); }
-.queue-investigate { color: var(--brand-strong); border-color: transparent; background: transparent; }
 .queue-investigate::after { transform: translateY(-2px) rotate(45deg); }
 .queue-investigate[aria-expanded='true']::after { transform: translateY(1px) rotate(225deg); }
 .queue-related { margin-top: 8px; }

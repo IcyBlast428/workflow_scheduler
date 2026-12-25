@@ -12,13 +12,14 @@
         <strong>{{ item.title }}<small v-if="item.count > 1"> · {{ item.count }} 次</small></strong>
         <span v-if="item.message">{{ item.message }}</span>
       </div>
-      <button class="dismiss" type="button" :aria-label="'关闭提示 ' + item.title"
-        @click="dismiss(item)" @keydown.esc.stop.prevent="dismiss(item)">×</button>
+      <button class="btn ghost icon-only dismiss" type="button" :aria-label="'关闭提示 ' + item.title"
+        @click="dismiss(item)" @keydown.esc.stop.prevent="dismiss(item)"><ActionIcon name="close" /></button>
     </div>
   </div>
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { onBeforeUnmount, ref } from 'vue';
 
 const items = ref([]);
@@ -73,7 +74,7 @@ onBeforeUnmount(clear);
   overflow-wrap: anywhere;
   font-size: 13px;
 }
-.toast svg {
+.toast > svg {
   width: 20px;
   margin-top: 2px;
   fill: none;
@@ -82,8 +83,8 @@ onBeforeUnmount(clear);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.error svg { stroke: var(--danger); }
-.success svg { stroke: var(--success); }
+.error > svg { stroke: var(--danger); }
+.success > svg { stroke: var(--success); }
 @media (prefers-reduced-motion: no-preference) {
   .toast { animation: toast-enter 200ms var(--ease-out); }
   @keyframes toast-enter { from { transform: translateY(10px); opacity: 0; } }
@@ -92,17 +93,7 @@ onBeforeUnmount(clear);
 .toast small { font-size: 12px; font-weight: 500; color: var(--muted-strong); }
 .toast > div { align-self: stretch; min-height: 0; max-height: 20dvh; overflow: auto; overscroll-behavior: contain; }
 .toast span { color: var(--muted-strong); }
-.dismiss {
-  border: 0;
-  border-radius: var(--radius);
-  color: var(--muted);
-  background: transparent;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  font-size: 20px;
-}
-.dismiss:hover, .dismiss:focus-visible { color: var(--ink); background: var(--button-bg); }
+.toast .dismiss { width: 32px; min-height: 32px; }
 @media (max-height: 600px) {
   .toast-root { max-height: max(48dvh, 164px); gap: 4px; }
   .toast.glass-surface { min-height: 46px; padding-block: 6px; }

@@ -13,7 +13,7 @@
           <template v-if="schedule">{{ firstConfiguration ? '首次配置' : '配置版本 ' + form.version }} · </template>北京时间（UTC+8）
         </p>
       </div>
-      <button class="btn icon-only" type="button" title="关闭" aria-label="关闭" :disabled="saving" @click="requestClose">×</button>
+      <button class="btn icon-only" type="button" title="关闭" aria-label="关闭" :disabled="saving" @click="requestClose"><ActionIcon name="close" /></button>
     </header>
 
     <div class="modal-body schedule-body">
@@ -85,12 +85,12 @@
 
         <footer class="confirm-footer schedule-footer" :class="{ 'has-issue': firstIssue }">
           <div class="schedule-feedback" role="status">
-            <button v-if="firstIssue" class="fix-rule" type="button" @click="focusIssue">
+            <button v-if="firstIssue" class="btn danger fix-rule" type="button" @click="focusIssue">
               {{ settingErrors[firstIssue.id] ? '检查任务设置' : '检查调度规则' }}
             </button>
-            <button v-else-if="previewError" class="fix-rule" type="button" @click="jumpTo('.schedule-preview')">预览失败</button>
-            <button v-else-if="changes.length" type="button" @click="jumpTo('.schedule-change-review')">
-              查看 {{ changes.length }} 项变更
+            <button v-else-if="previewError" class="btn danger fix-rule" type="button" @click="jumpTo('.schedule-preview')">预览失败</button>
+            <button v-else-if="changes.length" class="btn subtle" type="button" @click="jumpTo('.schedule-change-review')">
+              <ActionIcon name="list" />查看 {{ changes.length }} 项变更
             </button>
             <span v-else>{{ firstConfiguration ? '可以保存当前默认配置。' : '尚未修改配置。' }}</span>
             <span v-if="changes.length || firstIssue" class="feedback-note">
@@ -112,6 +112,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import ModalShell from './ModalShell.vue';
 import { api } from '../api.js';
 import { timestamp } from '../timebase.js';
@@ -316,10 +317,6 @@ function submit() {
 <style scoped>
 .schedule-title { min-width: 0; flex: 1; }
 .schedule-title h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.schedule-feedback button {
-  font: inherit; font-weight: 600; border: 0; border-radius: var(--radius);
-  color: var(--brand-strong); background: var(--brand-soft); padding: 8px 12px;
-}
 .schedule-error {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   max-height: 35%; overflow: auto; overflow-wrap: anywhere; margin: 6px 12px 0;
@@ -327,8 +324,7 @@ function submit() {
 .schedule-error span { display: block; }
 .schedule-error > div { flex: 1 1 320px; min-width: 0; }
 .schedule-feedback { display: flex; align-items: center; gap: 12px; margin-right: auto; font-size: 13px; color: var(--muted); }
-.schedule-feedback button:hover { text-decoration: underline; }
-.schedule-feedback .fix-rule { flex: none; color: var(--danger); background: var(--danger-soft); }
+.schedule-feedback .fix-rule { flex: none; min-height: var(--compact-height); padding: 4px 9px; }
 .schedule-layout :deep(input[aria-invalid="true"]) { border-color: var(--danger); }
 .schedule-layout :deep(input[aria-invalid="true"]:focus) { outline: 2px solid var(--danger); outline-offset: 1px; }
 .schedule-change-review {

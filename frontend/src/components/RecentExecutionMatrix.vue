@@ -40,7 +40,7 @@
           <input v-model="search" class="input" type="search" aria-label="搜索最近结果" placeholder="搜索任务名称或编号" />
           <label class="checkbox-row"><input type="checkbox" v-model="failuresOnly" />仅看有失败或超时的任务</label>
           <label class="checkbox-row" v-if="!failuresOnly"><input type="checkbox" v-model="hideSuccess" />隐藏全部成功</label>
-          <button v-if="filtered" class="clear-filter" @click="clearFilters">清空筛选</button>
+          <button v-if="filtered" class="btn subtle clear-filter" @click="clearFilters"><ActionIcon name="close" />清空筛选</button>
           <div class="recent-total" role="status">
             <strong>{{ view.columns.length }}</strong> 个任务 · <strong>{{ total.toLocaleString() }}</strong> 次执行
           </div>
@@ -121,8 +121,8 @@
           <div><strong>{{ selected.name }}</strong>
             <p>{{ statusLabel(selected.status) }} · 结束 {{ selected.time }}<template v-if="!selectionVisible"> · 已不在当前结果中</template></p>
           </div>
-          <button class="btn" @click="emit('history', selected)">查看任务历史</button>
-          <button class="btn" @click="selected=null">取消选择</button>
+          <button class="btn subtle" @click="emit('history', selected)"><ActionIcon name="history" />查看任务历史</button>
+          <button class="btn subtle" @click="selected=null"><ActionIcon name="close" />取消选择</button>
         </div>
         <MatrixTooltip ref="tooltip" />
       </template>
@@ -131,6 +131,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import { api } from '../api';
 import AiAnalysis from './AiAnalysis.vue';
@@ -464,8 +465,6 @@ onBeforeUnmount(() => {
 .recent-tools .input { width: min(100%, 246px); }
 .recent-total { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .recent-total strong { color: var(--ink); }
-.clear-filter { background: transparent; border: none; color: var(--brand-strong); padding: 6px 0; }
-.clear-filter:hover { text-decoration: underline; }
 .recent-legend { gap: 8px 16px; color: var(--muted-strong); font-size: 12px; }
 .recent-legend span { gap: 6px; }
 .recent-legend i { display: grid; place-items: center; width: 15px; height: 15px; font: 12px/1 var(--sans); border-radius: 3px; }
@@ -540,7 +539,7 @@ onBeforeUnmount(() => {
   color: var(--ink); font-size: 13px; text-align: left;
 }
 .latest-row span { font-weight: 600; overflow-wrap: anywhere; }
-.latest-row:hover span { color: var(--brand-strong); text-decoration: underline; }
+.latest-row:is(:hover, :focus-visible) span { color: var(--brand-strong); }
 .latest-row small { grid-column: 1; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .latest-row b {
   grid-row: 1 / 3; grid-column: 2; align-self: center; padding: 3px 8px;

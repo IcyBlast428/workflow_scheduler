@@ -60,13 +60,14 @@
         <p class="expectation" :class="{ caution: chosen.warning }">{{ chosen.expect }}</p>
         <p v-if="config && !config.enabled" class="hint">仓库检查尚未启用，可先下载模板，再到任务更新中配置。</p>
         <p v-if="downloaded" class="downloaded" role="status">已请求下载 {{ downloaded }}。请完成合并后再检查，平台尚未创建任务。</p>
-        <button class="btn next" type="button" :disabled="busy || !valid" @click="emit('review', directory)">到任务更新定位目录 <span aria-hidden="true">→</span></button>
+        <button class="btn next" type="button" :disabled="busy || !valid" @click="emit('review', directory)"><ActionIcon name="task" />到任务更新定位目录</button>
       </div>
     </div>
   </section>
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { api } from '../api';
 import { copyText } from '../clipboard';

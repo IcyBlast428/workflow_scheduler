@@ -107,6 +107,54 @@ test('dashboard opens the verified failure and preserves the archived execution 
   await expect(dialog.getByLabel('执行日志', { exact: true })).toHaveText('归档正文');
 });
 
+test('recent actions share one button style and keep a single keyboard target per row', async ({ page }) => {
+  const data = fixture();
+  data.insights.recent[0].name = '区域销售月报汇总与历史数据归档';
+  await login(page, data);
+  await page.getByRole('button', { name: '最近执行', exact: true }).click();
+  const panel = page.getByRole('region', { name: '最近执行' });
+  const history = panel.getByRole('button', { name: '近 7 天记录', exact: true });
+  const rows = panel.getByRole('button', { name: /查看日志$/ });
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().locator('button, a, [tabindex]')).toHaveCount(0);
+  await page.mouse.move(0, 0);
+  for (const theme of ['dark', 'light']) {
+    if (theme === 'light') await page.getByRole('button', { name: '亮色主题' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    for (const width of [1440, 768, 540, 390, 320]) {
+      await page.setViewportSize({ width, height: 850 });
+      const layout = await panel.evaluate(root => {
+        const actions = [...root.querySelectorAll('.more, .action')];
+        return actions.map(action => {
+          const css = getComputedStyle(action);
+          const rect = action.getBoundingClientRect();
+          const row = action.closest('button');
+          return {
+            style: [css.fontSize, css.borderRadius, css.backgroundColor, css.color, css.borderColor],
+            framed: css.borderStyle === 'solid' && css.textDecorationLine === 'none',
+            icon: !!action.querySelector('svg[aria-hidden="true"] path[d]'),
+            fits: rect.right <= root.getBoundingClientRect().right && rect.height >= 32 &&
+              action.scrollWidth <= action.clientWidth && row.scrollWidth <= row.clientWidth,
+          };
+        });
+      });
+      expect(layout, theme + ' ' + width).toEqual(Array(3).fill({
+        style: layout[0].style, framed: true, icon: true, fits: true,
+      }));
+      if ([1440, 320].includes(width)) {
+        await panel.screenshot({ path: `test-results/recent-actions-${theme}-${width}.png`, animations: 'disabled' });
+      }
+    }
+  }
+  await history.press('Tab');
+  await expect(rows.first()).toBeFocused();
+  await expect(rows.first()).toHaveCSS('outline-style', 'solid');
+  await page.keyboard.press('Shift+Tab');
+  await expect(history).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: '执行记录', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
+
 test('unmatched failures and upcoming plans open task details without guessing a run on mobile', async ({ page }) => {
   const data = fixture();
   const longName = '采购数据合并'.repeat(14);

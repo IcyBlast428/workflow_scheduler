@@ -27,7 +27,7 @@
           <td class="log-task-time" role="cell">{{ displayDateTime(row.datetime) }}</td>
           <td class="log-task-duration" role="cell">{{ formatDuration(row.times) }}</td>
           <td class="log-task-detail" role="cell">
-            <button class="btn" type="button" @click="$emit('open', row)">详情</button>
+            <button class="btn subtle" type="button" @click="$emit('open', row)"><ActionIcon name="log" />详情</button>
           </td>
         </tr>
       </tbody>
@@ -36,6 +36,7 @@
 </template>
 
 <script setup>
+import ActionIcon from './ActionIcon.vue';
 import { statusClass } from '../executionLabels.js';
 import { displayDateTime } from '../timebase.js';
 
@@ -89,25 +90,6 @@ function formatDuration(value) {
 .log-task-time { color: var(--muted-strong); }
 .duration-heading, .log-task-duration { text-align: right; }
 .detail-heading, .execution-log-table .log-task-detail { text-align: center; }
-.execution-log-table .log-task-detail > .btn {
-  border-color: transparent;
-  background: transparent;
-  color: var(--brand-strong);
-  padding-inline: 8px;
-  font-weight: 600;
-}
-.execution-log-table .log-task-detail > .btn::after {
-  content: '';
-  width: 5px;
-  height: 5px;
-  border: solid currentColor;
-  border-width: 1.5px 1.5px 0 0;
-  transform: rotate(45deg);
-}
-.execution-log-table .log-task-detail > .btn:is(:hover, :focus-visible) {
-  background: var(--brand-soft);
-  box-shadow: none;
-}
 
 @container execution-logs (max-width: 650px) {
   .execution-log-table table, .execution-log-table tbody { display: block; }
@@ -135,7 +117,6 @@ function formatDuration(value) {
   .log-task-time, .log-task-duration { font-size: 12px; }
   .log-task-state { grid-area: state; justify-self: end; }
   .log-task-detail { grid-area: detail; width: auto; justify-self: end; }
-  .execution-log-table .log-task-detail > .btn { min-height: 36px; }
 }
 @container execution-logs (max-width: 320px) {
   .execution-log-table tbody tr {
