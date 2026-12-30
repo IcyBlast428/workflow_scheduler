@@ -66,7 +66,7 @@
         <div class="trend-breakdown" aria-live="polite" aria-atomic="true">
           <span>成功率 <strong>{{ rateLabel(selected) }}</strong></span>
           <span v-for="item in categories" :key="item.key">
-            {{ item.label }} <strong :class="{ abnormal: item.key === 'failed' && selected.failed }">{{ format(selected[item.key]) }}</strong>
+            {{ item.label }} <strong :class="selected[item.key] ? item.key : ''">{{ format(selected[item.key]) }}</strong>
           </span>
         </div>
         <button type="button" class="btn subtle trend-logs" :disabled="!selected.total" @click="openLogs(selected)">
@@ -233,9 +233,11 @@ strong, dd { color: var(--ink-strong); font-weight: 600; }
 .trend-legend > div, dt { display: flex; align-items: center; gap: 6px; }
 dt::before { content: ''; width: 9px; height: 9px; border-radius: 3px; background: var(--tone); }
 dd { font-size: 13px; }
-.success { --tone: var(--chart-gold); }
+.success { --tone: var(--chart-green); }
 .failed { --tone: var(--danger); }
 .other { --tone: var(--chart-neutral); }
+.trend-legend .success dd, .trend-breakdown .success { color: var(--success); }
+.trend-breakdown .failed { color: var(--danger); }
 
 .trend-chart {
   display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: var(--chart-height) auto;
@@ -293,7 +295,6 @@ dd { font-size: 13px; }
 @container trend (min-width: 620px) {
   .trend-detail .trend-logs { min-width: var(--overview-action-width); }
 }
-.abnormal { color: var(--danger); }
 svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .trend-empty { gap: 7px; justify-content: center; padding-block: 36px; font-size: 13px; }
 .trend-empty svg { width: 18px; height: 18px; }

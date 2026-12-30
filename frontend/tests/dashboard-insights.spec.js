@@ -109,6 +109,26 @@ test('dashboard opens the verified failure and preserves the archived execution 
   await expect(dialog.getByLabel('执行日志', { exact: true })).toHaveText('归档正文');
 });
 
+test('successful bars, counts and recent outcomes use the dashboard greens in both themes', async ({ page }) => {
+  await login(page, fixture());
+  await page.getByRole('button', { name: '最近执行', exact: true }).click();
+  const overview = page.locator('.dashboard-overview');
+  for (const theme of ['dark', 'light']) {
+    if (theme === 'light') await page.getByRole('button', { name: '亮色主题' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    const green = await overview.evaluate(el => getComputedStyle(el).getPropertyValue('--chart-green').trim());
+    const bar = overview.locator('.trend-stack .success:visible').first();
+    await expect(bar).toHaveCSS('--tone', green);
+    const swatch = await overview.locator('.trend-legend .success dt').evaluate(el =>
+      getComputedStyle(el, '::before').backgroundColor);
+    await expect(bar).toHaveCSS('background-color', swatch);
+    const success = await overview.locator('.run .marker.success').evaluate(el => getComputedStyle(el).backgroundColor);
+    await expect(overview.locator('.trend-legend .success dd')).toHaveCSS('color', success);
+    await expect(overview.locator('.trend-breakdown .success')).toHaveCSS('color', success);
+    await expect(overview.locator('.run').getByText('成功', { exact: true })).toHaveCSS('color', success);
+  }
+});
+
 test('recent actions share one button style and keep a single keyboard target per row', async ({ page }) => {
   const data = fixture();
   data.insights.recent[0].name = '区域销售月报汇总与历史数据归档';

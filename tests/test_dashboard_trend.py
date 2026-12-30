@@ -28,6 +28,26 @@ class DashboardTrendTests(unittest.TestCase):
                     for i in range(24)]
         self.assertEqual(execution_trend(self.now), expected)
 
+    def test_daily_views_keep_each_completion_on_its_own_date_across_sunday(self):
+        now = dt.datetime(2026, 12, 30, 11)
+        days = (25, 28, 29, 30)
+        with GaussDB() as db:
+            for day in days:
+                self.insert(db, f'run-{day}', 0, dt.datetime(2026, 12, day, 5, 10, 44))
+        self.assertEqual(run_summary.backfill(limit=2), 2)
+        with patch.object(GaussDB, 'execute_query_sql', autospec=True,
+                          side_effect=GaussDB.execute_query_sql) as read:
+            week = daily_trend(now, 7)
+            month = daily_trend(now, 30)
+        self.assertEqual(week, month[-7:])
+        self.assertEqual([row['success'] for row in week], [0, 1, 0, 0, 1, 1, 1])
+        self.assertEqual(sum(row['success'] for row in month), 4)
+        self.assertEqual(read.call_count, 2)
+        for call in read.call_args_list:
+            # PostgreSQL alone would also pass with a DAY truncation that can
+            # group these runs on the preceding Sunday in a compatibility mode.
+            self.assertNotRegex(call.args[1], r"(?i)date_trunc\s*\(\s*'day'")
+
     def test_daily_windows_roll_over_midnight_and_cache_separately(self):
         now = dt.datetime(2034, 1, 1, 10)
         with GaussDB() as db:

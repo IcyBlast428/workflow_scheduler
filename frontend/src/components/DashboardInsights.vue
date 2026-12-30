@@ -75,7 +75,7 @@
               <i class="marker" :class="exitClass(run.last_status)" aria-hidden="true"></i>
               <span class="name" :title="run.name">{{ run.name }}</span>
             </span>
-            <span class="description">{{ exitLabel(run.last_status) }}</span>
+            <span class="description" :class="exitClass(run.last_status)">{{ exitLabel(run.last_status) }}</span>
             <time :title="displayDateTime(run.end_time)">{{ when(run.end_time) }}</time>
             <span class="btn subtle action"><ActionIcon name="log" />查看日志</span>
           </button>
@@ -200,6 +200,7 @@ li + li, :is(ul, .empty) + .config { border-top: 1px solid var(--line); }
 .marker.danger { background: var(--danger); }
 .marker.warning { background: var(--warning); }
 .description { flex-wrap: wrap; gap: 3px 8px; color: var(--muted-strong); overflow-wrap: anywhere; }
+.description.success { color: var(--success); }
 .streak { color: var(--danger); font-size: 12px; font-weight: 500; }
 time { white-space: nowrap; color: var(--muted); font-size: 13px; }
 li:is(:hover, :has(:focus-visible)), .config:is(:hover, :focus-visible) { background-color: var(--row-hover); }
