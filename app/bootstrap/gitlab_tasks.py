@@ -14,7 +14,8 @@ import zipfile
 import uuid
 
 from app.bootstrap import coordination
-from app.bootstrap import gitlab_updates as updates, task_packages as packages
+from app.bootstrap import gitlab_updates as updates, release_builder, release_coordinator, release_files, version_registry
+from app.shared.errors import PackageError
 
 
 def project_key(config):
@@ -70,14 +71,14 @@ def catalog(client, config, sha, previous=None):
         groups.setdefault(directory, []).append(dict(path=relative, id=updates._sha(entry.get('id')), mode=entry.get('mode'), type=entry.get('type')))
     tasks = []
     identities = set()
-    existing_ids = set(packages.registry()) if bindings else set()
+    existing_ids = set(version_registry.registry()) if bindings else set()
     for directory, files in sorted(groups.items()):
         if time.monotonic() > deadline:
             raise updates.GitLabError('任务身份读取超时，请稍后重试。')
         python = sorted(f['path'] for f in files if f['path'].endswith('.py'))
         group, folder = directory.split('/')[-2:]
         pid = bindings.get(directory) or generated_task_id(config, directory)
-        if not isinstance(pid, str) or not packages.IDENTIFIER.fullmatch(pid) or pid in identities:
+        if not isinstance(pid, str) or not release_files.IDENTIFIER.fullmatch(pid) or pid in identities:
             raise updates.GitLabError('任务标识冲突，请检查平台中的目录绑定。')
         if directory in bindings and pid not in existing_ids:
             raise updates.GitLabError('目录绑定只能选择平台已有任务；新任务标识由平台自动生成。')
@@ -87,14 +88,14 @@ def catalog(client, config, sha, previous=None):
         if not python:
             error = '任务目录已没有 Python 入口，请恢复入口或删除整个任务目录。'
         try:
-            packages._name(group, '分类')
-            packages._name(folder, '目录')
+            release_builder.validate_name(group, '分类')
+            release_builder.validate_name(folder, '目录')
             for file in files:
                 if file['path'] != '.wfs-task.json':
-                    packages._path(file['path'])
+                    release_builder.validate_path(file['path'])
                 if file['type'] != 'blob' or file['mode'] not in ('100644', '100755'):
-                    raise packages.PackageError('不支持符号链接、子模块或特殊文件。')
-        except packages.PackageError as exc:
+                    raise PackageError('不支持符号链接、子模块或特殊文件。')
+        except PackageError as exc:
             error = str(exc)
         name = folder
         if not isinstance(name, str) or not name.strip() or len(name) > 200:
@@ -115,9 +116,9 @@ def _local_release_available(record, data):
     if not data:
         return False
     try:
-        root = packages.release_dir(record['pid'], record['active_version'])
+        root = release_files.release_dir(record['pid'], record['active_version'])
         return (root / 'code' / data['main_file']).is_file() and (root / data['python']).is_file()
-    except (KeyError, packages.PackageError):
+    except (KeyError, PackageError):
         return False
 
 
@@ -136,7 +137,7 @@ def changes():
         error = error or '请先在任务更新页完成 GitLab 检查。'
     if snapshot.get('checked_at') and time.time() - snapshot['checked_at'] > max(900, config['interval'] * 3):
         complete, error = False, 'GitLab 检查结果已过期，请重新检查。'
-    managed = packages.registry()
+    managed = version_registry.registry()
     key = project_key(config)
     items = []
     paths = {item['path'] for item in inventory.get('tasks', [])}
@@ -149,7 +150,7 @@ def changes():
     baseline_bindings = {item['pid']: item for item in reversed(config['tasks']) if item['commit']}
     active = [(pid, record['active_version']) for pid, record in managed.items()
               if pid in remote_ids and record.get('active_version') and not record.get('deleted_at')]
-    releases = packages.release_records(active)
+    releases = version_registry.release_records(active)
     for remote in inventory.get('tasks', []):
         record = managed.get(remote['pid'])
         if not remote['discoverable'] and not record:
@@ -225,69 +226,69 @@ def _candidate(identifier):
     current = changes()
     item = next((i for i in current['items'] if i['id'] == identifier), None)
     if not item or item['blocked']:
-        raise packages.PackageError((item or {}).get('error') or current['error'] or '任务变更已变化，请刷新后重新确认。', 409)
+        raise PackageError((item or {}).get('error') or current['error'] or '任务变更已变化，请刷新后重新确认。', 409)
     return item
 
 
 def _target(config, sha, client):
     target, _ = client.get('/repository/branches/' + quote(config['target'], safe=''))
     if updates._sha(target['commit']['id']) != sha or updates.configuration()['revision'] != config['revision']:
-        raise packages.PackageError('GitLab 目标分支或连接设置已变化，请重新检查并确认差异。', 409)
+        raise PackageError('GitLab 目标分支或连接设置已变化，请重新检查并确认差异。', 409)
 
 
 def _archive(client, item, remote):
     blob, _ = client.get('/repository/archive.zip', {'sha': item['sha'], 'path': item['path'], 'include_lfs_blobs': 'false'},
-                         binary=True, maximum=packages.limits()['upload_bytes'])
+                         binary=True, maximum=release_files.limits()['upload_bytes'])
     expected = {f['path']: f for f in remote['files']}
     result = io.BytesIO()
     try:
         with zipfile.ZipFile(io.BytesIO(blob)) as archive, zipfile.ZipFile(result, 'w', zipfile.ZIP_DEFLATED) as normalized:
             entries = archive.infolist()
-            if len(entries) > packages.limits()['files'] * 2 or sum(f.file_size for f in entries) > packages.limits()['expanded_bytes']:
-                raise packages.PackageError('GitLab 任务文件数或大小超过限制。', 413)
+            if len(entries) > release_files.limits()['files'] * 2 or sum(f.file_size for f in entries) > release_files.limits()['expanded_bytes']:
+                raise PackageError('GitLab 任务文件数或大小超过限制。', 413)
             files = [f for f in entries if not f.is_dir()]
             if not files:
-                raise packages.PackageError('GitLab 任务归档为空。')
+                raise PackageError('GitLab 任务归档为空。')
             # GitLab versions include different wrapper paths. Accept only one
             # prefix whose entire resulting file set exactly matches the tree.
             prefixes = {files[0].filename[:-len(path)] for path in expected if files[0].filename.endswith(path)}
             prefix = next((p for p in prefixes if all(f.filename.startswith(p) for f in files) and
                            {f.filename[len(p):] for f in files} == set(expected)), None)
             if prefix is None or len(files) != len(expected):
-                raise packages.PackageError('GitLab 归档与已确认的文件清单不一致。', 409)
+                raise PackageError('GitLab 归档与已确认的文件清单不一致。', 409)
             for member in files:
                 name = member.filename[len(prefix):]
                 if member.flag_bits & 1 or stat.S_ISLNK(member.external_attr >> 16):
-                    raise packages.PackageError('GitLab 归档包含不支持的文件。')
+                    raise PackageError('GitLab 归档包含不支持的文件。')
                 content = archive.read(member)
                 algorithm = hashlib.sha1 if len(expected[name]['id']) == 40 else hashlib.sha256
                 if algorithm(b'blob ' + str(len(content)).encode() + b'\0' + content).hexdigest() != expected[name]['id']:
-                    raise packages.PackageError('GitLab 文件内容校验失败，未创建发布版本。', 409)
+                    raise PackageError('GitLab 文件内容校验失败，未创建发布版本。', 409)
                 if content.startswith(b'version https://git-lfs.github.com/spec/v1'):
-                    raise packages.PackageError('此版本不支持 Git LFS 文件，请使用普通仓库文件。')
+                    raise PackageError('此版本不支持 Git LFS 文件，请使用普通仓库文件。')
                 if name != '.wfs-task.json':
-                    packages._path(name)
+                    release_builder.validate_path(name)
                     normalized.writestr(name, content)
     except (zipfile.BadZipFile, RuntimeError, OSError, EOFError):
-        raise packages.PackageError('GitLab 任务归档损坏。') from None
+        raise PackageError('GitLab 任务归档损坏。') from None
     return result.getvalue()
 
 
 def stage(identifier, actor, fields=None):
     item = _candidate(identifier)
     if item['kind'] == 'recover':
-        raise packages.PackageError('请先确认关联原任务，再获取代码版本。', 409)
+        raise PackageError('请先确认关联原任务，再获取代码版本。', 409)
     if item['kind'] == 'delete':
-        raise packages.PackageError('此变更应执行删除操作。')
+        raise PackageError('此变更应执行删除操作。')
     fields = {} if fields is None else fields
     if not isinstance(fields, dict) or set(fields) - {'task_name', 'main_file'}:
-        raise packages.PackageError('只能配置任务名称和入口；任务标识由平台生成，不可修改。')
+        raise PackageError('只能配置任务名称和入口；任务标识由平台生成，不可修改。')
     name = fields.get('task_name', item['task_name'])
     if not isinstance(name, str) or not name.strip() or len(name) > 200 or any(ord(c) < 32 for c in name):
-        raise packages.PackageError('请填写有效的任务名称，最多 200 个字符。')
+        raise PackageError('请填写有效的任务名称，最多 200 个字符。')
     entry = fields.get('main_file', item['main_file'])
     if not isinstance(entry, str) or entry not in item['main_file_options']:
-        raise packages.PackageError('请在页面选择本次代码中的 Python 入口。')
+        raise PackageError('请在页面选择本次代码中的 Python 入口。')
     config, snapshot = _context()
     client = updates.Client(config)
     try:
@@ -299,16 +300,16 @@ def stage(identifier, actor, fields=None):
         client.close()
     with coordination.configuration_lock:
         _candidate(identifier)  # Recheck registry CAS after network requests.
-        managed = packages.registry()
+        managed = version_registry.registry()
         record = managed.get(item['pid'])
         if record and (record.get('pending') or record.get('deleted_at')):
-            raise packages.PackageError('任务正在发布或已删除，请刷新。', 409)
+            raise PackageError('任务正在发布或已删除，请刷新。', 409)
         if record is None:
             from app.bootstrap.timebase import business_now
             record = dict(pid=item['pid'], group_name=item['group_name'], folder_name=item['folder_name'],
                           task_name=name.strip(), active_version=None, deleted_at=None, origin='gitlab',
                           created_at=str(business_now()), created_by=actor, revision=0)
-        data = packages._create(record, blob=blob, entry=entry, actor=actor,
+        data = release_builder.create(record, blob=blob, entry=entry, actor=actor,
                                 note='GitLab ' + config['target'] + ' @ ' + item['sha'], archive_layout='preserve')
         # Persist the chosen defaults with the same cross-process CAS as identity.
         # A competing initial publication cannot create a second task or overwrite it.
@@ -317,18 +318,16 @@ def stage(identifier, actor, fields=None):
             record['task_name'] = name.strip()
             record['git_source'] = dict(project_key=project_key(config), path=item['path'], fingerprint='', sha='')
         try:
-            record = packages._write_task(record, expected=item['revision'])
+            record = version_registry.write_task(record, expected=item['revision'])
         except Exception:
-            from app.bootstrap.database import GaussDB
-            with GaussDB() as db:
-                db.execute_sql('DELETE FROM wfs_task_releases WHERE pid=? AND version=?', params=(data['pid'], data['version']))
-            shutil.rmtree(packages.release_dir(data['pid'], data['version']))
+            version_registry.discard_candidate(data['pid'], data['version'])
+            shutil.rmtree(release_files.release_dir(data['pid'], data['version']))
             raise
         data['base_revision'] = record['revision']
         data['task_name'] = name.strip()
         data['git_source'] = dict(project_key=project_key(config), path=item['path'], sha=item['sha'],
                                   fingerprint=item['fingerprint'], group_name=item['group_name'], folder_name=item['folder_name'])
-        packages._write_release(data)
+        version_registry.write_release(data)
         return data
 
 
@@ -338,7 +337,7 @@ def validate_release(data):
         return
     config = updates.configuration()
     if not config['enabled'] or source['project_key'] != project_key(config):
-        raise packages.PackageError('GitLab 项目配置已变化，请重新获取版本。', 409)
+        raise PackageError('GitLab 项目配置已变化，请重新获取版本。', 409)
     client = updates.Client(config)
     try:
         if data.get('rebuilt_from'):
@@ -351,13 +350,13 @@ def validate_release(data):
             if (not inventory.get('complete') or not remote or remote.get('error')
                     or remote['pid'] != data['pid'] or not source.get('fingerprint')
                     or remote['fingerprint'] != source['fingerprint']):
-                raise packages.PackageError('GitLab 中此任务的目录、文件或绑定已变化，请立即检查 GitLab 并重新获取代码版本，再准备依赖。', 409)
+                raise PackageError('GitLab 中此任务的目录、文件或绑定已变化，请立即检查 GitLab 并重新获取代码版本，再准备依赖。', 409)
             # Fail closed if the branch or configuration moves during validation.
             _target(config, head, client)
         else:
             _target(config, source['sha'], client)
     except updates.GitLabError as exc:
-        raise packages.PackageError(str(exc), exc.status) from None
+        raise PackageError(str(exc), exc.status) from None
     finally:
         client.close()
 
@@ -365,7 +364,7 @@ def validate_release(data):
 def remove(identifier, actor):
     item = _candidate(identifier)
     if item['kind'] != 'delete':
-        raise packages.PackageError('GitLab 中的任务目录仍存在，不能按删除变更处理。', 409)
+        raise PackageError('GitLab 中的任务目录仍存在，不能按删除变更处理。', 409)
     config = updates.configuration()
     client = updates.Client(config)
     try:
@@ -373,7 +372,7 @@ def remove(identifier, actor):
     finally:
         client.close()
     _candidate(identifier)
-    return packages.recycle(item['pid'], item['revision'], actor)
+    return release_coordinator.recycle(item['pid'], item['revision'], actor)
 
 
 def recover(identifier, actor):
@@ -386,21 +385,21 @@ def recover(identifier, actor):
         _candidate(identifier)  # Bind against this configuration revision only.
         owner = item.get('recovery')
         if item['kind'] != 'recover' or not owner:
-            raise packages.PackageError('此变更不需要恢复关联，请刷新。', 409)
-        record = packages.task(owner['pid'])
+            raise PackageError('此变更不需要恢复关联，请刷新。', 409)
+        record = version_registry.task(owner['pid'])
         if record['revision'] != owner['revision'] or record.get('pending'):
-            raise packages.PackageError('原任务状态已变化，请刷新后重试。', 409)
+            raise PackageError('原任务状态已变化，请刷新后重试。', 409)
         # 先验证替换后的完整绑定集合，避免因数量或目录冲突误停原任务。
         bindings = [binding for binding in config['tasks']
                     if binding['pid'] != record['pid'] and binding['path'] != item['path']]
         bindings.append(dict(pid=record['pid'], path=item['path'], commit=''))
         bindings = updates.validate_bindings(bindings)
         if record.get('deleted_at'):
-            record = packages.recycle(record['pid'], record['revision'], actor, restore=True)
+            record = release_coordinator.recycle(record['pid'], record['revision'], actor, restore=True)
         else:
             disable_saved_schedule_for_recycle(record['pid'], actor=actor)
             if scheduler.get_job(record['pid']):
                 scheduler.remove_job(record['pid'])
-            record = packages._write_task(record, expected=record['revision'])
+            record = version_registry.write_task(record, expected=record['revision'])
         updates.save_configuration({**config, 'tasks': bindings})
         return record

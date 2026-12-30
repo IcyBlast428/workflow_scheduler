@@ -75,7 +75,7 @@ class TaskSpecIndexTests(unittest.TestCase):
             claim.assert_not_called()
 
     def test_catalog_uses_one_lease_and_resolves_each_entry_once_including_errors(self):
-        from app.bootstrap import platform_pool, task_packages
+        from app.bootstrap import platform_pool, release_files, version_registry
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -91,9 +91,9 @@ class TaskSpecIndexTests(unittest.TestCase):
                 entry = '../main.py' if pid == 'outside' else 'main.py'
                 releases[pid, version] = dict(version=version, python='env/python', main_file=entry,
                                               manifest=[{'path': entry}], checksum='1' * 64)
-            with (patch.object(task_packages, 'storage_root', return_value=root),
-                  patch.object(task_packages, '_registry', return_value=registry) as head,
-                  patch.object(task_packages, '_release_records', return_value=releases) as versions,
+            with (patch.object(release_files, 'storage_root', return_value=root),
+                  patch.object(version_registry, '_registry', return_value=registry) as head,
+                  patch.object(version_registry, '_release_records', return_value=releases) as versions,
                   patch.object(platform_pool, 'acquire', wraps=platform_pool.acquire) as checkouts,
                   patch.object(task_loader, 'resolve_main_file', wraps=task_loader.resolve_main_file) as resolve):
                 one = task_loader.get_task_spec('first')
@@ -112,10 +112,10 @@ class TaskSpecIndexTests(unittest.TestCase):
                 self.assertIsNone(versions.call_args.args[0].conn)
 
     def test_missing_unrelated_release_still_blocks_cold_dispatch_and_does_not_publish(self):
-        from app.bootstrap import task_packages
+        from app.bootstrap import version_registry
         record = dict(active_version='1' * 32, group_name='g', folder_name='f', task_name='name')
-        with (patch.object(task_packages, '_registry', return_value={'bad': record}) as registry,
-              patch.object(task_packages, '_release_records', return_value={})):
+        with (patch.object(version_registry, '_registry', return_value={'bad': record}) as registry,
+              patch.object(version_registry, '_release_records', return_value={})):
             with self.assertRaisesRegex(RuntimeError, 'Active task release is missing: bad'):
                 task_loader.get_task_spec('other')
             registry.return_value = {}
@@ -145,7 +145,7 @@ class TaskSpecIndexTests(unittest.TestCase):
                        version='old', entry_sha256='checksum', expires_at='2030-01-01 00:00:00')
         with (patch.object(task_loader, '_discover_task_specs', return_value=[]),
               patch.object(admission, 'ensure_open'),
-              patch('app.bootstrap.task_packages.task', return_value=record),
+              patch('app.bootstrap.version_registry.task', return_value=record),
               patch('app.bootstrap.invocation_resolver.historical_invocation',
                     return_value=('old/main.py', 'old/python')) as invocation,
               patch('app.bootstrap.operational_policy.load', return_value=dict(idempotent=True, parameters={})),

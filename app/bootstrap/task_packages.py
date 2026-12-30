@@ -1,360 +1,44 @@
-"""Versioned task packages. Published code and environments are never overwritten.
+"""Task package API, dependency preparation and release previews.
 
-The database is the registry; disk holds releases, independently of platform Git.
-Activation has a durable intent and a scheduler acknowledgement. An interrupted
-intent is conservatively rolled back during scheduler startup.
+Existing imports remain valid. The version registry owns metadata writes, while
+the coordinator owns publication, rollback, recycling and startup recovery.
 """
-from app.bootstrap import coordination
-from app.bootstrap.timebase import business_now
-import ast
 import difflib
 import hashlib
-import io
 import json
 import logging
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
-import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import threading
-import unicodedata
 import uuid
 import zipfile
-from app.bootstrap.database import GaussDB
-from app.bootstrap.global_vars import DATA_DIR
-from app.bootstrap.release_controls import effective_entry
+
+from app.bootstrap import coordination, release_coordinator, version_registry
+from app.bootstrap.release_builder import (
+    create as _create, dependency_plan as _dependency_plan, requirements_from_file as _requirements,
+    select_entry as _entry, validate_name as _name, validate_path as _path,
+)
+from app.bootstrap.release_coordinator import recycle
+from app.bootstrap.release_files import (
+    IDENTIFIER, VERSION, checked_release_dir as _release_dir, checksum as _checksum,
+    limits, manifest as _manifest, release_dir, storage_root,
+)
+from app.bootstrap.task_loader import discovery
+from app.bootstrap.timebase import business_now
+from app.bootstrap.version_registry import (
+    registry, release, release_records, task, write_release as _write_release, write_task as _write_task,
+)
 from app.shared.errors import PackageError
 
 logger = logging.getLogger(__name__)
-IDENTIFIER = re.compile('^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$')
-VERSION = re.compile('^[a-f0-9]{32}$')
-EXCLUDED = {'.git', '.venv', '__pycache__', '.env', '.wfs-task.json'}
 _preparing = {}
 _prepare_lock = threading.Lock()
 _slots = threading.BoundedSemaphore(2)
 
-
-def limits():
-    return {'upload_bytes': int(os.environ.get('WFS_PACKAGE_UPLOAD_MB', '64')) * 1024 ** 2, 'expanded_bytes': int(os.environ.get('WFS_PACKAGE_EXPANDED_MB', '256')) * 1024 ** 2, 'files': int(os.environ.get('WFS_PACKAGE_MAX_FILES', '2000'))}
-
-def storage_root():
-    root = Path(os.environ.get('WFS_TASK_RELEASE_DIR', str(Path(DATA_DIR) / 'task-packages'))).resolve()
-    if os.name == 'nt' and (not str(root).startswith('\\\\?\\')):
-        value = str(root)
-        root = Path('\\\\?\\UNC\\' + value[2:] if value.startswith('\\\\') else '\\\\?\\' + value)
-    return root
-
-def release_dir(pid, version):
-    return _release_dir(storage_root(), pid, version)
-
-
-def _plain_directory(path):
-    """Only ordinary directories can extend an already canonical package root."""
-    try:
-        info = path.lstat()
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    if stat.S_ISLNK(info.st_mode):
-        raise PackageError('版本目录不能使用符号链接。', 403)
-    return stat.S_ISDIR(info.st_mode) and not (
-        getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    )
-
-
-def _release_dir(root, pid, version, *, catalog=False):
-    if not isinstance(pid, str) or not isinstance(version, str) or (not IDENTIFIER.fullmatch(pid)) or (not VERSION.fullmatch(version)):
-        raise PackageError('任务或版本编号无效。')
-    path = root / pid / 'releases' / version
-    # Root is resolved and both components are strict identifiers. Check every
-    # level (including below a junction), even when one needs full resolution.
-    plain = catalog
-    for current in (path.parent.parent, path.parent, path):
-        if plain:
-            plain = _plain_directory(current)
-        elif current.is_symlink():
-            raise PackageError('版本目录不能使用符号链接。', 403)
-    if not plain:
-        path.resolve().relative_to(root)
-    return path
-
-def registry():
-    with GaussDB() as db:
-        return _registry(db)
-
-
-def _registry(db):
-    return {row['pid']: {**json.loads(row['payload']), 'revision': int(row['revision'])} for row in db.execute_query_sql('SELECT pid,revision,payload FROM wfs_package_tasks', return_json=True)}
-
-def task(pid):
-    with GaussDB() as db:
-        rows = db.execute_query_sql('SELECT revision,payload FROM wfs_package_tasks WHERE pid=?', params=(pid,), return_json=True)
-    if not rows:
-        raise PackageError('任务尚未纳入版本管理。', 404)
-    return {**json.loads(rows[0]['payload']), 'revision': int(rows[0]['revision'])}
-
-def release(pid, version):
-    release_dir(pid, version)
-    with GaussDB() as db:
-        rows = db.execute_query_sql('SELECT payload FROM wfs_task_releases WHERE pid=? AND version=?', params=(pid, version))
-    if not rows:
-        raise PackageError('版本不存在。', 404)
-    return json.loads(rows[0][0])
-
-
-def release_records(pairs):
-    if not pairs:
-        return {}
-    with GaussDB() as db:
-        return _release_records(db, pairs)
-
-
-def _release_records(db, pairs):
-    releases = {}
-    for offset in range(0, len(pairs), 100):
-        batch = pairs[offset:offset + 100]
-        where = ' OR '.join('(pid=? AND version=?)' for _ in batch)
-        params = tuple(value for pair in batch for value in pair)
-        rows = db.execute_query_sql('SELECT pid,version,payload FROM wfs_task_releases WHERE ' + where, params=params)
-        releases.update({(pid, version): json.loads(payload) for pid, version, payload in rows})
-    return releases
-
-def _write_task(record, expected=None):
-    """CAS protects registry writes across processes as well as API requests."""
-    with GaussDB() as db:
-        db.begin_transaction()
-        try:
-            db.execute_sql('LOCK TABLE wfs_package_tasks IN EXCLUSIVE MODE')
-            rows = db.execute_query_sql('SELECT revision,payload FROM wfs_package_tasks WHERE pid=?', params=(record['pid'],))
-            revision = int(rows[0][0]) if rows else 0
-            if expected is not None and revision != expected:
-                raise PackageError('任务版本已发生变化，请刷新后重新预览。', 409)
-            data = {**record, 'revision': revision + 1}
-            if rows:
-                # 说明在独立修订号下编辑；发布、恢复和回收任务都会带入旧的注册表快照。
-                # 持锁后保留最新说明，避免这些操作回退已经保存的人工作品或首次 AI 填写。
-                saved_description = json.loads(rows[0][1]).get('task_description')
-                if saved_description:
-                    data['task_description'] = saved_description
-                db.execute_sql('UPDATE wfs_package_tasks SET revision=?,payload=? WHERE pid=?', params=(data['revision'], json.dumps(data, ensure_ascii=False), data['pid']))
-            else:
-                db.execute_sql('INSERT INTO wfs_package_tasks(pid,revision,payload) VALUES(?,?,?)', params=(data['pid'], data['revision'], json.dumps(data, ensure_ascii=False)))
-            db.set_commit()
-        except Exception:
-            db.set_rollback()
-            raise
-    from app.bootstrap.task_loader import invalidate_task_cache
-    invalidate_task_cache()
-    return data
-
-def _write_release(record, insert=False):
-    with GaussDB() as db:
-        if insert:
-            db.execute_sql('INSERT INTO wfs_task_releases(pid,version,created_at,payload) VALUES(?,?,?,?)', params=(record['pid'], record['version'], record['created_at'], json.dumps(record, ensure_ascii=False)))
-        else:
-            db.execute_sql('UPDATE wfs_task_releases SET payload=? WHERE pid=? AND version=?', params=(json.dumps(record, ensure_ascii=False), record['pid'], record['version']))
-    return record
-
-def _name(value, label):
-    if not isinstance(value, str) or not re.fullmatch('[\\w-]{1,80}', value, re.UNICODE) or value.startswith('_'):
-        raise PackageError(label + '只能使用文字、数字、下划线或连字符，最多 80 个字符。')
-    return value
-
-def _path(name):
-    if not isinstance(name, str) or len(name) > 512 or any((c in name for c in ('\\', ':', '\x00'))):
-        raise PackageError('压缩包包含无效文件路径。')
-    parts = name.rstrip('/').split('/')
-    if PurePosixPath(name).is_absolute() or len(parts) > 32 or any((p in ('', '.', '..') for p in parts)):
-        raise PackageError('压缩包不能包含绝对路径或上级目录。')
-    for part in parts:
-        if part.endswith((' ', '.')) or re.fullmatch('(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\..*)?', part):
-            raise PackageError('压缩包包含系统保留文件名。')
-        if any((ord(char) < 32 or char in '<>"|?*' for char in part)):
-            raise PackageError('压缩包包含无效文件名。')
-    if any((p.casefold() in EXCLUDED or p.casefold().startswith('.env.') for p in parts)):
-        raise PackageError('请移除 .git、.venv、缓存、身份文件和本地 .env 配置后上传。')
-    return '/'.join((unicodedata.normalize('NFC', p) for p in parts))
-
-def _unpack(blob, code, entry='', archive_layout='auto'):
-    bound = limits()
-    if len(blob) > bound['upload_bytes']:
-        raise PackageError('任务包超过上传大小限制。', 413)
-    try:
-        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-            entries = archive.infolist()
-            if len(entries) > bound['files'] * 2 or sum((e.file_size for e in entries)) > bound['expanded_bytes']:
-                raise PackageError('解压大小或文件数超过限制。', 413)
-            files = []
-            seen = set()
-            for member in entries:
-                name = _path(member.filename)
-                key = name.casefold()
-                mode = member.external_attr >> 16
-                if member.flag_bits & 1 or stat.S_ISLNK(mode) or stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR):
-                    raise PackageError('压缩包不能包含加密文件、符号链接或特殊文件。')
-                if key in seen:
-                    raise PackageError('压缩包包含重复文件路径。')
-                seen.add(key)
-                if not member.is_dir():
-                    files.append((member, name))
-            if not files or len(files) > bound['files']:
-                raise PackageError('任务包为空或文件数超过限制。')
-            prefix = files[0][1].split('/')[0]
-            common_wrapper = all(('/' in name and name.split('/')[0] == prefix for _, name in files))
-            if archive_layout == 'strip' and (not common_wrapper):
-                raise PackageError('移除外层目录需要全部文件位于同一个外层目录中。')
-            names = {name for _, name in files}
-            strip = archive_layout == 'strip' or (archive_layout == 'auto' and common_wrapper and (entry not in names) and (prefix + '/__init__.py' not in names))
-            total = 0
-            for entry, name in files:
-                name = name.split('/', 1)[1] if strip else name
-                destination = code / name
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(entry) as source, destination.open('xb') as output:
-                    while (chunk := source.read(65536)):
-                        total += len(chunk)
-                        if total > bound['expanded_bytes']:
-                            raise PackageError('解压大小超过限制。', 413)
-                        output.write(chunk)
-    except PackageError:
-        raise
-    except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as exc:
-        raise PackageError('无法读取 ZIP，可能损坏或存在文件与目录冲突。') from exc
-
-def _manifest(code):
-    result = []
-    total = 0
-    for path in sorted(code.rglob('*')):
-        if path.is_symlink():
-            raise PackageError('任务代码不能包含符号链接。')
-        if not path.is_file():
-            continue
-        size = path.stat().st_size
-        total += size
-        if len(result) >= limits()['files'] or total > limits()['expanded_bytes']:
-            raise PackageError('文件数或大小超过限制。')
-        if path.suffix == '.py' and size > 2 * 1024 ** 2:
-            raise PackageError('单个 Python 文件不能超过 2 MiB。')
-        digest = hashlib.sha256()
-        with path.open('rb') as stream:
-            while (chunk := stream.read(1024 * 1024)):
-                digest.update(chunk)
-        if path.suffix == '.py':
-            try:
-                ast.parse(path.read_bytes(), filename=str(path.relative_to(code)))
-            except (SyntaxError, ValueError) as exc:
-                raise PackageError('Python 语法检查失败：' + str(exc)) from exc
-        result.append({'path': path.relative_to(code).as_posix(), 'size': size, 'sha256': digest.hexdigest()})
-    if not result or len(result) > limits()['files'] or sum((item['size'] for item in result)) > limits()['expanded_bytes']:
-        raise PackageError('文件数或大小超过限制。')
-    return result
-
-def _requirements(code):
-    from app.bootstrap.task_dependencies import parse_requirements
-    path = code / 'requirements.txt'
-    if not path.exists():
-        if any(code.rglob('requirements.txt')):
-            raise PackageError('检测到子目录 requirements.txt，请将本任务依赖合并到任务包根目录。')
-        return []
-    if path.stat().st_size > 65536:
-        raise PackageError('requirements.txt 太大。')
-    try:
-        content = path.read_text(encoding='utf-8-sig')
-    except UnicodeError as exc:
-        raise PackageError('requirements.txt 必须使用 UTF-8。') from exc
-    try:
-        return parse_requirements(content)
-    except ValueError as exc:
-        raise PackageError(str(exc)) from exc
-
-def _dependency_plan(data, code, *, sdk=None):
-    from app.bootstrap.task_dependencies import inspect
-    try:
-        data['dependency_report'] = inspect(code, data['main_file'], sdk=sdk)
-    except ValueError as exc:
-        raise PackageError(str(exc)) from exc
-    source = data.get('requirements_source')
-    if source != 'manual':
-        source = 'file' if (code / 'requirements.txt').exists() else 'auto'
-        data['requirements'] = _requirements(code) if source == 'file' else data['dependency_report']['requirements']
-    data['requirements_source'] = source
-
-def _checksum(manifest):
-    return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
-
-def _entry(manifest, selected=''):
-    candidates = [f['path'] for f in manifest if f['path'].endswith('.py')]
-    if not candidates:
-        raise PackageError('任务包中至少需要一个 Python 入口文件。')
-    entry = selected or ('main.py' if 'main.py' in candidates else candidates[0] if len(candidates) == 1 else '')
-    if entry and entry not in candidates:
-        raise PackageError('所选 Python 入口不在任务包中。')
-    return entry
-
-def _create(record, blob=None, source=None, entry='', actor='admin', note='', archive_layout='auto'):
-    """在临时目录校验代码并建立新版本；不原地覆盖已发布版本的代码或环境。"""
-    if archive_layout not in ('auto', 'preserve', 'strip'):
-        raise PackageError('请选择有效的目录处理方式。')
-    version = uuid.uuid4().hex
-    destination = release_dir(record['pid'], version)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = Path(tempfile.mkdtemp(prefix='.upload-', dir=destination.parent))
-    try:
-        code = temporary / 'code'
-        code.mkdir()
-        if source is not None:
-            count = total = 0
-
-            def files():
-                for directory, children, names in os.walk(source, followlinks=False):
-                    children[:] = [name for name in children if name.casefold() not in EXCLUDED and (not name.casefold().startswith('.env.'))]
-                    for name in children:
-                        if (Path(directory) / name).is_symlink():
-                            raise PackageError('现有任务包含符号链接目录，请先清理后导入。')
-                    for name in names:
-                        yield (Path(directory) / name)
-            for path in files():
-                relative = path.relative_to(source)
-                if any((p.casefold() in EXCLUDED or p.casefold().startswith('.env.') for p in relative.parts)):
-                    continue
-                _path(relative.as_posix())
-                if path.is_symlink():
-                    raise PackageError('现有任务包含符号链接，请先清理后导入。')
-                if not path.is_file():
-                    raise PackageError('现有任务包含特殊文件，请先清理后导入。')
-                if path.is_file():
-                    count += 1
-                    total += path.stat().st_size
-                    if count > limits()['files'] or total > limits()['expanded_bytes']:
-                        raise PackageError('现有任务超过大小限制。')
-                    output = code / relative
-                    output.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(path, output)
-        else:
-            _unpack(blob, code, entry, archive_layout)
-        manifest = _manifest(code)
-        from app.bootstrap.business_db_policy import enforce as enforce_database_access
-        try:
-            database_access = enforce_database_access(code)
-        except ValueError as exc:
-            raise PackageError(str(exc)) from exc
-        requirements = _requirements(code)
-        selected = _entry(manifest, entry)
-        data = {'pid': record['pid'], 'version': version, 'created_at': str(business_now()), 'actor': actor, 'note': str(note)[:1000], 'status': 'staged', 'message': '', 'main_file': selected, 'manifest': manifest, 'checksum': _checksum(manifest), 'requirements': requirements, 'base_version': record.get('active_version'), 'base_revision': record['revision'], 'archive_layout': archive_layout, 'database_access': database_access}
-        _dependency_plan(data, code)
-        # 目录就绪后才登记版本；登记失败仍清理这个新版本，不触碰旧版本目录。
-        temporary.rename(destination)
-        _write_release(data, insert=True)
-        return data
-    except Exception:
-        for path in (temporary, destination):
-            if path.exists():
-                path.resolve().relative_to(storage_root())
-                shutil.rmtree(path)
-        raise
 
 def stage(blob, fields, actor):
     from app.bootstrap.task_loader import discover_task_specs
@@ -382,8 +66,7 @@ def stage(blob, fields, actor):
                 data['base_revision'] = record['revision']
                 _write_release(data)
             except Exception:
-                with GaussDB() as db:
-                    db.execute_sql('DELETE FROM wfs_task_releases WHERE pid=? AND version=?', params=(data['pid'], data['version']))
+                version_registry.discard_candidate(data['pid'], data['version'])
                 raise
         return data
 
@@ -614,211 +297,28 @@ def _prepare_worker(pid, version, token):
                 _preparing.pop((pid, version), None)
         _slots.release()
 
-def publish(pid, version, revision, actor, rollback=False, reason='', expected_entry=None):
-    if not isinstance(reason, str) or len(reason) > 500:
-        raise PackageError('发布说明最多 500 字。')
-    from app.bootstrap.core import aps_start
-    from app.bootstrap.schedule_config import load_schedule
-    if not rollback:
-        from app.bootstrap.gitlab_tasks import validate_release
-        validate_release(release(pid, version))
-    from app.bootstrap.release_controls import enforce, recheck
-    from app.bootstrap import admission
-    receipt = enforce(release(pid, version))
-    with coordination.configuration_lock:
-        record, data = (task(pid), release(pid, version))
-        if record['revision'] != revision or record.get('deleted_at') or record.get('pending'):
-            raise PackageError('任务状态已变化，请刷新后重新发布。', 409)
-        if data['status'] not in ('ready', 'applied'):
-            raise PackageError('此版本还未通过环境检查。', 409)
-        if rollback and (not data.get('published_at')):
-            raise PackageError('只能回滚到曾成功发布过的版本。', 409)
-        if not rollback and data.get('base_version') != record.get('active_version'):
-            raise PackageError('预览后当前版本发生变化，请重新上传以核对差异，或选择已发布版本回滚。', 409)
-        if record.get('active_version') == version:
-            with admission.lock:
-                recheck(receipt)
-            return record
-        selected = effective_entry(data)
-        if ((receipt.get('require_trial') and receipt['trial_entry'] != selected)
-                or (expected_entry is not None and expected_entry != selected)):
-            raise PackageError('调度入口已变化，请刷新预览后重新确认。', 409)
-        if selected not in {f['path'] for f in data['manifest'] if f['path'].endswith('.py')}:
-            raise PackageError('任务包缺少当前调度配置使用的入口文件，请保留入口后重新上传。', 409)
-        root = release_dir(pid, version)
-        if not rollback:
-            from app.bootstrap.business_db_policy import enforce as enforce_database_access
-            try:
-                data['database_access'] = enforce_database_access(root / 'code')
-            except ValueError as exc:
-                raise PackageError(str(exc)) from exc
-        if data.get('shared_sdk_sha256') and (not data.get('shared_sdk_package')):
-            from app.bootstrap.shared_sdk import verify
-            if not verify(root, data['shared_sdk_sha256']):
-                raise PackageError('公共 SDK 快照校验失败。', 409)
-        if _checksum(_manifest(root / 'code')) != data['checksum'] or not (root / data['python']).is_file():
-            raise PackageError('版本文件或环境校验失败，请重新准备或上传。', 409)
-        # 数据库指针和内存调度器无法共享事务：先持久化 previous/pending，
-        # 再请调度器确认。确认前进程中断时，启动恢复根据意图回到旧版本。
-        previous = {**record}
-        record['pending'] = {'previous': previous, 'version': version, 'actor': actor}
-        record['active_version'] = version
-        if data.get('git_source'):
-            record['git_source'] = data['git_source']
-            record['task_name'] = data.get('task_name') or record['task_name']
-            record['git_defaults'] = dict(main_file=data['main_file'], task_name=record['task_name'])
-            record.update(group_name=data['git_source']['group_name'], folder_name=data['git_source']['folder_name'])
-        elif record.get('git_source'):
-            record['git_source'] = {**record['git_source'], 'sha': '', 'fingerprint': ''}
-        # Keep files stable under the configuration lock during verification.
-        # Take the admission lock only when the validated release is committed.
-        with admission.lock:
-            recheck(receipt)
-            record = _write_task(record, expected=revision)
-            try:
-                aps_start(task_pid=pid, action='refresh')
-                # 只有调度器刷新成功才能清除 pending，清除结果随后也必须持久化。
-                record.pop('pending', None)
-                record['last_published_at'] = str(business_now())
-                record['last_published_by'] = actor
-                if not previous.get('active_version'):
-                    record['generate_initial_description'] = True
-                data.update(status='applied', message='调度器已确认此版本。', published_at=record['last_published_at'], published_by=actor, publish_reason=reason.strip())
-                try:
-                    data['schedule_snapshot'] = load_schedule(pid)
-                except ValueError:
-                    data['schedule_snapshot'] = None
-                _write_release(data)
-                record = _write_task(record, expected=record['revision'])
-            except Exception as exc:
-                _write_task(previous, expected=record['revision'])
-                try:
-                    if previous.get('active_version'):
-                        aps_start(task_pid=pid, action='refresh')
-                    else:
-                        from app.extensions import scheduler
-                        if scheduler.get_job(pid):
-                            scheduler.remove_job(pid)
-                except Exception:
-                    logger.exception('old package scheduler restoration failed %s', pid)
-                data.update(status='ready', message='激活失败，已恢复上一版本；请检查配置后重试。')
-                _write_release(data)
-                raise PackageError('发布失败，上一版本仍保留：' + str(exc), 409) from exc
-        return record
 
-def recycle(pid, revision, actor, restore=False):
-    from app.bootstrap.schedule_config import disable_saved_schedule_for_recycle
-    from app.extensions import scheduler
-    with coordination.configuration_lock:
-        record = task(pid)
-        if record['revision'] != revision or record.get('pending'):
-            raise PackageError('任务状态已变化，请刷新重试。', 409)
-        if bool(record.get('deleted_at')) != bool(restore):
-            raise PackageError('任务已删除或已恢复，请刷新。', 409)
-        if not restore:
-            disable_saved_schedule_for_recycle(pid, actor=actor)
-            if scheduler.get_job(pid):
-                scheduler.remove_job(pid)
-            record.update(deleted_at=str(business_now()), deleted_by=actor)
-        else:
-            disable_saved_schedule_for_recycle(pid, actor=actor)
-            if scheduler.get_job(pid):
-                scheduler.remove_job(pid)
-            record.update(deleted_at=None, restored_by=actor)
-        record = _write_task(record, expected=revision)
-        return record
+def publish(pid, version, revision, actor, rollback=False, reason='', expected_entry=None):
+    from app.bootstrap.core import aps_start
+    from app.bootstrap.gitlab_tasks import validate_release
+
+    return release_coordinator.publish(
+        pid, version, revision, actor, rollback=rollback, reason=reason, expected_entry=expected_entry,
+        validate_source=validate_release, refresh=aps_start,
+    )
+
+
+def _is_preparing(pid, version):
+    with _prepare_lock:
+        return (pid, version) in _preparing
+
 
 def recover():
-    """Run only on scheduler bootstrap, never from API reads."""
-    for pid, record in registry().items():
-        if record.get('pending'):
-            intent = record['pending']
-            _write_task(intent['previous'], expected=record['revision'])
-            data = release(pid, intent['version'])
-            data.update(status='ready', message='上次发布中断，已恢复之前版本，请重新确认发布。')
-            _write_release(data)
-        with GaussDB() as db:
-            rows = db.execute_query_sql('SELECT payload FROM wfs_task_releases WHERE pid=?', params=(pid,))
-        for row in rows:
-            data = json.loads(row[0])
-            with _prepare_lock:
-                active = (pid, data['version']) in _preparing
-            if data['status'] == 'preparing' and (not active):
-                data = release(pid, data['version'])
-                if data['status'] == 'preparing':
-                    data.update(status='failed', message='服务重启中断了依赖准备，可重新检查。')
-                    _write_release(data)
+    release_coordinator.recover(is_preparing=_is_preparing)
 
-def discovery(records_by_pid=None, *, defer_entry=False):
-    """只发现注册表中的已激活版本，草稿和准备中的版本不会进入调度列表。"""
-    from app.bootstrap.task_loader import _record_maps, load_task_spec
-    # One lease for the three read phases. Release it before touching the filesystem.
-    with GaussDB() as db:
-        if records_by_pid is None:
-            records_by_pid = _record_maps(db)
-        managed = _registry(db)
-        active = [(pid, r['active_version']) for pid, r in managed.items()
-                  if r.get('active_version') and not r.get('deleted_at')]
-        releases = _release_records(db, active)
-    storage = storage_root()
-    result = []
-    for pid, record in managed.items():
-        if record.get('deleted_at') or not record.get('active_version'):
-            continue
-        data = releases.get((pid, record['active_version']))
-        if data is None:
-            raise RuntimeError('Active task release is missing: ' + pid)
-        root = _release_dir(storage, pid, data['version'], catalog=True)
-        code = root / 'code'
-        spec = load_task_spec(
-            record['group_name'], record['folder_name'], code, records_by_pid, pid_override=pid,
-            main_file=data['main_file'], task_name=record['task_name'], defer_entry=defer_entry,
-            main_file_options=[item['path'] for item in data['manifest'] if item['path'].endswith('.py')],
-        )
-        if spec['main_file_error'] and not spec['error']:
-            spec['error'] = spec['main_file_error']
-        spec.update(managed=True, task_release=data['version'], package_sha256=data['checksum'],
-                    task_description=record.get('task_description'),
-                    initial_description_pending=bool(record.get('generate_initial_description') and not record.get('pending')),
-                    python_executable=str(root / data['python']), python_source='任务版本独立环境')
-        result.append(spec)
-    return result
 
 def overview(pid=None, *, before=None):
-    if before and (not pid or not VERSION.fullmatch(before)):
-        raise PackageError('无效的版本分页标识。')
-    query = """SELECT t.revision, t.payload, c.task_name
-               FROM wfs_package_tasks t LEFT JOIN wfs_task_config c ON c.pid=t.pid"""
-    with GaussDB() as db:
-        rows = db.execute_query_sql(query + (' WHERE t.pid=?' if pid else ''), params=(pid,) if pid else None)
-        tasks = []
-        for revision, payload, configured_name in rows:
-            record = json.loads(payload)
-            record['revision'] = int(revision)
-            record['task_name'] = configured_name or record['task_name']
-            tasks.append(record)
-        if not pid:
-            return {'tasks': tasks, 'limits': limits()}
-        if not tasks:
-            raise PackageError('任务尚未纳入版本管理。', 404)
-        # The immutable version is the cursor. Resolve its timestamp on the server
-        # so ties and the database's timestamp precision survive the round trip.
-        sql = 'SELECT payload FROM wfs_task_releases WHERE pid=?'
-        params = (pid,)
-        if before:
-            anchor = db.execute_query_sql('SELECT created_at FROM wfs_task_releases WHERE pid=? AND version=?',
-                                          params=(pid, before))
-            if not anchor:
-                raise PackageError('分页起点已失效，请刷新版本列表。', 409)
-            created = anchor[0][0]
-            sql += ' AND (created_at < ? OR (created_at = ? AND version < ?))'
-            params += (created, created, before)
-        rows = db.execute_query_sql(sql + ' ORDER BY created_at DESC, version DESC LIMIT 51', params=params)
-    versions = [json.loads(row[0]) for row in rows[:50]]
-    for data in versions:
-        data['file_count'] = len(data.pop('manifest', []))
-    return {'task': tasks[0], 'versions': versions, 'limits': limits(),
-            'next_cursor': versions[-1]['version'] if len(rows) > 50 else None}
+    return {**version_registry.overview(pid, before=before), 'limits': limits()}
 
 
 def _execution_impact(pid):

@@ -99,7 +99,7 @@ def prepare_launch(task: TaskInvocation, current, policy, limits, run_id):
     provenance = current['code_version']
     env = os.environ.copy()
     if provenance.get('task_release'):
-        from app.bootstrap.task_packages import storage_root
+        from app.bootstrap.release_files import storage_root
         root = storage_root().resolve()
         task_root = root.joinpath(*entry.relative_to(root).parts[:4])
         env['PYTHONDONTWRITEBYTECODE'] = '1'

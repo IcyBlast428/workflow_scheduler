@@ -301,7 +301,7 @@ def scan(config, previous=None):
                     items.append(item)
         task_baselines = {item['pid']: item for item in config['tasks']}
         from app.bootstrap.gitlab_tasks import project_key
-        from app.bootstrap.task_packages import registry
+        from app.bootstrap.version_registry import registry
         for record in registry().values():
             source = record.get('git_source') or {}
             if not record.get('deleted_at') and source.get('project_key') == project_key(config):

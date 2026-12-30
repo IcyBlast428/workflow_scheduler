@@ -79,7 +79,7 @@ class RegistrationTests(unittest.TestCase):
             for pid in (managed, 'removed', 'current'):
                 db.execute_sql('INSERT INTO wfs_job_stats(pid,task_name,failed_times) VALUES(?,?,3)', params=(pid, pid))
             with (patch.object(schedule_sync, 'GaussDB', return_value=nullcontext(db)) as connect,
-                  patch('app.bootstrap.task_packages.registry', side_effect=AssertionError('extra connection'))):
+                  patch('app.bootstrap.version_registry.registry', side_effect=AssertionError('extra connection'))):
                 schedule_sync._sync_job_stats([('current', 'team', 'job', 'New name', 'true')], prune_missing=True)
             connect.assert_called_once_with()
             rows = db.execute_query_sql('SELECT pid,task_name,failed_times FROM wfs_job_stats ORDER BY pid')

@@ -83,7 +83,7 @@ class ResilienceTests(unittest.TestCase):
 
     def test_restart_scanner_and_ordinary_dispatch_execute_one_bounded_backfill(self):
         from app.extensions import scheduler
-        from app.bootstrap import task_packages
+        from app.bootstrap import release_files, version_registry
         import sys
         self.configure(idempotent=True, missed_policy='latest')
         downtime.save({self.pid:self.plan})
@@ -103,8 +103,8 @@ class ResilienceTests(unittest.TestCase):
         release = dict(pid=self.pid, version=self.spec['task_release'], status='applied', main_file='main.py',
                        manifest=[{'path': 'main.py'}], python=sys.executable)
         with (patch.object(task_loader, 'get_task_spec',return_value=self.spec),
-              patch.object(task_packages,'release',return_value=release),
-              patch.object(task_packages,'release_dir',return_value=self.root),
+              patch.object(version_registry,'release',return_value=release),
+              patch.object(release_files,'release_dir',return_value=self.root),
               patch.object(scheduler,'add_job') as add):
             queue.dispatch()
             job=add.call_args.kwargs

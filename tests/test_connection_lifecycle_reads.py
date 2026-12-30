@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import test_local_integration
-from app.bootstrap import admission, connection_lifecycle as lifecycle, task_packages
+from app.bootstrap import admission, connection_lifecycle as lifecycle, version_registry
 
 
 class ConnectionLifecycleReadTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class ConnectionLifecycleReadTests(unittest.TestCase):
                     'deleted': {'task_name': '已删除', 'deleted_at': '2026-11-15'}}
         profiles = {'platform': {}, 'reports': {}, 'reports-test': {}, 'shared': {}}
         with patch.object(lifecycle, 'discover_task_specs', return_value=specs) as discover, \
-                patch.object(task_packages, 'registry', return_value=registry), \
+                patch.object(version_registry, 'registry', return_value=registry), \
                 patch.object(lifecycle.settings, 'profiles', return_value=profiles), \
                 patch.object(admission, 'store', wraps=admission.store) as reads:
             summary = {item['id']: item for item in lifecycle.summary()}
@@ -50,7 +50,7 @@ class ConnectionLifecycleReadTests(unittest.TestCase):
             db.replace('settings', ('key', 'payload'), ('connections:task-a', json.dumps({'mode': 'restricted', 'connections': []})))
             db.replace('settings', ('key', 'payload'), ('task:task-a', '{}'))
         with patch.object(lifecycle, 'discover_task_specs', return_value=specs), \
-                patch.object(task_packages, 'registry', return_value=registry):
+                patch.object(version_registry, 'registry', return_value=registry):
             self.assertEqual(lifecycle.usage('reports'), [])
             self.assertEqual([item['pid'] for item in lifecycle.usage('shared')], ['unpublished'])
 

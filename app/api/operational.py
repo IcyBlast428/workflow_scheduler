@@ -21,7 +21,7 @@ def conflict(exc):
     return (error_msg(str(exc)), 409)
 
 def _active_task():
-    from app.bootstrap.task_packages import task
+    from app.bootstrap.version_registry import task
     pid = request.args.get('pid', '')
     record = task(pid)
     if record.get('deleted_at'):
@@ -80,7 +80,7 @@ def execution_requests():
     kind = form.get('kind')
     context = dict(form.get('context') or {})
     from app.bootstrap.release_controls import effective_entry
-    from app.bootstrap.task_packages import release
+    from app.bootstrap.version_registry import release
     if kind == 'trial':
         version = context.get('version')
         data = release(pid, version)

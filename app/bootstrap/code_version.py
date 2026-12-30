@@ -37,7 +37,7 @@ def execution_version(entry, python_executable=''):
                 requirements.append((name,hashlib.sha256(lock.read_bytes()).hexdigest()))
     task_version = {}
     entry_label = path.name
-    from app.bootstrap.task_packages import storage_root
+    from app.bootstrap.release_files import storage_root
     try:
         relative = path.relative_to(storage_root())
         if len(relative.parts) >= 5 and relative.parts[1] == 'releases' and relative.parts[3] == 'code':

@@ -262,12 +262,13 @@ def quick_lookup_evidence(kind, form):
     return None
 
 
-def _file_lines(packages, pid, release, manifest, name):
+def _file_lines(pid, release, manifest, name):
     if name not in manifest:
         return []
     if manifest[name].get('size', 0) > 64 * 1024:
         raise ValueError()
-    root = packages.release_dir(pid, release['version']) / 'code'
+    from app.bootstrap.release_files import release_dir
+    root = release_dir(pid, release['version']) / 'code'
     path = (root / name).resolve()
     if root.is_symlink() or not path.is_relative_to(root.resolve()) or not path.is_file():
         raise ValueError()
@@ -279,13 +280,14 @@ def _file_lines(packages, pid, release, manifest, name):
 
 
 def _release(form):
-    from app.bootstrap import task_packages as packages
+    from app.bootstrap import version_registry
+    from app.shared.errors import PackageError
     pid, version = form['pid'], form['version']
     try:
-        active = packages.task(pid).get('active_version')
-        selected = packages.release(pid, version)
-        current = packages.release(pid, active) if active else {}
-    except packages.PackageError as exc:
+        active = version_registry.task(pid).get('active_version')
+        selected = version_registry.release(pid, version)
+        current = version_registry.release(pid, active) if active else {}
+    except PackageError as exc:
         raise EvidenceError(str(exc), exc.status) from exc
     before = {f['path']: f for f in current.get('manifest', [])}
     after = {f['path']: f for f in selected['manifest']}
@@ -299,8 +301,8 @@ def _release(form):
     for name in eligible[:4]:
         summary = '新增' if name not in before else '删除' if name not in after else '修改'
         try:
-            old = _file_lines(packages, pid, current, before, name)
-            new = _file_lines(packages, pid, selected, after, name)
+            old = _file_lines(pid, current, before, name)
+            new = _file_lines(pid, selected, after, name)
             diff = difflib.unified_diff(old, new, n=1, lineterm='')
             chunk = []
             size = 0

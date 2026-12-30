@@ -38,7 +38,7 @@ def scheduled_invocation(pid, spec, context):
 def release_invocation(pid, data, context):
     """Resolve only a verified member of the pinned version, never the active version."""
     from app.bootstrap.task_loader import resolve_main_file
-    from app.bootstrap.task_packages import release_dir
+    from app.bootstrap.release_files import release_dir
     if (data.get('pid', pid) != pid or data['version'] != context['version']
             or data['status'] not in ('ready', 'applied')):
         raise ValueError('指定任务版本尚未检查通过。')
@@ -81,7 +81,8 @@ def release_invocation(pid, data, context):
 def historical_invocation(pid, context):
     """Resolve the frozen invocation of a replay request queued before its retirement."""
     from app.bootstrap.task_loader import resolve_main_file
-    from app.bootstrap.task_packages import release, release_dir
+    from app.bootstrap.release_files import release_dir
+    from app.bootstrap.version_registry import release
     version = context['version']
     data = release(pid, version)
     root = release_dir(pid, version)
@@ -102,7 +103,7 @@ def historical_invocation(pid, context):
 def _base_spec(pid, context):
     """Return the spec and any already-read trial release. Never replace a pinned entry."""
     if context.get('replay_of'):
-        from app.bootstrap.task_packages import task
+        from app.bootstrap.version_registry import task
         record = task(pid)
         if record.get('deleted_at') or record.get('pending'):
             raise ValueError('任务已删除或正在发布，请稍后核对。')
@@ -113,12 +114,12 @@ def _base_spec(pid, context):
                     main_file_path=entry, python_executable=python, error=None, main_file_error='')
         return spec, None
     if context.get('source') == 'trial' and context.get('version'):
-        from app.bootstrap import task_packages
-        record = task_packages.task(pid)
-        candidate = task_packages.release(pid, context['version'])
+        from app.bootstrap import release_files, version_registry
+        record = version_registry.task(pid)
+        candidate = version_registry.release(pid, context['version'])
         if record.get('deleted_at') or record.get('pending'):
             raise ValueError('任务已删除或正在发布，请稍后核对。')
-        root = task_packages.release_dir(pid, candidate['version'])
+        root = release_files.release_dir(pid, candidate['version'])
         spec = task_loader.load_task_spec(record['group_name'], record['folder_name'], root / 'code',
                                           pid_override=pid, main_file=candidate['main_file'], defer_entry=True)
         spec.update(pid=pid, task_name=record['task_name'], timeout_seconds=600)
@@ -168,7 +169,7 @@ def resolve_invocation(pid, context):
     if (replay or source in ('backfill', 'retry')) and not policy['idempotent']:
         raise ValueError('任务未声明可安全重复执行。')
     if context.get('version') and not replay:
-        from app.bootstrap.task_packages import release
+        from app.bootstrap.version_registry import release
         data = candidate if source == 'trial' else release(pid, context['version'])
         spec = {**spec, **release_invocation(pid, data, context)}
 

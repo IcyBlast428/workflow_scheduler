@@ -108,7 +108,7 @@ class InvocationResolverTests(unittest.TestCase):
         self.assertEqual(result.run_fields['request_id'], 'fixed')
 
     def test_revision_and_idempotency_are_checked_before_release_lookup(self):
-        with patch.object(task_packages, 'release') as lookup:
+        with patch('app.bootstrap.version_registry.release') as lookup:
             with self.assertRaises(errors.PlanCancelled):
                 invocation_resolver.resolve_invocation('task', dict(source='scheduled', schedule_revision=3, version='old'))
             for source in ('retry', 'backfill'):

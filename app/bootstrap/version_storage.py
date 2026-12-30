@@ -4,7 +4,8 @@ import os
 import time
 from pathlib import Path
 from app.bootstrap.database import GaussDB
-from app.bootstrap.task_packages import registry, release_dir
+from app.bootstrap.release_files import release_dir
+from app.bootstrap.version_registry import registry
 
 
 def snapshot(keep=20, full_references=None, scan_seconds=3, max_entries=100000):

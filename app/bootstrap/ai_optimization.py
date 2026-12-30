@@ -49,7 +49,7 @@ def _allowed_path(path):
 def _inventory(spec):
     """Published tasks have an immutable, already size-limited manifest. Loose tasks use the safe browser."""
     if spec.get('managed'):
-        from app.bootstrap.task_packages import release
+        from app.bootstrap.version_registry import release
         try:
             manifest = release(spec['pid'], spec['task_release'])['manifest']
         except PackageError as exc:

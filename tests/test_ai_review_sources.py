@@ -100,8 +100,8 @@ class ReviewSourceTests(unittest.TestCase):
         self.write('main.py', 'from_current_tree = True\n')
         published = {'manifest': [{'path':'main.py', 'size':10, 'sha256':'0'*64}]}
         self.spec.update(managed=True)
-        with patch('app.bootstrap.task_packages.release', return_value=published), \
-                patch('app.bootstrap.task_packages.storage_root', return_value=self.task.parent.parent):
+        with patch('app.bootstrap.version_registry.release', return_value=published), \
+                patch('app.bootstrap.release_files.storage_root', return_value=self.task.parent.parent):
             meta, *blocks = review.sources(self.spec)
         self.assertFalse(blocks)
         self.assertEqual(meta['coverage']['files'][0]['status'], 'skipped')

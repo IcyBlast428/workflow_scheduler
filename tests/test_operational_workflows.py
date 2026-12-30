@@ -307,14 +307,15 @@ class OperationalTests(unittest.TestCase):
 
     def test_policy_change_while_hashing_release_blocks_activation(self):
         data = self.ready(self.new())
-        manifest = packages._manifest
+        from app.bootstrap import release_files
+        manifest = release_files.manifest
 
         def change_policy(code):
             current = policy.load('release')
             policy.save('release', '', {**current, 'require_trial': True}, 'admin')
             return manifest(code)
 
-        with patch.object(packages, '_manifest', side_effect=change_policy):
+        with patch.object(release_files, 'manifest', side_effect=change_policy):
             with self.assertRaisesRegex(packages.PackageError, '发布策略已变化'):
                 self.activate(data)
         self.assertFalse(packages.task(data['pid'])['active_version'])

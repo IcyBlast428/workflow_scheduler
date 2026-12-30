@@ -60,7 +60,7 @@ class SchedulerLockOrderTests(unittest.TestCase):
         policy = {'max_wait_seconds': 60, 'stagger_seconds': 0, 'parameters': {}}
         with (
             patch.object(execution_requests, 'load', return_value=policy),
-            patch('app.bootstrap.task_packages.storage_root', return_value=Path.cwd()),
+            patch('app.bootstrap.release_files.storage_root', return_value=Path.cwd()),
             patch.object(admission, 'store', return_value=nullcontext(db)),
             ThreadPoolExecutor(max_workers=1) as pool,
         ):

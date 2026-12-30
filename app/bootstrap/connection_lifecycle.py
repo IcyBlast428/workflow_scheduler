@@ -8,7 +8,7 @@ from app.settings import AUTH_ADMIN_USERNAME
 def _usage_index():
     """Build fresh references once per request, without per-task policy queries."""
     result = {}
-    from app.bootstrap.task_packages import registry
+    from app.bootstrap.version_registry import registry
     specs = {spec['pid']: spec for spec in discover_task_specs()}
     for pid, record in registry().items():
         if not record.get('deleted_at'):

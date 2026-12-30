@@ -89,7 +89,7 @@ def save(pid, form, actor, remote_base=None):
     return _put('ddl:' + pid, form.get('revision'), dict(content=content, base=old['base'] if remote_base is None else remote_base, note=note.strip()), actor)
 
 def remote(pid):
-    from app.bootstrap.task_packages import task
+    from app.bootstrap.version_registry import task
     record = task(pid)
     source = record.get('git_source') or {}
     config = git.configuration()

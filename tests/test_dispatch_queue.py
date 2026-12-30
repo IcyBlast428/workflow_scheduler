@@ -121,7 +121,7 @@ class QueueTests(unittest.TestCase):
         real = core.call_task_once
         def start(pid, **kwargs):
             return real(pid, **kwargs) if pid == 'one' else 'run-' + pid
-        with (patch('app.bootstrap.task_packages.release_records', side_effect=release_slot) as releases,
+        with (patch('app.bootstrap.version_registry.release_records', side_effect=release_slot) as releases,
               patch.object(core, 'call_task_once', side_effect=start)):
             queue.dispatch(sweep=False)
         releases.assert_called_once_with([('two', version), ('three', version)])
@@ -135,8 +135,8 @@ class QueueTests(unittest.TestCase):
                                          manifest=[{'path': 'main.py'}],
                                          status='failed' if pid == 'bad' else 'applied')
                     for pid in ('second', 'third', 'bad')}
-        with (patch('app.bootstrap.task_packages.release_records', return_value=releases),
-              patch('app.bootstrap.task_packages.release', side_effect=lambda pid, ver: releases[pid, ver]),
+        with (patch('app.bootstrap.version_registry.release_records', return_value=releases),
+              patch('app.bootstrap.version_registry.release', side_effect=lambda pid, ver: releases[pid, ver]),
               patch.object(queue, '_claim', wraps=queue._claim) as claims):
             queue.dispatch(sweep=False)
         self.assertEqual([call.args[2] for call in claims.call_args_list], ['first', 'bad'])

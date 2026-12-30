@@ -316,7 +316,7 @@ class GitLabTaskTests(unittest.TestCase):
 
     def test_registration_conflict_discards_only_the_new_candidate(self):
         self.connect()
-        with patch.object(packages,'_write_task',side_effect=packages.PackageError('conflict',409)):
+        with patch.object(tasks.version_registry,'write_task',side_effect=packages.PackageError('conflict',409)):
             with self.assertRaises(packages.PackageError):
                 tasks.stage(self.candidate()['id'],'admin')
         self.assertNotIn(self.pid,packages.registry())

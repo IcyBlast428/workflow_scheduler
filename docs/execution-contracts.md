@@ -48,6 +48,29 @@
 3. 以新版正常启动，核对原请求只执行一次，沿用旧版入口、SDK 和截止时间。确认遗留执行记为中断，未确认请求没有新建执行。
 4. 刷新同一任务并再次提交相同计划时间，重启新版。核对调度器中该任务与监听器都只有一个，原执行编号不变，历史不重复，运行名额全部释放。确认一次性计划按原时间执行一次，重启后不再注册，回收站中的任务统计保持不变。
 
+## 版本注册表与发布协调
+
+`task_packages` 保留发布、回滚、回收、恢复、查询与依赖准备的原调用入口。读取当前任务、历史版本或队列快照的后台模块直接使用 `version_registry`。读取操作不触发发布恢复或调度变更。
+
+| 模块 | 负责的工作 |
+| --- | --- |
+| `release_files` | 校验版本路径、符号链接、Windows 长路径和代码清单摘要。 |
+| `release_builder` | 在独立目录创建候选版本，检查代码、入口和依赖，登记候选版本。 |
+| `version_registry` | 读取任务与版本，按修订号比较后写入，原子保存发布结果。描述单独编辑时保留最新内容。 |
+| `release_coordinator` | 校验发布条件，写入发布意图，等待调度器确认，处理回退与重启恢复。 |
+| `task_loader` 和 `task_cache` | 在同一数据库连接中批量读取计划与有效版本，释放连接后解析文件。注册表写入结束后清理缓存。 |
+
+### 发布与恢复的顺序
+
+1. 在配置锁外核对 GitLab 来源、发布窗口和试运行证据。回滚沿用原有策略，仅允许已发布版本。
+2. 持有配置锁后重新读取任务和候选版本，检查修订号、基准版本、生效入口、SDK、代码摘要和解释器。取得准入锁后再次核对策略与时间窗口。
+3. 先持久化 `pending.previous`、`pending.version` 和目标版本指针。提交事务、归还连接，随后刷新目标任务。注册阶段可以读到候选版本，其他配置变更与新提交仍受原锁保护。
+4. 调度器确认后，用同一个数据库事务保存版本发布记录、更新任务修订号并清除 `pending`。收到提交异常时，核对任务和版本两条记录，避免撤销已提交的结果。
+5. 发布失败时按修订号恢复旧指针和候选状态，然后恢复旧调度。首次发布失败时移除临时作业。回滚失败不覆盖历史版本原有的成功记录。发现修订冲突时不覆盖后续变更。
+6. 启动时在独占锁内处理未完成的发布，再进行首次任务发现。此时不直接触发任务。准备中的版本只在确认没有对应的本地准备工作时标记为中断失败。
+
+保持已有表结构、任务修订号、发布目录、SDK 校验值、调度入口与队列快照格式。升级演练应在旧服务完成临时调度注册后、写入最终确认前中断旧进程。新版启动后核对旧版本已恢复，重新发布候选，并验证先前排队的请求使用原版本和原截止时间。最后发布一个新版候选，执行、回滚、再启动并用旧版读取版本历史。
+
 ## HTTP 调用约定
 
 管理界面发送 `X-WFS-Error-Contract: 1`。Web 层向调度控制服务转发时透传该请求头。原先用 HTTP 200 表示部分业务错误的任务接口，针对旧客户端保留原状态。客户端可以继续读取 `status`、`code`、`message` 和 `data`。支持新约定的失败响应还包含 `error_code` 和 `http_status`。
@@ -86,6 +109,7 @@
 ```text
 python -m unittest discover -s tests -p test_architecture.py
 python -m unittest discover -s tests -p test_shared_rules.py
+python scripts/test_backend.py test_release_coordination test_task_packages test_task_spec_index test_gitlab_tasks test_operational_workflows
 python scripts/test_backend.py test_runtime_boundaries test_scheduler_lock_order test_dispatch_queue test_scheduler_resilience
 python scripts/test_backend.py test_scheduler_boundaries test_execution_recovery_efficiency test_maintenance_resilience test_scheduler_stability
 python scripts/test_backend.py test_dispatch_spec test_execution_handoff test_runtime_integrity test_error_contract test_admission_scopes test_scale

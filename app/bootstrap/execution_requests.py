@@ -197,7 +197,7 @@ def _newer_dispatch(db, pid, planned):
 
 
 def _persist_scheduled(item, *, recovering):
-    from app.bootstrap.task_packages import storage_root
+    from app.bootstrap.release_files import storage_root
     from pathlib import Path
     args, limits = item['args'], item['limits']
     invocation = TaskInvocation.from_args(args)
@@ -375,9 +375,9 @@ def _group_prefix(rows, group):
 
 def _verified_prefix(batch):
     """Recheck the same configuration and pinned version as actual dispatch."""
-    from app.bootstrap import task_loader, task_packages
+    from app.bootstrap import task_loader, version_registry
     pairs = [(pid, ctx['version']) for _, pid, ctx, _ in batch if ctx.get('version')]
-    releases = task_packages.release_records(pairs)
+    releases = version_registry.release_records(pairs)
     for key, pid, context, expiry in batch:
         spec = task_loader.get_task_spec(pid)
         if not spec or spec.get('error') or spec.get('main_file_error'):

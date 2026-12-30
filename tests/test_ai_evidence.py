@@ -119,9 +119,9 @@ class EvidenceTests(unittest.TestCase):
             for version, code in [('a' * 32, 'write_old()'), (RUN, 'write_new()')]:
                 (root / version / 'code').mkdir(parents=True)
                 (root / version / 'code/main.py').write_text(code + '\npassword = "do-not-send"', encoding='utf-8')
-            with patch('app.bootstrap.task_packages.task', return_value={'active_version': 'a' * 32}), \
-                    patch('app.bootstrap.task_packages.release', side_effect=release), \
-                    patch('app.bootstrap.task_packages.release_dir', side_effect=lambda pid, v: root / v):
+            with patch('app.bootstrap.version_registry.task', return_value={'active_version': 'a' * 32}), \
+                    patch('app.bootstrap.version_registry.release', side_effect=release), \
+                    patch('app.bootstrap.release_files.release_dir', side_effect=lambda pid, v: root / v):
                 rows = ai.build_evidence('release', {'pid': 'task', 'version': RUN}, ADMIN)
         self.assertIn('write_new', rows[1]['text'])
         self.assertEqual(rows[1]['path'], 'main.py')

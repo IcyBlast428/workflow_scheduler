@@ -11,6 +11,11 @@ from app.extensions import scheduler
 logger = logging.getLogger(__name__)
 
 
+def remove_schedule(pid):
+    """Remove a single registration under the configuration lock."""
+    scheduler_registration.remove_job(scheduler, pid)
+
+
 def _sync_job_stats(job_list, *, prune_missing):
     with GaussDB() as db:
         existing = {row[0] for row in db.execute_query_sql('SELECT pid FROM wfs_job_stats')}

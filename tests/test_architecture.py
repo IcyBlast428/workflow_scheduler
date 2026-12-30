@@ -43,11 +43,9 @@ def reciprocal_pairs(graph):
 KNOWN_PAIRS = {
     ('app.api.operations', 'app.api.task.views'),
     ('app.bootstrap.gitlab_tasks', 'app.bootstrap.gitlab_updates'),
-    ('app.bootstrap.gitlab_tasks', 'app.bootstrap.task_packages'),
     ('app.bootstrap.gitlab_updates', 'app.bootstrap.gitlab_webhook'),
     ('app.bootstrap.nacos_config', 'app.common.nacos'),
     ('app.bootstrap.permissions', 'app.bootstrap.task_access'),
-    ('app.bootstrap.task_loader', 'app.bootstrap.task_packages'),
 }
 
 
@@ -108,3 +106,19 @@ class ArchitectureTests(unittest.TestCase):
             'app.extensions', 'app.bootstrap.operations', 'app.bootstrap.execution',
             'app.bootstrap.execution_requests', 'app.bootstrap.task_packages',
         }))
+
+    def test_registry_and_release_coordination_are_independent_of_package_workflows(self):
+        blocked = {'app.bootstrap.task_packages', 'app.bootstrap.gitlab_tasks', 'app.bootstrap.core',
+                   'app.bootstrap.operations', 'app.extensions'}
+        for name in ('version_registry', 'release_coordinator', 'release_builder', 'release_files',
+                     'task_loader', 'invocation_resolver', 'execution_requests'):
+            targets = self.graph['app.bootstrap.' + name]
+            self.assertNotIn('app.bootstrap.task_packages', targets, name)
+            if name in ('version_registry', 'release_coordinator', 'release_builder', 'release_files'):
+                self.assertFalse(targets & blocked, name)
+        registry = self.graph['app.bootstrap.version_registry']
+        self.assertFalse(registry & {
+            'app.bootstrap.task_loader', 'app.bootstrap.release_coordinator', 'app.bootstrap.release_builder',
+            'app.bootstrap.schedule_sync', 'app.bootstrap.admission', 'app.bootstrap.release_controls',
+        })
+        self.assertNotIn('app.bootstrap.database', self.graph['app.bootstrap.release_coordinator'])

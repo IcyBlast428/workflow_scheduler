@@ -2,11 +2,11 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-import threading
 import time
 import copy
 
 from app.bootstrap.global_vars import TASK_DIR
+from app.bootstrap.task_cache import catalogs as _cache, invalidate_task_cache, lock as _cache_lock
 
 
 VALID_TRIGGERS = {'interval', 'date', 'cron', 'window'}
@@ -257,15 +257,6 @@ class _TaskCatalog:
             self.complete = True
 
 
-_cache = {}
-_cache_lock = threading.RLock()
-
-
-def invalidate_task_cache():
-    with _cache_lock:
-        _cache.clear()
-
-
 def _task_catalog(task_root, max_age, revision=None, *, pid=None):
     """Share registry, configuration and version checks. Resolve only requested entries."""
     task_root = TASK_DIR if task_root is None else task_root
@@ -296,8 +287,39 @@ def get_task_spec(pid, task_root=None, *, max_age=3):
     return copy.deepcopy(spec) if spec is not None else None
 
 
+def discovery(records_by_pid=None, *, defer_entry=False):
+    """只发现注册表中的已激活版本，草稿和准备中的版本不会进入调度列表。"""
+    from app.bootstrap import release_files, version_registry
+    from app.bootstrap.database import GaussDB
+    # One lease for the three read phases. Release it before touching the filesystem.
+    with GaussDB() as db:
+        if records_by_pid is None:
+            records_by_pid = _record_maps(db)
+        managed, releases = version_registry.active_releases(db)
+    storage = release_files.storage_root()
+    result = []
+    for pid, record in managed.items():
+        data = releases.get((pid, record['active_version']))
+        if data is None:
+            raise RuntimeError('Active task release is missing: ' + pid)
+        root = release_files.checked_release_dir(storage, pid, data['version'], catalog=True)
+        code = root / 'code'
+        spec = load_task_spec(
+            record['group_name'], record['folder_name'], code, records_by_pid, pid_override=pid,
+            main_file=data['main_file'], task_name=record['task_name'], defer_entry=defer_entry,
+            main_file_options=[item['path'] for item in data['manifest'] if item['path'].endswith('.py')],
+        )
+        if spec['main_file_error'] and not spec['error']:
+            spec['error'] = spec['main_file_error']
+        spec.update(managed=True, task_release=data['version'], package_sha256=data['checksum'],
+                    task_description=record.get('task_description'),
+                    initial_description_pending=bool(record.get('generate_initial_description') and not record.get('pending')),
+                    python_executable=str(root / data['python']), python_source='任务版本独立环境')
+        result.append(spec)
+    return result
+
+
 def _discover_task_specs(task_root=TASK_DIR):
-    from app.bootstrap.task_packages import discovery
     # 调度依据版本注册表，不把工作区任意新目录视为已发布任务。
     return discovery(defer_entry=True)
 

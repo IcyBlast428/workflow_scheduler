@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import uuid
 from app.bootstrap import coordination
-from app.bootstrap import admission, task_packages as packages
+from app.bootstrap import admission, release_files, version_registry
 from app.bootstrap.timebase import business_now
 from app.bootstrap.version_storage import snapshot
 
@@ -46,18 +46,18 @@ def execute(form,actor,full_references=None,scan_seconds=3):
             raise RuntimeError('清理预览已变化或确认文字不匹配。')
         if len(current['candidates'])>100: raise ValueError('单次最多清理 100 个版本。')
         result=[]
-        quarantine=packages.storage_root()/'.cleanup-quarantine'/uuid.uuid4().hex
+        quarantine=release_files.storage_root()/'.cleanup-quarantine'/uuid.uuid4().hex
         quarantine.mkdir(parents=True)
         for item in current['candidates']:
             pid,version=item['pid'],item['version']
-            data=packages.release(pid,version)
-            root=packages.release_dir(pid,version)
+            data=version_registry.release(pid,version)
+            root=release_files.release_dir(pid,version)
             _no_links(root)
             destination=quarantine/(pid+'-'+version)
             os.replace(root,destination)
             try:
                 data.update(status='cleaned',cleaned_at=str(business_now()),cleaned_by=actor,manifest=[],python='',message='未引用版本已清理；审计元数据保留。')
-                packages._write_release(data)
+                version_registry.write_release(data)
             except BaseException:
                 os.replace(destination,root)
                 raise

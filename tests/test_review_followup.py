@@ -8,7 +8,7 @@ import zipfile
 from flask import Flask, g
 from app.api import operations
 from app.api.task import views
-from app.bootstrap import execution_requests, task_packages, task_schema
+from app.bootstrap import execution_requests, release_files, task_packages, task_schema, version_registry
 
 
 class ReviewFollowupTests(unittest.TestCase):
@@ -24,8 +24,8 @@ class ReviewFollowupTests(unittest.TestCase):
             python.touch()
             context = {'version': version, 'entry': entry.name,
                        'entry_sha256': hashlib.sha256(entry_bytes).hexdigest()}
-            with patch.object(task_packages, 'release_dir', return_value=root), \
-                    patch.object(task_packages, 'release', return_value={
+            with patch.object(release_files, 'release_dir', return_value=root), \
+                    patch.object(version_registry, 'release', return_value={
                         'status': 'applied', 'main_file': 'main.py', 'python': 'python'}):
                 self.assertEqual(execution_requests.historical_invocation('report', context), (entry.resolve(), python))
                 entry.write_bytes(b"print('changed')\n")
