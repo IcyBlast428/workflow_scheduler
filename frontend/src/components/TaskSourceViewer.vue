@@ -54,6 +54,7 @@
   </section>
 </template>
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { api } from '../api';
 import { copyText } from '../clipboard';
@@ -63,7 +64,8 @@ import { lineLocation, priorityName } from '../codeReview';
 const props = defineProps({ pid: { type: String, required: true }, review: Object });
 const entries = ref([]), directory = ref(''), selected = ref(''), source = ref(null), loading = ref(false), error = ref('');
 const hasMore = ref(false), truncated = ref(false), nextOffset = ref(0);
-const search = ref(''), matchIndex = ref(0), page = ref(1), copied = ref(false), wrap = ref(false);
+const search = ref(''), matchIndex = ref(0), page = ref(1), copied = ref(false);
+const wrap = useViewPreference('source.wrap', false);
 const codeView = ref(null);
 const expandedLine = ref(0), locationIssue = ref('');
 const PAGE_SIZE = 200;

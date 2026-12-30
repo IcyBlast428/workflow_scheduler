@@ -22,7 +22,7 @@ const updates = Array.from({length:100}, (_, i) => ({
   target:'main', pid:tasks[i].pid, base:'a'.repeat(40), head:sha, tasks:[tasks[i].pid],
   categories:['task'], commits:[], files:i === 99 ? [] : files, incomplete:i === 99,
 }));
-async function load(page, { delay = false } = {}) {
+async function load(page, { delay = false, connected = true } = {}) {
   const reads = [], saves = [];
   let release;
   const pending = new Promise(resolve => { release = resolve; });
@@ -31,6 +31,11 @@ async function load(page, { delay = false } = {}) {
   const configuration = { enabled:true, url:'https://gitlab.example.com', project:'data/finance', target:'main',
     task_roots:['app/jobs'], shared_paths:['app/common'], interval:300, token_set:true,
     tasks:tasks.map(({pid, path}) => ({pid, path, commit:sha})) };
+  if (!connected) {
+    Object.assign(configuration, {enabled:false, url:'', project:'', tasks:[], token_set:false});
+    Object.assign(changes, {enabled:false, items:[]});
+    Object.assign(state, {enabled:false, count:0, items:[], checked_at:null});
+  }
   const routes = {
     '/api/user/info': { name:'admin', roles:['admin'], csrf_token:'mock-token' },
     '/api/user/health': { status:'ok' }, '/api/user/ready': { ready:true },
@@ -55,11 +60,80 @@ async function load(page, { delay = false } = {}) {
     return reply(routes[pathname] || {});
   });
   await page.goto('/#gitlab');
-  await expect(page.locator('.gitlab-task-row')).toHaveCount(10);
+  await expect(page.locator('.gitlab-task-row')).toHaveCount(connected ? 10 : 0);
   return {reads, saves, changes, release};
 }
 const noOverflow = async page => expect(await page.evaluate(() =>
   document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
+async function expectSettingsAtBottom(page) {
+  const bar = page.locator('.gitlab-settings summary');
+  await expect(bar).toBeInViewport({ratio:1});
+  const geometry = await bar.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const intro = document.querySelector('.gitlab-intro').getBoundingClientRect();
+    const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--page-padding'));
+    return [innerHeight - rect.bottom - gap, rect.left - intro.left, rect.right - intro.right];
+  });
+  for (const offset of geometry) expect(Math.abs(offset)).toBeLessThan(1);
+}
+
+test('GitLab setup opens from the bottom of a short page and keeps unsaved edits when dismissed', async ({page}) => {
+  await load(page, {connected:false});
+  const settings = page.locator('.gitlab-settings');
+  const bar = settings.locator('summary');
+  const url = settings.getByLabel('GitLab 地址');
+  await expectSettingsAtBottom(page);
+  await page.getByRole('button',{name:'配置 GitLab',exact:true}).click();
+  await expect(url).toBeFocused();
+  await expectSettingsAtBottom(page);
+  await url.fill('https://project.example.com');
+  await url.press('Escape');
+  await expect(bar).toBeFocused();
+  await expect(bar).toContainText('有未保存的修改');
+  await expect(url).toBeHidden();
+  await bar.press('Enter');
+  await expect(url).toHaveValue('https://project.example.com');
+  await page.locator('.page-title').click();
+  await expect(url).toBeHidden();
+  await expectSettingsAtBottom(page);
+});
+
+test('GitLab settings rise above the review without moving it and scroll independently', async ({page}) => {
+  await load(page);
+  const settings = page.locator('.gitlab-settings');
+  const bar = settings.locator('summary');
+  const form = settings.locator('form');
+  const reviewPosition = () => page.locator('.gitlab-review-layout').evaluate(el =>
+    [scrollY, el.getBoundingClientRect().top, document.documentElement.scrollHeight]);
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({width, height:width === 320 ? 568 : 844});
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expectSettingsAtBottom(page);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expectSettingsAtBottom(page);
+    const before = await reviewPosition();
+    expect(before[0]).toBeGreaterThan(0);
+    await bar.click();
+    await expect(form).toBeVisible();
+    await form.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+    await expectSettingsAtBottom(page);
+    const bounds = await form.boundingBox();
+    expect(bounds.y).toBeGreaterThan(0);
+    expect(bounds.y + bounds.height).toBeCloseTo((await bar.boundingBox()).y, 0);
+    expect(await form.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    })).toBe(true);
+    await settings.locator('.gitlab-binding').last().getByLabel('当前已发布提交').focus();
+    await expect(settings.getByRole('button',{name:'保存 GitLab 设置'})).toBeInViewport({ratio:1});
+    expect(await settings.locator('.settings-fields').evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    await noOverflow(page);
+    await bar.click();
+    await expect(form).toBeHidden();
+    expect(await reviewPosition()).toEqual(before);
+  }
+});
 
 test('a hundred task changes can be paged, searched and filtered by risk on desktop and mobile', async ({page}) => {
   await page.setViewportSize({width:1440,height:980});

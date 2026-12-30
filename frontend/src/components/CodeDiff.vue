@@ -23,12 +23,14 @@
   </div>
 </template>
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, ref, watch } from 'vue';
 import { parseDiff } from '../codeDiff.js';
 
 const props = defineProps({ text: { type: String, required: true }, plain: Boolean, label: { type: String, default: '文件差异' } });
-const viewer = ref(null), wrap = ref(false), active = ref(-1), page = ref(0);
+const viewer = ref(null), active = ref(-1), page = ref(0);
+const wrap = useViewPreference('diff.wrap', false);
 const model = computed(() => parseDiff(props.text, props.plain));
 const pageSize = 400;
 const offset = computed(() => page.value * pageSize);

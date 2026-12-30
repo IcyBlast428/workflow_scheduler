@@ -350,6 +350,9 @@ test('detail tabs retain code state and slow refresh keeps content and geometry'
   expect(feedback.y - toolbarBefore.y - toolbarBefore.height).toBeLessThan(12);
   releaseDetail();
   await expect(dialog.getByRole('button',{name:'刷新详情',exact:true})).toBeEnabled();
+  await page.reload();
+  await expect(dialog.getByLabel('自动换行')).toBeChecked();
+  await expect(dialog.getByLabel('搜索文件内容')).toHaveValue('');
 });
 
 test('source highlighting retains multi-line strings across pages and escapes HTML', async ({page}) => {

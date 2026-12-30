@@ -17,7 +17,7 @@
     <p v-if="report.totals.expired" class="hint">已有计划超过启动期限，可检查持续积压、任务耗时和允许等待时间。</p>
     <p v-if="peakMinutes" class="hint">{{ peakMinutes }} 个已结束的分钟内，计划数超出{{ adaptive ? '自适应最快档' : '当前启动间隔' }}允许的次数。可结合积压与延迟检查错峰安排和并发名额。</p>
     <p v-if="report.incomplete" class="hint">部分进程采样缺失，统计可能偏低。</p>
-    <details>
+    <details :open="minutesOpen" @toggle="minutesOpen = $event.currentTarget.open">
       <summary>逐分钟统计 · 近 {{ report.minutes }} 分钟 · {{ report.observed_minutes }} 分钟收到采样</summary>
       <p class="hint">按计划时刻统计已登记的自动计划，启动与过期按实际发生时刻统计。启动延迟包含错峰和排队。当前分钟仍在累计。</p>
       <div class="table-wrap"><table><thead><tr><th>时间（UTC+8）</th><th v-for="metric in counters" :key="metric.key">{{ metric.label }}</th><th>启动延迟 P95</th></tr></thead>
@@ -29,7 +29,9 @@
 </template>
 
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import { computed } from 'vue';
+const minutesOpen = useViewPreference('queue.minutes', false);
 const props = defineProps({ report: { type: Object, required: true } });
 const counters = [{key: 'planned', label: '计划数'}, {key: 'started', label: '实际启动'}, {key: 'expired', label: '过期数'}];
 const hasData = computed(() => props.report.observed_minutes > 0 || Object.values(props.report.totals).some(count => count > 0));

@@ -9,11 +9,11 @@ function fixture() {
   }));
 }
 
-async function openTrend(page, trend) {
+async function openTrend(page, trend, cpu_timeline = {}) {
   const success = data => ({ json: { code: 20000, data } });
   await page.route('**/api/taskinfo/dashboard*', route => route.fulfill(success({
     summary: { total: 3, running: 2, paused: 1, stopped: 0, invalid: 0, pending: 0, failed_jobs: 1 },
-    cpu_timeline: {},
+    cpu_timeline,
     insights: { trend },
   })));
   await page.route('**/api/taskinfo/taskLogs*', route => route.fulfill(success({ data: [], total: 0 })));
@@ -129,6 +129,72 @@ test('daily trends keep gaps, expose the success rate and open a full business d
   expect(new URL((await request).url()).searchParams.getAll('datetimeval[]')).toEqual([
     '2026-12-31 00:00:00', '2026-12-31 23:59:59.999999',
   ]);
+});
+
+test('trend toggle stays at the same right edge in both states across screen sizes', async ({ page }) => {
+  const panel = await openTrend(page, fixture());
+  const toggle = panel.locator('.fold-chart'), range = panel.locator('.range');
+  for (const width of [1440, 810, 390, 320]) {
+    await page.setViewportSize({ width, height: 960 });
+    await toggle.scrollIntoViewIfNeeded();
+    const head = await panel.locator('.chart-head').boundingBox();
+    const before = await toggle.boundingBox();
+    const times = await range.boundingBox();
+    expect(before.x + before.width).toBeCloseTo(head.x + head.width, 0);
+    expect(times.y).toBeCloseTo(before.y, 0);
+    expect(times.x + times.width).toBeLessThan(before.x);
+    expect(times.x).toBeGreaterThanOrEqual(head.x - 1);
+    if (width === 1440 || width === 320) {
+      await panel.locator('.chart-head').screenshot({ path: 'test-results/trend-controls-' + width + '.png', animations: 'disabled' });
+    }
+    await toggle.click();
+    await expect(range).toBeHidden();
+    await expect(toggle).toHaveText('展开趋势');
+    expect(await toggle.boundingBox()).toEqual(before);
+    await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2);
+    await expect(range).toBeVisible();
+    await expect(toggle).toHaveText('收起趋势');
+    expect(await toggle.boundingBox()).toEqual(before);
+  }
+});
+
+test('dashboard restores both tabs, chart options and surges without querying a hidden daily trend', async ({ page }) => {
+  const samples = fixture().slice(-5).map(({ hour }, i) => ({ time: hour, cpu: 10 * i, memory: 10 }));
+  const surges = samples.slice(1).map((sample, i) => ({
+    ...sample, metric: 'cpu', from: samples[i].time, before: samples[i].cpu, after: sample.cpu,
+  }));
+  const panel = await openTrend(page, fixture(), { samples, surges });
+  const reads = [];
+  await page.route('**/api/taskinfo/dashboard?trend_days=*', route => {
+    const days = Number(new URL(route.request().url()).searchParams.get('trend_days'));
+    reads.push(days);
+    const trend = Array.from({ length: days }, (_, i) => ({
+      hour: '2026-12-' + String(i + 1).padStart(2, '0') + ' 00:00:00', success: 1, failed: 0, other: 0,
+    }));
+    return route.fulfill({ json: { code: 20000, data: { days, trend } } });
+  });
+  const tab = name => page.getByRole('button', { name, exact: true });
+  await tab('即将执行').click();
+  await tab('7 天').click();
+  await expect(panel.locator('.trend-hour')).toHaveCount(7);
+  await panel.locator('.rate-key').click();
+  await tab('收起趋势').click();
+  await page.reload();
+  await expect(tab('展开趋势')).toBeVisible();
+  await expect(tab('即将执行')).toHaveAttribute('aria-pressed', 'true');
+  await tab('资源使用').click();
+  await page.locator('.surge-toggle').click();
+  await page.reload();
+  await expect(tab('资源使用')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.surge-choice')).toHaveCount(4);
+  await tab('执行趋势').click();
+  await expect(tab('展开趋势')).toBeVisible();
+  expect(reads).toEqual([7]);
+  await tab('展开趋势').click();
+  await expect(tab('7 天')).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel.locator('.trend-hour')).toHaveCount(7);
+  await expect(panel.locator('.rate-key')).toHaveAttribute('aria-pressed', 'false');
+  expect(reads).toEqual([7, 7]);
 });
 
 test('a failed daily read leaves hourly history available', async ({page}) => {

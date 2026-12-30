@@ -1,5 +1,5 @@
 <template>
-  <section class="surface-card dashboard-insights" :aria-label="current.label" @focusin="chosen = tab">
+  <section class="surface-card dashboard-insights" :aria-label="current.label" @focusin="pinned = tab">
     <header>
       <div class="dashboard-tabs" role="group" aria-label="任务信息">
         <button v-for="item in tabs" :key="item.id" type="button" :aria-pressed="tab === item.id"
@@ -109,6 +109,7 @@
 </template>
 
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import { computed, ref } from 'vue';
 import ActionIcon from './ActionIcon.vue';
 import DashboardSummary from './DashboardSummary.vue';
@@ -131,8 +132,9 @@ const tabs = [
   { id: 'upcoming', label: '即将执行' }, { id: 'counts', label: '任务概况' },
 ];
 // Keep the selected tab stable during background refreshes.
-const chosen = ref('');
-const tab = computed(() => chosen.value || (confirmedClear.value && !props.summary.invalid &&
+const pinned = ref('');
+const chosen = useViewPreference('dashboard.tasks', '', tabs.map(item => item.id));
+const tab = computed(() => chosen.value || pinned.value || (confirmedClear.value && !props.summary.invalid &&
   props.insights.recent?.length ? 'recent' : 'failures'));
 const current = computed(() => tabs.find(item => item.id === tab.value));
 

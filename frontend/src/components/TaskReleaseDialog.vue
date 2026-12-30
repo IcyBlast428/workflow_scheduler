@@ -250,6 +250,7 @@
   </ModalShell>
 </template>
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import { computed, ref, watch, nextTick, onBeforeUnmount, defineAsyncComponent } from 'vue';
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
 import { api } from '../api';
@@ -290,7 +291,8 @@ const showCurrentLink = computed(() => !props.embedded && record.value?.active_v
   !matchingVersions.value.slice(0, versionLimit.value).some(item => item.version === record.value.active_version));
 watch(versionQuery, () => { versionLimit.value = 24; });
 const isDiff = ref(false), diffError = ref(''), staleFile = ref(false);
-const fileQuery = ref(''), fileLimit = ref(60), changedOnly = ref(true);
+const fileQuery = ref(''), fileLimit = ref(60);
+const changedOnly = useViewPreference('release.changedOnly', true);
 const fileLabels = { added:'新增', modified:'修改', deleted:'删除' };
 const counts = computed(() => Object.fromEntries(Object.keys(fileLabels).map(kind =>
   [kind, (preview.value?.changes || []).filter(file => file.kind === kind).length])));

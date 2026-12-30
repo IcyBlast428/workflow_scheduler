@@ -62,6 +62,7 @@
   </TaskQuickFilters>
 </template>
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue';
 import TaskQuickFilters from './TaskQuickFilters.vue';
@@ -76,7 +77,7 @@ const emit = defineEmits(['filter', 'search', 'reset', 'restore-list', 'favorite
 const statuses = { '': '全部状态', active: '有活动实例', failed: '最近结果异常', streak: '连续失败', paused: '已暂停', invalid: '配置异常', enabled: '调度已启用' };
 const fields = { taskname: '名称', tag: '标签', status: '状态', taskid: 'ID', taskgroup: '分组', owner: '负责人' };
 const nameInput = ref(null);
-const advancedOpen = ref(false);
+const advancedOpen = useViewPreference('tasks.advanced', false);
 const advancedCount = computed(() => {
   const { taskid, taskgroup, owner, tag } = props.tasks.params;
   return [taskid, taskgroup, owner, props.narrow && tag].filter(Boolean).length;

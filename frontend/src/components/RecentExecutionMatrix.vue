@@ -145,18 +145,24 @@ const props = defineProps({ active: Boolean, userKey: { type: String, default: '
 const emit = defineEmits(['task', 'record', 'history']);
 const data = shallowRef(null), pending = shallowRef(null), selected = shallowRef(null);
 const loading = ref(false), error = ref(''), hovering = ref(false), focused = ref(false);
-const category = ref(''), search = ref(''), failuresOnly = ref(false);
+const search = ref(''), failuresOnly = ref(false);
 const scroll = ref(null), tooltip = ref(null), refreshButton = ref(null);
 const limits = [10, 25];
 const preferenceKey = () => `wfs:recent-results:v1:${props.userKey || 'anonymous'}`;
-function savedLimit() {
+function savedPreferences() {
   const value = readPreference(preferenceKey(), {});
-  return limits.includes(value?.limit) ? value.limit : 10;
+  return {
+    limit: limits.includes(value.limit) ? value.limit : 10,
+    horizontal: value.horizontal === true,
+    order: ['group', 'failures', 'streak', 'rate'].includes(value.order) ? value.order : 'group',
+    category: typeof value.category === 'string' ? value.category : '',
+  };
 }
-const limit = ref(savedLimit());
+const initial = savedPreferences();
+const limit = ref(initial.limit), horizontal = ref(initial.horizontal);
+const order = ref(initial.order), category = ref(initial.category);
 const directions = [{ name: '纵向', rows: false }, { name: '横向', rows: true }];
-const savedRows = () => readPreference(preferenceKey(), {})?.horizontal === true;
-const horizontal = ref(savedRows()), axis = ref(0), hideSuccess = ref(false), order = ref('group');
+const axis = ref(0), hideSuccess = ref(false);
 const sortLabel = computed(() => ({failures: '失败次数从多到少', streak: '连续失败从多到少', rate: '成功率从低到高'})[order.value]);
 function metric(task) {
   const stats = view.value.metrics.get(task.pid);
@@ -412,8 +418,10 @@ async function load(silent = true, replace = false) {
     if (alive && id === requestId) inFlight = loading.value = false;
   }
 }
-watch([limit, horizontal], () => {
-  writePreference(preferenceKey(), { limit: limit.value, horizontal: horizontal.value });
+watch([limit, horizontal, order, category], () => {
+  writePreference(preferenceKey(), {
+    limit: limit.value, horizontal: horizontal.value, order: order.value, category: category.value,
+  });
 });
 watch(limit, () => {
   pending.value = null;
@@ -425,9 +433,11 @@ watch(() => props.userKey, () => {
   data.value = pending.value = selected.value = null;
   error.value = '';
   clearFilters();
-  order.value = 'group';
-  horizontal.value = savedRows();
-  if (limit.value !== savedLimit()) limit.value = savedLimit();
+  const saved = savedPreferences();
+  order.value = saved.order;
+  category.value = saved.category;
+  horizontal.value = saved.horizontal;
+  if (limit.value !== saved.limit) limit.value = saved.limit;
   else if (props.active) load(false, true);
 }, { flush: 'sync' });
 function refresh(event) {

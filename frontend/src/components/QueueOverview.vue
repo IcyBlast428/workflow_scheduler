@@ -60,7 +60,8 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue';
+import { useViewPreference } from '../composables/useViewPreference.js';
+import { computed } from 'vue';
 import ActionIcon from './ActionIcon.vue';
 import DispatchCapacity from './DispatchCapacity.vue';
 import { recentQueueStatuses } from '../investigationRoutes.js';
@@ -70,7 +71,7 @@ const props = defineProps({
   updatedAt: String, longest: String, observed: String,
 });
 defineEmits(['filter']);
-const open = ref(false);
+const open = useViewPreference('queue.capacity', false);
 const growth = computed(() => {
   const count = props.state.backlog?.growth_5m;
   return count == null ? '—' : count > 0 ? '+' + count : String(count);

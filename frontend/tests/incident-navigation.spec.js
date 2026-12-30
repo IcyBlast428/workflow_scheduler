@@ -148,6 +148,33 @@ test('100 platform events fit long names across widths and keep drafts independe
   expect(calls.faults).toEqual([]);
 });
 
+test('event presets follow the business day and exact investigation links leave them intact', async ({page}) => {
+  const calls = await workspace(page);
+  await page.clock.setFixedTime(new Date('2026-12-30T23:58:00+08:00'));
+  await page.goto('/#systemLogs');
+  const panel = page.locator('.events-workspace');
+  const size = panel.getByLabel('每页条数');
+  await size.selectOption('20');
+  await panel.getByRole('button', { name: '近 7 天', exact: true }).click();
+  await expect.poll(() => calls.events.at(-1)?.dates[0]).toBe('2026-12-24 00:00:00');
+  await page.clock.setFixedTime(new Date('2026-12-31T00:02:00+08:00'));
+  await page.reload();
+  await expect(size).toHaveValue('20');
+  await expect(panel.locator('#system-log-start')).toHaveValue('2026-12-25');
+  await expect(panel.locator('#system-log-end')).toHaveValue('2026-12-31');
+  await page.goto('/#systemLogs?taskid=' + pid + '&start=' + day + '&end=' + day + '&size=50');
+  await expect(size).toHaveValue('50');
+  await expect(panel.locator('#system-log-start')).toHaveValue(day);
+  await page.goto('/#systemLogs');
+  await expect(size).toHaveValue('20');
+  await expect(panel.locator('#system-log-start')).toHaveValue('2026-12-25');
+  await expect(panel.locator('#system-log-id')).toHaveValue('');
+  await panel.getByRole('button', { name: '全部日期' }).click();
+  await page.reload();
+  await expect(panel.locator('#system-log-start')).toHaveValue('');
+  expect(calls.faults).toEqual([]);
+});
+
 test('a late platform event response never replaces a newer search', async ({page}) => {
   const calls = await workspace(page);
   await page.goto('/#systemLogs');

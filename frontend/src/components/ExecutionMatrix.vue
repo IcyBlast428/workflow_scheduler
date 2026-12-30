@@ -131,6 +131,7 @@
 </template>
 
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import ActionIcon from './ActionIcon.vue';
 import { displayDateTime } from '../timebase';
 import { timelineView, heatmapRows, abnormalCount } from '../heatmapData.js';
@@ -147,9 +148,11 @@ const props = defineProps({userKey:{type:String,default:''},active:Boolean});
 defineEmits(['task', 'execution', 'logs']);
 const canvas = ref(null), sceneTip = ref(null), data = shallowRef(null);
 const date = ref(''), loading = ref(false), error = ref('');
-const selectedPid = ref(''), selectedKey = ref(''), focus = ref(false);
+const selectedPid = ref(''), selectedKey = ref('');
+const focus = useViewPreference('timeline.focus', false);
+const filtersOpen = useViewPreference('timeline.filters', false);
 const recordLimit=ref(200);
-const displayMode=ref(matrixViewMode()),filtersOpen=ref(false);
+const displayMode=ref(matrixViewMode());
 const live=ref(true),category=ref(''),timeWindow=ref('day'),onlyAbnormal=ref(false);
 const preferenceKey=()=>`wfs:matrix:${props.userKey || 'anonymous'}`;
 let savedCamera;

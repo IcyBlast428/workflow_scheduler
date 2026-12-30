@@ -27,6 +27,7 @@ export function useLogWorkspace({
   markBackendHealthy,
   handleRequestFailure,
   syncRoute,
+  pageSize = 10,
 }) {
   let taskLogRequestSerial = 0;
   let requestedTaskQuery = null;
@@ -59,7 +60,7 @@ export function useLogWorkspace({
     params: {
       ...defaultFilters,
       currentPage: 1,
-      pagesize: 10,
+      pagesize: pageSize,
     },
   });
   function buildDateRange(params) {

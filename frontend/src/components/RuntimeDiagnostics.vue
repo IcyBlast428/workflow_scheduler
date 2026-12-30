@@ -9,7 +9,8 @@
     </div>
     <p class="diagnostic-note">失败率 =（失败 + 超时）÷（成功 + 失败 + 超时）。取消、中断、跳过、错过和未知结果单列，不计入分母；试运行不计入。统计截至 {{ health.to?.split('.')[0] || '—' }}，最多缓存 30 秒。</p>
     <div class="runtime-alerts"><span v-for="item in excluded" :key="item.name" class="tag info">{{ item.label }} {{ health.counts?.[item.name] || 0 }}</span></div>
-    <details class="disclosure"><summary>查看全部耗时与采样来源</summary><div class="disclosure-body">
+    <details class="disclosure" :open="detailsOpen" @toggle="detailsOpen = $event.currentTarget.open">
+      <summary>查看全部耗时与采样来源</summary><div class="disclosure-body">
       <p class="diagnostic-note">P95 表示 95% 的样本不超过该耗时。队列等待从请求创建到成功派发（含计划延后和重试退避）；启动延迟从计划时间或创建时间到进程启动，两者可能重叠，不能相加。</p>
       <div class="table-wrap"><table class="runtime-metrics"><thead><tr><th>操作</th><th>样本数</th><th>P50</th><th>P95</th><th>最大耗时</th></tr></thead><tbody><tr v-for="(metric,name) in metrics" :key="name"><td>{{ label(name) }}<small v-if="label(name)!==name" class="metric-key mono">{{ name }}</small></td><td>{{ metric.samples }}</td><td>{{ duration(metric.p50_ms) }}</td><td>{{ duration(metric.p95_ms) }}</td><td>{{ duration(metric.max_ms) }}</td></tr></tbody></table><p v-if="!Object.keys(metrics).length" class="table-empty-note">暂无采样；访问页面或运行任务后会逐步产生数据。</p></div>
       <p class="diagnostic-note">Web 与调度器通过共享数据目录汇总，其他进程约每 {{ performance.flush_seconds || 5 }} 秒写入一次；这里展示有界采样，不是完整历史监控。停机进程在窗口内的样本仍保留。</p>
@@ -18,7 +19,9 @@
   </section>
 </template>
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import {computed} from 'vue';
+const detailsOpen = useViewPreference('runtime.diagnostics', false);
 const props=defineProps({runtime:{type:Object,default:()=>({})}});
 const performance=computed(()=>props.runtime.performance || {});
 const metrics=computed(()=>performance.value.metrics || props.runtime.metrics || {});

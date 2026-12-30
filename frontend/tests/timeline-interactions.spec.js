@@ -49,6 +49,24 @@ async function expectMetrics(matrix, expected) {
   }
 }
 
+test('timeline restores mobile filters and 3D emphasis independently of the selected task', async ({page}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const matrix = await openTimeline(page, () => ({ records: [] }));
+  const toggle = matrix.locator('.matrix-filter-toggle');
+  const mode = matrix.getByLabel('矩阵视图', { exact: true });
+  const task = matrix.getByLabel('选择任务', { exact: true });
+  const emphasis = matrix.getByLabel('突出所选任务');
+  await toggle.click();
+  await mode.selectOption('3d');
+  await task.selectOption('ledger');
+  await emphasis.check();
+  await page.reload();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(mode).toHaveValue('3d');
+  await task.selectOption('orders');
+  await expect(emphasis).toBeChecked();
+});
+
 test('hourly anomalies, representative records and navigation follow the current filters', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   const matrix = await openTimeline(page, date => ({

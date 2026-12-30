@@ -8,6 +8,11 @@ body,
   min-height: 100%;
 }
 
+/* Keep the dashboard's right edge in place when folding removes the scrollbar. */
+html:has(.dashboard-page) {
+  scrollbar-gutter: stable;
+}
+
 body {
   margin: 0;
   color: var(--ink);

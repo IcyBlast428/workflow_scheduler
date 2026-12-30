@@ -153,6 +153,25 @@ test('drafts follow their version, rollback is confirmed and a failed refresh ne
   expect(actions).toEqual([{ action: 'rollback', pid, version: previous, revision: 5, reason: '恢复结账流程' }]);
 });
 
+test('release review keeps only display choices after reopening the candidate', async ({ page }) => {
+  const { dialog, preview, button, actions } = await openHistory(page);
+  const changed = preview.getByLabel('仅显示变更文件');
+  const query = preview.getByRole('searchbox', { name: '筛选发布文件' });
+  await changed.uncheck();
+  await query.fill('main.py');
+  await button('修改 main.py').click();
+  await button('自动换行').click();
+  await page.reload();
+  await dialog.locator('.version-list li').filter({hasText:'candidate-owner'}).getByRole('button',{name:'查看版本'}).click();
+  await expect(changed).not.toBeChecked();
+  await expect(query).toHaveValue('');
+  await expect(preview.locator('.release-code pre')).toHaveCount(0);
+  await query.fill('main.py');
+  await button('修改 main.py').click();
+  await expect(button('自动换行')).toHaveAttribute('aria-pressed', 'true');
+  expect(actions).toEqual([]);
+});
+
 test('file review clears stale text, retries safely and rejects a changed comparison baseline on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 730 });
   const { dialog, preview, button, actions } = await openHistory(page);

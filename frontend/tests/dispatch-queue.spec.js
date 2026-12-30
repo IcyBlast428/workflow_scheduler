@@ -43,11 +43,17 @@ test('queue shows scheduler capacity, minute totals and missing measurements', a
   Object.assign(report.limits, {interval_mode:'adaptive', adaptive_min_ms:250,
     max_active:10, interval_reason:'主机负载偏高'});
   await page.reload();
-  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(rows.nth(1)).toBeVisible();
   await expect(panel).toContainText('自适应间隔 1000 ms');
   await expect(panel).toContainText('最短间隔 250 ms · 主机负载偏高');
   await expect(panel).not.toContainText('1 个已结束的分钟');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await toggle.click();
+  await expect(panel).toBeHidden();
+  await page.reload();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(panel).toBeHidden();
 });
 
 test('queue settings save, validate, reload and fit a narrow viewport', async ({page}) => {

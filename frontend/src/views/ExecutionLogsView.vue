@@ -36,7 +36,7 @@
       </div>
       <p v-if="dateError" id="log-date-error" class="record-filter-note date-error" role="alert">{{ dateError }}</p>
       <div class="record-options">
-        <details class="record-advanced" :open="advancedApplied">
+        <details class="record-advanced" :open="advancedOpen ?? advancedApplied" @toggle="rememberOpen">
           <summary ref="more">
             <span>更多筛选</span>
             <small v-if="advancedDraft" class="draft-note">有修改</small>
@@ -91,6 +91,7 @@
 </template>
 
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import ActionIcon from '../components/ActionIcon.vue';
 import { computed, nextTick, ref } from 'vue';
 import LogTable from '../components/LogTable.vue';
@@ -108,6 +109,12 @@ const scopes = { online: '近期记录', archive: '归档记录', all: '近期�
 const more = ref(null);
 const changed = key => props.taskLogs.draft[key] !== props.taskLogs.params[key];
 const advancedApplied = computed(() => Boolean(props.taskLogs.params.taskid || props.taskLogs.params.scope !== 'online'));
+const advancedOpen = useViewPreference('logs.advanced', null);
+function rememberOpen(event) {
+  const { open } = event.currentTarget;
+  // A scoped link may open these fields without changing the user's preference.
+  if (open !== (advancedOpen.value ?? advancedApplied.value)) advancedOpen.value = open;
+}
 const advancedDraft = computed(() => changed('taskid') || changed('scope'));
 const matrixRangeText = computed(() => props.matrixLogRange.map(value => displayDateTime(value)).join(' 至 '));
 const chips = computed(() => {

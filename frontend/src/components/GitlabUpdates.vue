@@ -31,7 +31,6 @@
       </div>
       <p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p>
       <p v-if="settingsError" class="inline-alert danger" role="alert">{{ settingsError }}</p>
-      <p v-if="message" class="inline-alert success" role="status">{{ message }}</p>
       <p v-if="state?.error" class="inline-alert danger" role="alert">{{ state.error }}<span v-if="state.count">（保留上次结果）</span></p>
       <details v-if="state?.warnings?.length" class="gitlab-warnings">
         <summary>检查提示（{{ state.warnings.length }}）</summary>
@@ -62,42 +61,6 @@
         </div>
         <button type="button" class="btn" @click="showSettings">配置 GitLab</button>
     </section>
-
-    <details v-if="canConfigure && settings" class="surface-card gitlab-settings" ref="settingsPanel"
-      @toggle="settingsOpen = $event.target.open">
-      <summary>GitLab 设置 <span>{{ settingsDirty ? '有未保存的修改' : '连接、目录与部署基线' }}</span></summary>
-      <form @submit.prevent="save">
-        <fieldset :disabled="saving">
-          <div class="gitlab-form-grid">
-            <label>GitLab 地址<input v-model.trim="form.url" class="input" type="url" required placeholder="https://gitlab.example.com" maxlength="1000"></label>
-            <label>项目 ID 或路径<input v-model.trim="form.project" class="input" required placeholder="group/project" maxlength="300"></label>
-            <label>目标分支<input v-model.trim="form.target" class="input" required maxlength="200"></label>
-            <label>检查间隔（秒）<input v-model.number="form.interval" class="input" type="number" min="60" max="3600" required></label>
-            <label>只读访问令牌<input v-model="form.token" class="input" type="password" autocomplete="new-password" maxlength="2048" :placeholder="settings.token_set ? '已保存，留空保留' : '私有项目需要 read_api 权限'"></label>
-            <label>HTTPS 内部 CA 路径（可选）<input v-model.trim="form.ca_bundle" class="input" maxlength="1024" placeholder="服务端可读的 CA 文件路径"></label>
-            <label>任务代码根目录（每行一项）<textarea v-model="taskRoots" class="input" rows="3" required></textarea></label>
-            <label>公共模块 / 依赖路径（每行一项）<textarea v-model="sharedPaths" class="input" rows="3" required></textarea></label>
-          </div>
-          <div class="gitlab-actions gitlab-options">
-            <label><input v-model="form.enabled" type="checkbox"> 自动检查</label>
-            <label><input v-model="form.allow_http" type="checkbox"> 允许内网 HTTP（令牌将通过明文连接传输）</label>
-            <label v-if="settings.token_set"><input v-model="form.clear_token" type="checkbox"> 清除已保存令牌</label>
-          </div>
-          <div class="gitlab-baseline">
-            <label for="gitlab-platform-commit">平台已部署提交</label>
-            <div class="gitlab-actions"><input id="gitlab-platform-commit" v-model.trim="form.platform_commit" class="input" maxlength="64" placeholder="完整 SHA，可留空"><button v-if="settings.running_commit" class="btn" type="button" @click="form.platform_commit = settings.running_commit">使用当前程序提交</button></div>
-            <small class="hint">留空仅跳过平台版本对比。</small>
-          </div>
-          <GitlabBindings v-if="settingsOpen" ref="bindings" v-model="form.tasks" :tasks="tasks" />
-          <p v-if="saveError" class="inline-alert danger" role="alert">{{ saveError }}</p>
-          <div class="gitlab-actions">
-            <button class="btn primary" type="submit">{{ saving ? '保存中…' : '保存 GitLab 设置' }}</button>
-            <span v-if="!settingsDirty && message" class="hint">{{ message }}</span>
-          </div>
-          <p class="hint">推送通知地址为 <code>/api/integrations/gitlab/webhook</code>。在服务配置和 GitLab 中设置同一个独立令牌。</p>
-        </fieldset>
-      </form>
-    </details>
 
     <section v-if="taskChanges?.enabled || pendingTasks.length || taskError || taskChanges?.error"
       class="surface-card gitlab-task-list" aria-label="待审查任务">
@@ -153,6 +116,53 @@
       </template>
     </section>
     <GitlabCodeReview v-if="state?.count" ref="review" :state="state" />
+
+    <details v-if="canConfigure && settings" class="gitlab-settings" ref="settingsPanel"
+      @toggle="settingsOpen = $event.target.open" @keydown.esc="closeSettings">
+      <summary>
+        <svg class="settings-icon" viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M2 6h4m4 0h8M2 14h8m4 0h4" /><circle cx="8" cy="6" r="2" /><circle cx="12" cy="14" r="2" />
+        </svg>
+        <strong>GitLab 设置</strong>
+        <span v-if="settingsDirty" class="settings-hint dirty">有未保存的修改</span>
+        <span v-else-if="message && !settingsOpen" class="settings-hint" role="status">{{ message }}</span>
+        <span v-else class="settings-hint">连接、目录与部署基线</span>
+        <span class="settings-toggle">{{ settingsOpen ? '收起' : '展开' }}<ActionIcon :name="settingsOpen ? 'down' : 'up'" /></span>
+      </summary>
+      <form aria-label="GitLab 设置" @submit.prevent="save">
+        <div class="settings-fields">
+          <fieldset :disabled="saving">
+            <div class="gitlab-form-grid">
+              <label>GitLab 地址<input v-model.trim="form.url" class="input" type="url" required placeholder="https://gitlab.example.com" maxlength="1000"></label>
+              <label>项目 ID 或路径<input v-model.trim="form.project" class="input" required placeholder="group/project" maxlength="300"></label>
+              <label>目标分支<input v-model.trim="form.target" class="input" required maxlength="200"></label>
+              <label>检查间隔（秒）<input v-model.number="form.interval" class="input" type="number" min="60" max="3600" required></label>
+              <label>只读访问令牌<input v-model="form.token" class="input" type="password" autocomplete="new-password" maxlength="2048" :placeholder="settings.token_set ? '已保存，留空保留' : '私有项目需要 read_api 权限'"></label>
+              <label>HTTPS 内部 CA 路径（可选）<input v-model.trim="form.ca_bundle" class="input" maxlength="1024" placeholder="服务端可读的 CA 文件路径"></label>
+              <label>任务代码根目录（每行一项）<textarea v-model="taskRoots" class="input" rows="3" required></textarea></label>
+              <label>公共模块 / 依赖路径（每行一项）<textarea v-model="sharedPaths" class="input" rows="3" required></textarea></label>
+            </div>
+            <div class="gitlab-actions gitlab-options">
+              <label><input v-model="form.enabled" type="checkbox"> 自动检查</label>
+              <label><input v-model="form.allow_http" type="checkbox"> 允许内网 HTTP（令牌将通过明文连接传输）</label>
+              <label v-if="settings.token_set"><input v-model="form.clear_token" type="checkbox"> 清除已保存令牌</label>
+            </div>
+            <div class="gitlab-baseline">
+              <label for="gitlab-platform-commit">平台已部署提交</label>
+              <div class="gitlab-actions"><input id="gitlab-platform-commit" v-model.trim="form.platform_commit" class="input" maxlength="64" placeholder="完整 SHA，可留空"><button v-if="settings.running_commit" class="btn" type="button" @click="form.platform_commit = settings.running_commit">使用当前程序提交</button></div>
+              <small class="hint">留空仅跳过平台版本对比。</small>
+            </div>
+            <GitlabBindings v-if="settingsOpen" ref="bindings" v-model="form.tasks" :tasks="tasks" />
+            <p class="hint">推送通知地址为 <code>/api/integrations/gitlab/webhook</code>。在服务配置和 GitLab 中设置同一个独立令牌。</p>
+          </fieldset>
+        </div>
+        <div class="settings-save">
+          <p v-if="saveError" class="inline-alert danger" role="alert">{{ saveError }}</p>
+          <span v-else-if="!settingsDirty && message" role="status">{{ message }}</span>
+          <button class="btn primary" type="submit" :disabled="saving">{{ saving ? '保存中…' : '保存 GitLab 设置' }}</button>
+        </div>
+      </form>
+    </details>
   </div>
 </template>
 
@@ -232,9 +242,29 @@ function jumpToReview() {
 async function showSettings() {
   settingsPanel.value.open = true;
   await nextTick();
-  settingsPanel.value.scrollIntoView({ block: 'start' });
-  settingsPanel.value.querySelector('input')?.focus({preventScroll:true});
+  settingsPanel.value.querySelector('.settings-fields').scrollTop = 0;
+  settingsPanel.value.querySelector('input')?.focus({ preventScroll: true });
 }
+function closeSettings(event) {
+  if (!settingsPanel.value?.open || event.isComposing) return;
+  event.preventDefault();
+  event.stopPropagation();
+  settingsPanel.value.open = false;
+  settingsPanel.value.querySelector('summary').focus({ preventScroll: true });
+}
+watch(settingsOpen, (open, _, onCleanup) => {
+  if (!open) return;
+  function dismissOutside(event) {
+    const panel = settingsPanel.value;
+    if (panel && !panel.contains(event.target)) panel.open = false;
+  }
+  document.addEventListener('pointerdown', dismissOutside);
+  document.addEventListener('focusin', dismissOutside);
+  onCleanup(() => {
+    document.removeEventListener('pointerdown', dismissOutside);
+    document.removeEventListener('focusin', dismissOutside);
+  });
+});
 function timeLabel(value) {
   if (!value) return '尚未检查';
   const instant = new Date(Number(value) * 1000);
@@ -360,8 +390,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .gitlab-workspace {
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--page-gap);
-  min-width: 0; overflow-wrap: anywhere;
+  display: flex; flex-direction: column; gap: var(--page-gap);
+  min-width: 0; min-height: 100%; overflow-wrap: anywhere;
 }
 .directory-result { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; border-left: 3px solid var(--brand); }
 .directory-result > div:first-child { min-width: 0; flex: 1 1 340px; }
@@ -384,10 +414,62 @@ onBeforeUnmount(() => {
 .gitlab-workspace summary { cursor: pointer; }
 .gitlab-warnings { margin-top: 12px; color: var(--warning-ink); font-size: 13px; }
 .gitlab-warnings ul { padding-left: 20px; max-height: 200px; overflow: auto; }
-.gitlab-settings { scroll-margin-top: 94px; }
-.gitlab-settings summary { font-weight: 600; }
-.gitlab-settings summary span { font-weight: 400; color: var(--muted); margin-left: 12px; font-size: 12px; }
-.gitlab-settings form { margin-top: 18px; }
+/* Only the trigger occupies space. The form opens above it without moving the review. */
+.gitlab-settings {
+  --settings-edge: max(var(--page-padding), env(safe-area-inset-bottom));
+  --settings-bar: 46px;
+  position: sticky; bottom: var(--settings-edge); z-index: 30; margin-top: auto;
+  margin-bottom: calc(var(--settings-edge) - var(--page-padding));
+  border-radius: var(--panel-radius); box-shadow: var(--panel-shadow);
+}
+.gitlab-settings summary {
+  position: relative; z-index: 1;
+  display: flex; align-items: center; gap: 10px; height: var(--settings-bar);
+  padding-inline: var(--panel-padding); list-style: none; user-select: none;
+  border: 1px solid var(--line-strong); border-radius: var(--panel-radius); background: var(--panel);
+}
+.gitlab-settings summary::after {
+  content: ''; position: absolute; inset-inline: -1px; top: calc(100% + 1px);
+  height: var(--settings-edge); background: var(--bg);
+}
+.gitlab-settings summary::-webkit-details-marker { display: none; }
+.gitlab-settings summary:hover, .gitlab-settings[open] summary { background: var(--panel-soft); }
+.gitlab-settings summary:focus-visible { outline: 2px solid var(--brand); outline-offset: -3px; }
+.gitlab-settings strong { font-weight: 600; color: var(--ink-strong); white-space: nowrap; }
+.settings-icon { width: 18px; height: 18px; flex: none; fill: none; stroke: var(--brand); stroke-linecap: round; stroke-width: 1.6; }
+.settings-hint { font-size: 12px; color: var(--muted); }
+.settings-hint.dirty { color: var(--warning-ink); }
+.settings-toggle { display: flex; align-items: center; gap: 5px; margin-left: auto; font-size: 13px; color: var(--brand-strong); }
+.gitlab-settings[open] summary { border-radius: 0 0 var(--panel-radius) var(--panel-radius); }
+.gitlab-settings form {
+  position: absolute; inset-inline: 0; bottom: 100%;
+  display: grid; grid-template-rows: minmax(0, 1fr) auto;
+  max-height: min(76dvh, calc(100dvh - var(--topbar-height) - var(--settings-bar) - var(--settings-edge) - var(--page-padding)));
+  background: var(--panel); border: 1px solid var(--line-strong); border-bottom: 0;
+  border-radius: var(--panel-radius) var(--panel-radius) 0 0;
+  box-shadow: var(--shadow), 0 0 0 100vmax color-mix(in srgb, var(--modal-backdrop) 40%, transparent);
+  overflow: hidden;
+}
+.settings-fields {
+  min-height: 0; overflow: auto; overscroll-behavior: contain; padding: var(--panel-padding);
+  scroll-padding-block: var(--panel-padding); scrollbar-color: var(--line-strong) transparent;
+}
+.settings-save {
+  display: flex; align-items: center; gap: 10px; padding: 9px var(--panel-padding);
+  border-top: 1px solid var(--line); font-size: 13px;
+}
+.settings-save .btn { margin-left: auto; flex: none; }
+.settings-save .inline-alert { padding: 6px 10px; margin: 0; max-height: 16dvh; overflow: auto; }
+.gitlab-settings [role='status'] { color: var(--success); }
+@media (prefers-reduced-motion: no-preference) {
+  .gitlab-settings[open] form { animation: settings-up 180ms var(--ease-out); }
+  @keyframes settings-up { from { opacity: .25; transform: translateY(12px); } }
+}
+@media (max-width: 420px) {
+  .gitlab-settings summary { gap: 6px; }
+  .settings-hint { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .settings-toggle { flex: none; }
+}
 .gitlab-settings fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .gitlab-form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
 .gitlab-settings label { display: grid; gap: 7px; min-width: 0; font-size: 13px; }

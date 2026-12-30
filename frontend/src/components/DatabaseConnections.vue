@@ -108,6 +108,7 @@
   </section>
 </template>
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import ActionIcon from './ActionIcon.vue';
 import {computed,nextTick,ref,watch,onMounted,onBeforeUnmount} from 'vue';
 import ReviewPager from './ReviewPager.vue';
@@ -120,7 +121,8 @@ import NacosSettings from './NacosSettings.vue';
 import NacosBindingFields from './NacosBindingFields.vue';
 const props=defineProps({confirm:Function});
 // 分栏通过 v-show 保留草稿；Nacos 设置首次访问时再加载，避免无关的远端管理请求。
-const tab=ref('business'),query=ref(''),nacosVisited=ref(false),nacosLoading=ref(false);
+const tab = useViewPreference('connections.tab', 'business', ['business', 'platform', 'nacos']);
+const query=ref(''),nacosVisited=ref(tab.value === 'nacos'),nacosLoading=ref(false);
 watch(tab,value=>{if(value==='nacos')nacosVisited.value=true;});
 const tlsLabels={disabled:'不使用 TLS',require:'TLS（仅加密）',verify_identity:'TLS（校验证书和主机名）'};
 const state=ref({}),profiles=ref([]),types=ref([]),usages=ref([]),error=ref(''),message=ref(''),busy=ref(''),loading=ref(false),confirmation=ref('');

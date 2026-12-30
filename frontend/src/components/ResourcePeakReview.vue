@@ -85,6 +85,7 @@
 </template>
 
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import ActionIcon from './ActionIcon.vue';
 import { computed, ref, useId, watch } from 'vue';
 import { displayDateTime } from '../timebase.js';
@@ -98,7 +99,7 @@ const { timeline } = defineProps({
 const chartId = useId();
 const guides = [100, 80, 60, 40, 20, 0];
 const surgeLimit = 3;
-const expanded = ref(false);
+const expanded = useViewPreference('dashboard.surges', false);
 const hover = ref(null);
 const plotElement = ref(null);
 const width = useChartWidth(plotElement);

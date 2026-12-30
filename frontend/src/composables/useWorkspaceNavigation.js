@@ -6,7 +6,7 @@ import { navItems } from '../workspaceNavigation.js';
 import { confirmUnsaved } from './useUnsavedChanges.js';
 
 export function useWorkspaceNavigation({
-  view, token, user, canManage, canPublish, canOpenView, workspaceReady, requestConfirm,
+  view, token, user, canManage, canPublish, canOpenView, workspaceReady, requestConfirm, preferredTab,
   tasks, setTaskOverview, loadTasks, taskLogs, applyTaskLogRoute, matrixLogRange,
   applySystemLogRoute, loadSystemLogs, detailPid, executionRunId, executionHistory,
 }) {
@@ -35,9 +35,18 @@ export function useWorkspaceNavigation({
     () => navItems.find((item) => item.id === (['queue','taskLogs'].includes(view.value)?'matrix':['connections','repository'].includes(view.value)?'admin':view.value)) || navItems[0],
   );
 
+  function executionEntry(hash) {
+    // Only a plain menu entry uses the preference. Links to a time, task or
+    // queue always keep their own destination and never update this choice.
+    if (hash !== '#matrix' || !user.roles.length) return hash;
+    const tab = preferredTab.value;
+    if (tab === 'logs' || (tab === 'queue' && !canManage.value)) return hash;
+    return routeHash('matrix', { tab });
+  }
   async function switchView(nextView, params = {}) {
     if (token.value && !canOpenView(nextView === 'queue' ? 'matrix' : nextView)) nextView = 'tasks';
-    const hash = nextView === 'queue' ? routeHash('matrix', { tab: 'queue' }) : routeHash(nextView, nextView === 'gitlab' ? params : {});
+    const hash = nextView === 'queue' ? routeHash('matrix', { tab: 'queue' })
+      : executionEntry(routeHash(nextView, params));
     const route = readRoute(hash);
     if (route.view !== view.value && !await confirmUnsaved(requestConfirm)) return;
     const changedTaskScope = setTaskOverview('');
@@ -53,7 +62,8 @@ export function useWorkspaceNavigation({
   }
 
   async function applyRoute(event) {
-    const hash = window.location.hash;
+    const incoming = window.location.hash;
+    const hash = executionEntry(incoming);
     const route = readRoute(hash);
     if (token.value && user.roles.length && !canOpenView(route.view)) {
       switchView('tasks');
@@ -64,7 +74,8 @@ export function useWorkspaceNavigation({
       window.history.replaceState(null, '', previousHash || routeHash(view.value));
       return;
     }
-    if (hash !== window.location.hash) return;
+    if (incoming !== window.location.hash) return;
+    if (hash !== incoming) window.history.replaceState(window.history.state, '', hash);
     const previous = view.value;
     acceptedHash = hash;
     view.value = route.view;
@@ -148,6 +159,7 @@ export function useWorkspaceNavigation({
   onUnmounted(() => window.removeEventListener('hashchange', applyRoute));
   watch([detailPid, executionRunId], syncRoute);
   function selectExecutionTab(tab) {
+    preferredTab.value = tab;
     const hash=tab==='logs'?routeHash('taskLogs',logRouteValues()):routeHash('matrix',{tab,...(tab==='queue'?queueValues:{})});
     if(hash!==window.location.hash)window.location.hash=hash;
   }

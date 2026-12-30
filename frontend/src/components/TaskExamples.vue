@@ -43,6 +43,7 @@
   </section>
 </template>
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import { ref } from 'vue';
 import { templates } from '../taskStarter.js';
 import TaskStarter from './TaskStarter.vue';
@@ -58,7 +59,8 @@ function jump(element) {
   element.focus({ preventScroll: true });
   element.scrollIntoView({ block: 'start' });
 }
-const exampleConnection = ref('reports'), exampleDialect = ref('postgresql');
+const exampleConnection = ref('reports');
+const exampleDialect = useViewPreference('examples.dialect', 'postgresql', ['mysql', 'postgresql', 'gaussdb', 'clickhouse']);
 </script>
 
 <style scoped>

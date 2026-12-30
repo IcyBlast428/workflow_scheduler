@@ -10,15 +10,17 @@
   </section>
 </template>
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import {computed,ref,watch} from 'vue';
 import {databaseExamples} from '../databaseExamples';
 import CodeBlock from './CodeBlock.vue';
 import {copyText} from '../clipboard';
 const props=defineProps({kind:{type:String,default:'business'},connectionId:String,dialect:String});
 const examples=computed(()=>databaseExamples({kind:props.kind,connectionId:props.connectionId,dialect:props.dialect}));
-const selected=ref('query'),copied=ref(false),copyError=ref('');
+const selected = useViewPreference('examples.database.' + props.kind, 'query', id => examples.value.some(item => item.id === id));
+const copied=ref(false),copyError=ref('');
 const current=computed(()=>examples.value.find(item=>item.id===selected.value)||examples.value[0]);
-watch(current,()=>{copied.value=false;copyError.value='';if(!examples.value.some(item=>item.id===selected.value))selected.value=examples.value[0]?.id;});
+watch(current,()=>{copied.value=false;copyError.value='';});
 async function copy() {
   const example = current.value;
   if (!example?.code) return;

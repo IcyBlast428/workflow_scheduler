@@ -212,7 +212,7 @@
             :can-manage="canManage"
             @detail="detailPid = $event"
             @execution="openExecution"
-            @admin="switchView('admin')"
+            @admin="switchView('admin', { section: 'runtime' })"
             @investigate="investigate"
           />
           <ThemeToggle :light="lightTheme" @toggle="toggleTheme" />
@@ -443,6 +443,7 @@ import { useWorkspaceDialogs } from './composables/useWorkspaceDialogs.js';
 import { useWorkspaceNavigation } from './composables/useWorkspaceNavigation.js';
 import { eventValues } from './investigationRoutes.js';
 import { useSystemEvents } from './composables/useSystemEvents.js';
+import { provideViewPreferences } from './composables/useViewPreference.js';
 import BrandLogo from './components/BrandLogo.vue';
 import { useGitlabUpdates } from './composables/useGitlabUpdates';
 import UserMenu from './components/UserMenu.vue';
@@ -523,6 +524,7 @@ const {
     stopLiveEvents();
   },
 });
+const preference = provideViewPreferences(() => token.value ? user.name : '');
 const gitlabEnabled = computed(() => Boolean(token.value) && canManage.value);
 const { unreadCount: unreadUpdates, accept: acceptGitlabState } = useGitlabUpdates(gitlabEnabled);
 watch(token, () => toastStack.value?.clear(), { flush: 'sync' });
@@ -570,7 +572,10 @@ const {
   searchTaskLogs,
   setTaskLogPage,
   setTaskLogPageSize,
-} = useLogWorkspace({ markBackendHealthy, handleRequestFailure, syncRoute: () => syncRoute() });
+} = useLogWorkspace({
+  markBackendHealthy, handleRequestFailure, syncRoute: () => syncRoute(),
+  pageSize: preference('logs.pageSize', 10, [10, 20, 50, 100]),
+});
 const {
   systemLogs,
   applySystemLogRoute,
@@ -583,6 +588,8 @@ const {
   setSystemLogPageSize,
 } = useSystemEvents({
   markBackendHealthy, handleRequestFailure,
+  preferredSize: preference('events.pageSize', 10, [10, 20, 50, 100]),
+  preferredPeriod: preference('events.period', 0, [0, 1, 7, 30]),
   saveFilter: params => replaceFilter('systemLogs', eventValues(params)),
 });
 const { stopLiveEvents } = useLiveUpdates({
@@ -613,6 +620,7 @@ const {
   selectExecutionTab, openWaitingQueue, openDashboardLogs, openTaskHistory, openMatrixLogs, showFilteredTasks,
 } = useWorkspaceNavigation({
   view, token, user, canManage, canPublish, canOpenView, workspaceReady, requestConfirm,
+  preferredTab: preference('execution.tab', 'logs', ['logs', 'recent', 'timeline', 'queue']),
   tasks, setTaskOverview, loadTasks, taskLogs, applyTaskLogRoute, matrixLogRange,
   applySystemLogRoute, loadSystemLogs, detailPid, executionRunId, executionHistory,
 });

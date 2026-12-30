@@ -48,8 +48,9 @@ export function readEventFilter(params) {
     currentPage: pageNumber(params), pagesize: [10, 20, 50, 100].includes(size) ? size : 10,
   };
 }
-export function eventValues({ systemids, kind, startDate, endDate, currentPage, pagesize }) {
-  return { taskid: systemids, kind, start: startDate, end: endDate,
+export function eventValues({ systemids, kind, startDate, endDate, currentPage, pagesize, period }) {
+  // A shortcut is relative to the business date, also after a reload tomorrow.
+  return { taskid: systemids, kind, period, start: period == null ? startDate : '', end: period == null ? endDate : '',
     page: currentPage > 1 ? currentPage : '', size: pagesize !== 10 ? pagesize : '' };
 }
 

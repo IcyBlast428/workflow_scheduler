@@ -134,7 +134,7 @@ function isPeriod(days) {
 function period(days) {
   const { start, end } = days ? recentDates(days) : { start: '', end: '' };
   Object.assign(draft, { startDate: start, endDate: end });
-  emit('search');
+  emit('search', days);
 }
 </script>
 

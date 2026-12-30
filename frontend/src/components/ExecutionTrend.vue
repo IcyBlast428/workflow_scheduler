@@ -83,6 +83,7 @@
 </template>
 
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import ActionIcon from './ActionIcon.vue';
 import { computed, onScopeDispose, ref, watch, toRef } from 'vue';
 import { api } from '../api.js';
@@ -106,14 +107,14 @@ function shortTime(hour) {
 }
 const days = toRef(props, 'days'), daily = ref([]), error = ref(false), loading = ref(false);
 const inspected = ref('');
-const ratePreference = ref(null);
+const ratePreference = useViewPreference('dashboard.rate', null);
 const showRate = computed(() => ratePreference.value ?? Boolean(days.value));
 let controller, lastRead = 0;
 async function loadDays() {
   controller?.abort();
   error.value = false;
-  loading.value = Boolean(days.value);
-  if (!days.value) return;
+  loading.value = Boolean(days.value && props.active);
+  if (!loading.value) return;
   const request = new AbortController();
   controller = request;
   lastRead = Date.now();
@@ -131,6 +132,7 @@ async function loadDays() {
 watch(days, () => {
   daily.value = [];
   inspected.value = '';
+  lastRead = 0;
   loadDays();
 }, { immediate: true });
 // Reuse the dashboard refresh cadence. Never poll longer ranges in the background.

@@ -47,6 +47,7 @@
   </section>
 </template>
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import ActionIcon from './ActionIcon.vue';
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { api } from '../api';
@@ -91,12 +92,13 @@ async function refreshNotifications() {
 }
 const visited=reactive(new Set());
 const section=ref('runtime');
+const preferredSection = useViewPreference('settings.section', 'runtime', settings.map(item => item.id));
 function readSection() {
   const [route, query] = location.hash.slice(1).split('?');
   // Keep the current section while the app confirms navigation outside settings.
   if (!['admin', 'connections', 'repository'].includes(route)) return;
   const params = new URLSearchParams(query);
-  const id = route === 'admin' ? params.get('section') : route;
+  const id = route === 'admin' ? params.get('section') ?? preferredSection.value : route;
   section.value = settings.some(item => item.id === id) ? id : 'runtime';
   alertFilter.value = section.value === 'runtime' && params.get('panel') === 'alerts'
     ? readFilter(params, 'alerts') : null;
@@ -104,6 +106,7 @@ function readSection() {
 }
 function selectSection(id) {
   if (section.value !== id) alertFilter.value = null;
+  preferredSection.value = id;
   section.value = id;
   visited.add(id);
   history.replaceState(history.state, '', routeHash('admin', { section: id }));

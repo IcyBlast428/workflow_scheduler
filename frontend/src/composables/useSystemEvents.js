@@ -1,6 +1,7 @@
 import { onScopeDispose, reactive } from 'vue';
 import { api } from '../api.js';
 import { readEventFilter, validDay } from '../investigationRoutes.js';
+import { recentDates } from '../timebase.js';
 
 const empty = () => ({ systemids: '', kind: '', startDate: '', endDate: '' });
 
@@ -10,10 +11,10 @@ function validateDates({ startDate, endDate }) {
   return startDate > endDate ? '开始日期不能晚于结束日期。' : '';
 }
 
-export function useSystemEvents({ markBackendHealthy, handleRequestFailure, saveFilter }) {
+export function useSystemEvents({ markBackendHealthy, handleRequestFailure, saveFilter, preferredPeriod, preferredSize }) {
   const state = reactive({
     ids: [], rows: [], total: 0, loading: false, hasMore: false, error: '', validation: '',
-    draft: empty(), params: { ...empty(), currentPage: 1, pagesize: 10 },
+    draft: empty(), params: { ...empty(), currentPage: 1, pagesize: 10, period: null },
     get hasDraft() {
       return Object.keys(this.draft).some(key => this.draft[key] !== this.params[key]);
     },
@@ -27,6 +28,19 @@ export function useSystemEvents({ markBackendHealthy, handleRequestFailure, save
   }
   function applySystemLogRoute(params) {
     const next = readEventFilter(params);
+    if (!params.has('size')) next.pagesize = preferredSize.value;
+    next.period = null;
+    if (!params.has('start') && !params.has('end')) {
+      const days = params.has('period') ? Number(params.get('period')) : preferredPeriod.value;
+      if ([0, 1, 7, 30].includes(days)) {
+        next.period = days;
+        if (days) {
+          const { start, end } = recentDates(days);
+          next.startDate = start;
+          next.endDate = end;
+        }
+      }
+    }
     if (Object.keys(next).every(key => state.params[key] === next[key])) return false;
     Object.assign(state.params, next);
     revert();
@@ -87,20 +101,30 @@ export function useSystemEvents({ markBackendHealthy, handleRequestFailure, save
     saveFilter(state.params);
     return loadSystemLogs();
   }
-  function search() {
+  function search(days) {
     state.validation = validateDates(state.draft);
     if (state.validation) return;
+    if (days !== undefined) {
+      preferredPeriod.value = days;
+      state.params.period = days;
+    } else if (state.draft.startDate !== state.params.startDate || state.draft.endDate !== state.params.endDate) {
+      state.params.period = state.draft.startDate || state.draft.endDate ? null : 0;
+    }
     Object.assign(state.params, state.draft);
     return changePage(1);
   }
   function reset() {
     Object.assign(state.draft, empty());
-    return search();
+    return search(0);
+  }
+  function setSystemLogPageSize(size) {
+    preferredSize.value = size;
+    return changePage(1, size);
   }
 
   return {
     systemLogs: state, applySystemLogRoute, loadSystemLogs, loadSystemIds,
     searchSystemLogs: search, resetSystemLogFilters: reset, revertSystemDraft: revert,
-    setSystemLogPage: changePage, setSystemLogPageSize: size => changePage(1, size),
+    setSystemLogPage: changePage, setSystemLogPageSize,
   };
 }

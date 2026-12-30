@@ -145,6 +145,7 @@
   </details>
 </template>
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, ref, watch } from 'vue';
 import { api } from '../api';
@@ -155,7 +156,9 @@ import CodeBlock from './CodeBlock.vue';
 const props = defineProps({ confirm: Function });
 const languages = { python: 'Python', sql: 'SQL', bash: 'Shell', json: 'JSON', plaintext: '纯文本 / requirements' };
 const guide = ref(null), search = ref(null), viewer = ref(null), topics = ref(null), editor = ref(null);
-const examples = ref([]), selected = ref('hello'), keyword = ref(''), language = ref('');
+const examples = ref([]), keyword = ref('');
+const selected = useViewPreference('examples.topic', 'hello', id => typeof id === 'string' && id.length > 0 && id.length <= 200);
+const language = useViewPreference('examples.language', '', ['', ...Object.keys(languages)]);
 const loading = ref(false), loaded = ref(false), error = ref(''), message = ref('');
 const editing = ref(false), saving = ref(false), preview = ref(false), draft = ref({});
 const conflict = ref(false), latest = ref(null), reviewed = ref(false);

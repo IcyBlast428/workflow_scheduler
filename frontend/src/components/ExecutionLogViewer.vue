@@ -61,6 +61,7 @@
 </template>
 
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import ActionIcon from './ActionIcon.vue';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { decorateLog, prettyLine } from '../logStructure.js';
@@ -79,7 +80,8 @@ const props = defineProps({
 defineEmits(['page', 'toggle-pause']);
 
 const output = ref(null);
-const wrap = ref(true);
+const wrap = useViewPreference('logs.wrap', true);
+const fold = useViewPreference('logs.foldLongLines', false);
 const query = ref('');
 const clues = ref(false);
 const current = ref(0);
@@ -102,7 +104,7 @@ const fragments = computed(() => {
   return logFragments(props.content, lines.value, results.value.ranges);
 });
 
-const selected = ref(null), fold = ref(false), selection = ref(''), railHeight = ref(0);
+const selected = ref(null), selection = ref(''), railHeight = ref(0);
 const rows = computed(() => props.structure ? decorateLog(props.structure.rows, fragments.value) : []);
 const longLines = computed(() => rows.value.some(row => row.raw.length > 320));
 const activeRow = computed(() => rows.value[selected.value - 1]);

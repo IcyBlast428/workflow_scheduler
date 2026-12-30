@@ -13,7 +13,7 @@
             <header class="chart-head" :class="{ folded: hideTrend }">
               <h2 v-if="legacy">资源使用</h2>
               <div v-else class="dashboard-tabs" role="group" aria-label="总览图表">
-                <button type="button" :aria-pressed="!resources" @click="chart = 'trend'; folded = false">执行趋势</button>
+                <button type="button" :aria-pressed="!resources" @click="selectTrend">执行趋势</button>
                 <button :ref="el => resourcesTab = el" type="button" :aria-pressed="resources" @click="chart = 'resources'">资源使用</button>
               </div>
               <span v-if="resources" class="resource-period">
@@ -22,14 +22,18 @@
                 </svg>
                 最近 1 小时
               </span>
-              <button v-else-if="insights?.trend?.length" type="button" class="btn subtle fold-chart"
-                :aria-expanded="!hideTrend" aria-controls="dashboard-trend" @click="folded = !folded">
-                {{ hideTrend ? '展开趋势' : '收起趋势' }}<ActionIcon :name="hideTrend ? 'down' : 'up'" />
-              </button>
-              <div v-if="!resources && !hideTrend && insights?.trend?.length" class="dashboard-tabs range" role="group" aria-label="趋势范围">
-                <button v-for="value in [0, 7, 30]" :key="value" type="button"
-                  :aria-pressed="value === days" @click="days = value">{{ value ? value + ' 天' : '24 小时' }}</button>
-              </div>
+              <template v-else-if="insights?.trend?.length">
+                <Transition name="trend-range">
+                  <div v-if="!hideTrend" class="dashboard-tabs range" role="group" aria-label="趋势范围">
+                    <button v-for="value in ranges" :key="value" type="button"
+                      :aria-pressed="value === days" @click="days = value">{{ value ? value + ' 天' : '24 小时' }}</button>
+                  </div>
+                </Transition>
+                <button type="button" class="btn subtle fold-chart"
+                  :aria-expanded="!hideTrend" aria-controls="dashboard-trend" @click="folded = !hideTrend">
+                  {{ hideTrend ? '展开趋势' : '收起趋势' }}<ActionIcon :name="hideTrend ? 'down' : 'up'" />
+                </button>
+              </template>
             </header>
             <ResourcePeakReview v-if="resources" :metrics="dashboard.cpu_timeline" :timeline="timeline" />
             <ExecutionTrend v-if="insights?.trend?.length" id="dashboard-trend" v-show="!resources && !hideTrend"
@@ -66,6 +70,7 @@ import LoadingStatus from '../components/LoadingStatus.vue';
 import ResourcePeakReview from '../components/ResourcePeakReview.vue';
 import ResourceRuns from '../components/ResourceRuns.vue';
 import { useResourceTimeline } from '../composables/useResourceTimeline.js';
+import { useViewPreference } from '../composables/useViewPreference.js';
 
 const props = defineProps({
   dashboard: { type: Object, required: true },
@@ -73,14 +78,16 @@ const props = defineProps({
 });
 defineEmits(['tasks', 'execution', 'record', 'detail', 'logs', 'queue', 'rerun']);
 
-const days = ref(0);
-const chart = ref('trend');
+const ranges = [0, 7, 30];
+const days = useViewPreference('dashboard.days', 0, ranges);
+const chart = useViewPreference('dashboard.chart', 'trend', ['trend', 'resources']);
 const resourcesTab = ref(null);
 const insights = computed(() => props.dashboard.insights);
 // Keep DOM and keyboard order together. A new incident can take priority until
 // the user starts inspecting the dashboard, including a cached previous visit.
 const panels = ref(['chart', 'tasks']);
-const folded = ref(false);
+const folded = useViewPreference('dashboard.folded', null);
+const autoFold = ref(false);
 const layoutPinned = ref(false);
 const hasIssues = computed(() => {
   const { failed_jobs, invalid } = props.dashboard.summary;
@@ -91,11 +98,16 @@ watch(hasIssues, priority => {
   panels.value = priority ? ['tasks', 'chart'] : ['chart', 'tasks'];
   // A count can survive a failed preview read. Keep the usable chart open then.
   const hasPreview = Boolean(insights.value?.failures?.length || props.dashboard.summary.invalid);
-  folded.value = priority && hasPreview && window.matchMedia('(max-width: 760px)').matches;
+  autoFold.value = priority && hasPreview && window.matchMedia('(max-width: 760px)').matches;
 }, { immediate: true });
 const legacy = computed(() => props.dashboard.loaded && !insights.value);
 const resources = computed(() => legacy.value || chart.value === 'resources');
-const hideTrend = computed(() => !resources.value && folded.value && !!insights.value?.trend?.length);
+const hideTrend = computed(() => !resources.value && (folded.value ?? autoFold.value) && !!insights.value?.trend?.length);
+function selectTrend() {
+  // A second click opens the current chart. Switching tabs preserves its fold.
+  if (!resources.value && hideTrend.value) folded.value = false;
+  chart.value = 'trend';
+}
 const timeline = useResourceTimeline(computed(() => props.dashboard.cpu_timeline));
 const reviewing = computed(() => resources.value && Boolean(timeline.selected));
 
@@ -135,9 +147,10 @@ html[data-theme='light'] .dashboard-overview {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--page-gap); align-items: start;
 }
 .dashboard-chart { min-width: 0; }
-.chart-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 16px; }
+.chart-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; gap: 8px 16px; margin-bottom: 16px; }
 .chart-head.folded { margin-bottom: 0; }
-.fold-chart { margin-left: auto; align-self: flex-start; }
+.fold-chart, .resource-period { grid-column: -2; grid-row: 1; justify-self: end; }
+.fold-chart { white-space: nowrap; }
 h2 { font-size: 17px; margin: 0; }
 .dashboard-overview :deep(.dashboard-tabs) { display: flex; flex-wrap: wrap; gap: 4px clamp(18px, 2vw, 36px); }
 .dashboard-overview :deep(.dashboard-tabs button) {
@@ -150,7 +163,13 @@ h2 { font-size: 17px; margin: 0; }
 }
 .dashboard-overview :deep(.dashboard-tabs button:hover),
 .dashboard-overview .dashboard-tabs.range button[aria-pressed=true] { color: var(--dashboard-accent); }
-.dashboard-overview .dashboard-tabs.range { column-gap: 21px; }
+.dashboard-overview .dashboard-tabs.range { grid-area: 1 / 2; justify-self: end; column-gap: 21px; flex-wrap: nowrap; }
+.trend-range-enter-active, .trend-range-leave-active { transition: clip-path 150ms ease, opacity 150ms ease; }
+.trend-range-enter-from, .trend-range-leave-to { clip-path: inset(0 0 0 100%); opacity: 0; }
+.trend-range-leave-active { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .trend-range-enter-active, .trend-range-leave-active { transition: none; }
+}
 .dashboard-overview .dashboard-tabs.range button { font-size: 14px; }
 .resource-period { display: flex; align-items: center; gap: 7px; color: var(--muted-strong); font-size: 13px; padding-bottom: 9px; }
 .resource-period svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.4; stroke-linecap: round; }
@@ -165,6 +184,11 @@ h2 { font-size: 17px; margin: 0; }
 }
 @container overview (max-width: 720px) {
   .dashboard-resources { --resource-inset: 38px; --resource-end: 14px; }
+}
+@container overview (max-width: 515px) {
+  .chart-head { grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; }
+  .fold-chart { grid-row: 2; }
+  .dashboard-overview .dashboard-tabs.range { grid-area: 2 / 1; column-gap: 14px; }
 }
 @media (max-width: 420px) {
   .dashboard-overview :deep(.dashboard-tabs) { column-gap: 12px; }

@@ -355,4 +355,10 @@ test('structured logs keep original bytes and only show verified source on deman
   await expect(output).toBeFocused();
   expect(await output.textContent()).toBe(content);
   expect([reads,sources,histories]).toEqual([1,2,1]);
+  await button('自动换行').click();
+  await page.reload();
+  await expect(button('自动换行')).toHaveAttribute('aria-pressed', 'false');
+  await button('自动换行').click();
+  await expect(button('折叠长行')).toHaveAttribute('aria-pressed', 'true');
+  await expect(output.locator('.folded')).toHaveCount(1);
 });

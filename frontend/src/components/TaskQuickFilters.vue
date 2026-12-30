@@ -30,6 +30,7 @@
 </template>
 
 <script setup>
+import { useViewPreference } from '../composables/useViewPreference.js';
 import ActionIcon from './ActionIcon.vue';
 import { computed, ref } from 'vue';
 import { readPreference } from '../workspacePreferences.js';
@@ -46,7 +47,8 @@ const shortcuts = [
   { id: 'paused', label: '已暂停', hint: '已暂停调度的任务' },
   { id: 'invalid', label: '配置异常', hint: '存在配置问题的任务' },
 ];
-const expanded = ref(false), name = ref(''), error = ref('');
+const expanded = useViewPreference('tasks.presets', false);
+const name = ref(''), error = ref('');
 const fields = Object.keys(props.fields);
 const filtered = computed(() => props.onlyFavorites || fields.some(key => props.tasks.params[key]));
 const key = 'wfs:task-presets:v1:' + props.userKey;

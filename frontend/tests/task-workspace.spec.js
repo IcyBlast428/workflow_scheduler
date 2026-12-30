@@ -60,7 +60,7 @@ test('quick filters preserve drafts and named filters restore the applied query'
   await quick.getByText('全部任务').click();
   await expect(page.locator('.task-row-id')).toHaveCount(6);
   await page.reload();
-  await page.getByRole('button', { name: /常用筛选/ }).click();
+  await expect(page.getByRole('button', { name: /常用筛选/ })).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('button', { name: '暂停的结算任务', exact: true }).click();
   await expect(page.locator('.task-row-id')).toHaveText('job-3');
   expect(Object.fromEntries(queries.at(-1))).toMatchObject({ status: 'paused', taskname: '结算', currentPage: '1' });
