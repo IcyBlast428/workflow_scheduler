@@ -7,8 +7,8 @@ const versions = [version, other].map((id, index) => ({
   main_file: 'main.py', manifest: [{ path: 'main.py' }], created_at: '2026-12-10 09:00:00',
 }));
 
-async function open(page) {
-  const state = { writes: [], requests: [], run: null, reads: [], evidence: { passed: false } };
+async function open(page, entry = 'main.py', evidence = { passed: false }) {
+  const state = { writes: [], requests: [], run: null, reads: [], evidence };
   await page.route('**/api/**', async route => {
     const req = route.request(), { pathname, searchParams } = new URL(req.url());
     const reply = data => route.fulfill({ json: { code: 20000, data } });
@@ -21,8 +21,8 @@ async function open(page) {
     if (pathname === '/api/taskinfo/packages/preview') return reply({
       release: versions.find(row => row.version === searchParams.get('version')),
       against_version: '', current_revision: 1, changes: [],
-      preflight: { entry_present: true, environment_ready: true, active_instances: 0 },
-      gates: { environment: 'test', window_open: true, require_trial: true, trial: state.evidence },
+      preflight: { entry, entry_present: true, environment_ready: true, active_instances: 0 },
+      gates: { environment: 'test', window_open: true, require_trial: true, trial: state.evidence, trial_entry:entry },
     });
     if (pathname === '/api/admin/operational/policy/task') return reply({ parameters: {}, declared_connections: [], test_connections: {} });
     if (pathname === '/api/admin/operational/requests') {
@@ -91,6 +91,19 @@ test('首次发布前核验版本、请求与实际执行，等待不冒充成�
   await expect(page).toHaveURL(new RegExp('detailRun=' + runId));
   await expect(dialog).toContainText('TRIAL_OUTPUT');
   expect(state.writes).toHaveLength(1);
+});
+
+test('显示调度覆盖入口和留存凭据，确认框只提交当前看到的试运行入口', async ({ page }) => {
+  const { state, dialog, panel, submit } = await open(page, 'jobs/daily.py', {passed:true, run_id:runId});
+  await expect(panel).toContainText('已有成功试运行');
+  await expect(panel).toContainText(runId);
+  await expect(dialog).toContainText('调度配置覆盖了版本默认入口 main.py');
+  await submit.click();
+  const confirm = page.locator('.confirm-modal');
+  await expect(confirm).toContainText('生效入口和试运行入口 jobs/daily.py');
+  await confirm.getByRole('button', { name:'提交试运行' }).click();
+  await expect(panel).toContainText('待派发');
+  expect(state.writes[0].expected_entry).toBe('jobs/daily.py');
 });
 
 test('已收到回执但列表还未更新时，不允许重复试运行', async ({ page }) => {

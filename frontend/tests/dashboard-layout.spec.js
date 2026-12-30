@@ -75,6 +75,54 @@ async function expectWorkspaceSpacing(page) {
   for (const gap of layout.gaps) expect(gap).toBeCloseTo(layout.gap, 1);
 }
 
+test('异常优先，手机首屏能直接查日志，刷新保留趋势展开与当前页签', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const data = snapshot();
+  data.summary.failed_jobs = 4;
+  data.insights.failures.push({ ...data.insights.failures[0], pid: 'fourth', name: '第四项异常' });
+  data.insights.failures[0].name = '跨区域订单汇总和核对'.repeat(20);
+  await open(page, data);
+  const rows = page.locator('.failure-row');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toBeInViewport({ ratio: 1 });
+  await expect(rows.first().locator('.action')).toHaveText('查看日志');
+  await expect(rows.first().locator('.action')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.execution-trend')).toBeHidden();
+  await page.getByRole('button', { name: '再看 1 项异常' }).press('Enter');
+  await expect(rows.last()).toContainText('第四项异常');
+  const toggle = page.locator('.fold-chart');
+  await toggle.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('.execution-trend')).toBeVisible();
+  await page.getByRole('button', { name: '最近执行' }).click();
+  const refreshed = page.waitForResponse('**/api/taskinfo/dashboard?*');
+  await page.getByRole('button', { name: '刷新总览' }).click();
+  await refreshed;
+  await expect(page.getByRole('region', { name: '最近执行' })).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.press('Space');
+  await expect(page.locator('.execution-trend')).toBeHidden();
+  await expect(toggle).toBeFocused();
+  await page.getByRole('button', { name: '执行趋势', exact: true }).click();
+  await expect(page.locator('.execution-trend')).toBeVisible();
+});
+
+test('没有异常时保持趋势优先，任务信息默认显示最近执行', async ({ page }) => {
+  const data = snapshot();
+  const failures = data.insights.failures;
+  data.summary.failed_jobs = 0;
+  data.insights.failures = [];
+  await open(page, data);
+  await expect(page.locator('.execution-trend')).toBeVisible();
+  await expect(page.locator('.dashboard-summary + .dashboard-resources')).toBeVisible();
+  await expect(page.getByRole('region', { name: '最近执行' })).toBeVisible();
+  data.summary.failed_jobs = failures.length;
+  data.insights.failures = failures;
+  await page.getByRole('button', { name: '刷新总览' }).click();
+  await expect(page.locator('.dashboard-summary + .dashboard-insights')).toBeVisible();
+  await expect(page.locator('.failure-row')).toHaveCount(3);
+});
+
 test('overview switches between trends and a single time-aligned resource review, preserving selections', async ({ page }) => {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -87,6 +135,8 @@ test('overview switches between trends and a single time-aligned resource review
   const rows = page.locator('.resource-run');
   await expect(page.locator('.dashboard-summary .metric-card strong')).toHaveText(['1,248', '99.84%', '6 / 20', '2']);
   await expect(page.locator('.dashboard-insights .failure')).toHaveCount(3);
+  await expect(page.locator('.dashboard-summary + .dashboard-insights')).toBeVisible();
+  await expect(page.locator('.failure-row').nth(2)).toBeInViewport({ ratio: 1 });
   const actionEdges = await page.locator('.failure .action').evaluateAll(nodes =>
     nodes.map(node => node.getBoundingClientRect().right));
   expect(new Set(actionEdges).size).toBe(1);

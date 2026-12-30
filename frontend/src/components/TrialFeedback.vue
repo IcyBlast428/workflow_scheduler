@@ -94,6 +94,7 @@ const status = computed(() => {
     if (props.receipt?.uncertain) return result('提交结果未确认', '请先刷新并核对执行请求，避免重复提交。', 'warning');
     if (props.receipt?.error) return result('提交被拒绝', '请根据提示检查试运行设置和队列容量。', 'danger');
     if (props.receipt) return result('请求已保存', '最近 100 条执行请求中尚未找到匹配记录，请刷新核实。', 'warning');
+    if (props.evidence?.passed) return result('已有成功试运行', '发布检查已核实历史执行 ' + props.evidence.run_id + '。', 'success');
     return result('暂无匹配请求', '此任务最近 100 条执行请求中没有找到该版本的试运行。');
   }
   if (!run.value) {

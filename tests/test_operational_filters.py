@@ -123,6 +123,9 @@ class OperationalFilterTests(unittest.TestCase):
             self.assertEqual(self.get(DISPATCH, pid='pay', query='roll')['total'], 0)
             self.assertEqual(self.get(DISPATCH, query='PAY')['total'], 28)
             self.assertEqual(self.get(DISPATCH, pid='pay', status='expired')['total'], 1)
+            filtered = self.get(DISPATCH, pid='pay', status='expired', window_end=page['as_of'])
+            self.assertEqual((filtered['total'], filtered['items']), (0, []))
+            self.assertEqual(filtered['counts']['pending'], 27)
 
     def test_invalid_filters_and_authentication(self):
         for url in (NOTIFICATIONS, DISPATCH):
@@ -131,3 +134,6 @@ class OperationalFilterTests(unittest.TestCase):
                 self.assertEqual(self.client.get(url, query_string={field: 'a' * 201}).status_code, 400)
         for params in ({'status': 'sent'}, {'status': 'bogus'}, {'page': 'invalid'}):
             self.assertEqual(self.client.get(NOTIFICATIONS, query_string=params).status_code, 400)
+        for status in ('expired', 'pending'):
+            response = self.client.get(DISPATCH, query_string={'status': status, 'window_end': 'invalid'})
+            self.assertEqual(response.status_code, 400)

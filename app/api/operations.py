@@ -1,11 +1,13 @@
 """Task details, execution inspection, configuration history and administration."""
 import json
+import logging
 import os
 import shutil
 from flask import Blueprint, request, g
 from werkzeug.security import generate_password_hash
 from app.bootstrap.database import GaussDB
 from app.bootstrap.global_vars import success_msg, error_msg
+from app.api.responses import saved_schedule, task_failure
 from app.bootstrap.operations import list_runs, read_log
 from app.bootstrap import task_description
 from app.bootstrap.schedule_config import describe_schedule, load_schedule, save_schedule, record_application
@@ -82,14 +84,22 @@ def _forward():
 
 def _apply(pid, data):
     from app.bootstrap.core import aps_start
-    record_application(pid, data.get('version', 0), 'pending')
+    version = data.get('version', 0)
+    # save_schedule already committed. A missing application receipt must never
+    # turn an acknowledged revision into a prompt to resubmit the same change.
     try:
-        aps_start(task_pid=pid, action='refresh')
-        record_application(pid, data.get('version', 0), 'applied')
-        data['application'] = {'status': 'applied', 'message': ''}
-    except Exception as exc:
-        record_application(pid, data.get('version', 0), 'failed', str(exc))
-        data['application'] = {'status': 'failed', 'message': str(exc)}
+        record_application(pid, version, 'pending')
+        try:
+            aps_start(task_pid=pid, action='refresh')
+        except Exception as exc:
+            data['application'] = {'status': 'failed', 'message': str(exc)}
+            record_application(pid, version, 'failed', str(exc))
+        else:
+            record_application(pid, version, 'applied')
+            data['application'] = {'status': 'applied', 'message': ''}
+    except Exception:
+        logging.getLogger(__name__).exception('application receipt unavailable for %s revision %s', pid, version)
+        data['application'] = {'status': 'unknown', 'message': '配置已保存，应用结果待核对。'}
     return data
 
 @blueprint.get('/api/taskinfo/owners')
@@ -112,7 +122,7 @@ def edit_task_description():
     if forwarded is not None:
         return forwarded
     from app.bootstrap.task_access import for_task
-    from app.bootstrap.task_packages import PackageError
+    from app.shared.errors import PackageError
     form = request.get_json(silent=True) or {}
     pid = form.get('pid') if request.method == 'POST' else request.args.get('pid')
     spec = next((item for item in discover_task_specs() if item['pid'] == pid), None)
@@ -147,7 +157,7 @@ def task_detail():
         return error_msg('未知的任务详情分栏。'), 400
     full = section == 'full'
     from app.extensions import scheduler
-    from app.bootstrap.global_vars import runnings
+    from app.bootstrap.running_state import runnings
     records = list_runs(pid, limit=50 if full else 8)
     job = scheduler.get_job(pid)
     next_time = getattr(job, 'next_run_time', None)
@@ -182,9 +192,10 @@ def batch_tasks():
     forwarded = _forward()
     if forwarded is not None:
         return forwarded
-    from app.bootstrap.core import serialized_configuration, aps_start
+    from app.bootstrap.coordination import serialized_configuration
+    from app.bootstrap.core import aps_start
     from app.bootstrap.schedule_config import set_schedule_enabled
-    from app.bootstrap.global_vars import ignores, runnings
+    from app.bootstrap.running_state import ignores, runnings
     from app.bootstrap.operations import audit
     from app.extensions import scheduler
     form = request.get_json(silent=True) or {}
@@ -345,9 +356,9 @@ def restore_configuration():
     form.setdefault('owner_email_on_failure', False)
     form.update(version=payload.get('version'), updated_by=g.identity['username'])
     try:
-        return success_msg(_apply(pid, save_schedule(pid, form)))
+        return saved_schedule(_apply(pid, save_schedule(pid, form)))
     except (ValueError, RuntimeError) as exc:
-        return (error_msg(str(exc)), 409)
+        return task_failure(exc, legacy_status=409)
 
 @blueprint.get('/api/admin/audit')
 def audit_log():
@@ -402,7 +413,7 @@ def admission_control():
             from app.bootstrap.operations import audit
             audit(g.identity['username'], 'maintenance', 'platform', details=json.dumps(saved, ensure_ascii=False))
             g.audit_forwarded = True
-        from app.bootstrap.global_vars import runnings
+        from app.bootstrap.running_state import runnings
         return success_msg({**admission.maintenance(), 'reserved': runnings.count(), 'active': [{k: r.get(k) for k in ('run_id', 'pid', 'task_name', 'status', 'start_time')} for r in journal.active(operations._directory)]})
     except ValueError as exc:
         return (error_msg(str(exc)), 400)

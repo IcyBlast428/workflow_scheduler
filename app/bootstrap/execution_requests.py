@@ -7,10 +7,16 @@ import logging
 import threading
 import time
 import uuid
-from app.bootstrap import admission, schedule_spool
-from app.bootstrap.operational_policy import load, parameters
+
+from app.bootstrap import admission, coordination, schedule_spool
+from app.bootstrap.dispatch_spec import TaskInvocation, dispatch_group
+from app.bootstrap.invocation_resolver import historical_invocation, release_invocation, scheduled_invocation
+from app.bootstrap.operational_policy import load
 from app.bootstrap.timebase import business_now
 from app.bootstrap.runtime_metrics import capacity_event
+from app.shared.errors import CapacityUnavailable, MaintenanceClosed, PlanCancelled
+from app.shared.parameters import parameters
+
 logger = logging.getLogger(__name__)
 _started = False
 _dispatch_lock = threading.Lock()
@@ -60,11 +66,20 @@ def enqueue(pid, kind, context, actor, identifier=None, delay=0):
         raise ValueError('请求编号无效。')
     now = business_now()
     dispatch_policy = load('dispatch')
-    with admission.store() as db:
+    with admission.store(write_scope='queue') as db:
         encoded = json.dumps(context, ensure_ascii=False)
         db.execute('BEGIN')
         existing = db.execute('SELECT pid,kind,payload FROM work_requests WHERE id=?', (identifier,)).fetchone()
         if existing:
+            # An HTTP retry must keep the original server-selected entry, including
+            # receipts written before it was recorded independently of the version.
+            if existing[2] != encoded and kind in ('manual', 'trial', 'backfill'):
+                previous = json.loads(existing[2])
+                if 'entry' in previous:
+                    context['entry'] = previous['entry']
+                else:
+                    context.pop('entry', None)
+                encoded = json.dumps(context, ensure_ascii=False)
             if existing != (pid, kind, encoded):
                 raise RuntimeError('请求编号已被其他内容使用。')
             return identifier
@@ -80,26 +95,6 @@ def enqueue(pid, kind, context, actor, identifier=None, delay=0):
     return identifier
 
 
-def historical_invocation(pid, context):
-    """Resolve the frozen invocation of a replay request queued before its retirement."""
-    from app.bootstrap.task_loader import resolve_main_file
-    from app.bootstrap.task_packages import release, release_dir
-    version = context['version']
-    data = release(pid, version)
-    root = release_dir(pid, version)
-    if data['status'] not in ('ready', 'applied'):
-        raise ValueError('历史版本未就绪或已经清理。')
-    try:
-        entry = resolve_main_file(root / 'code', context['entry'])
-        python = root / data['python']
-        with entry.open('rb') as stream:
-            checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
-    except OSError as exc:
-        raise ValueError('历史版本文件不可读取。') from exc
-    if not python.is_file() or checksum != context['entry_sha256']:
-        raise ValueError('历史入口或运行环境不可用，或入口校验值已变化。')
-    return entry, python
-
 def retry_result(record):
     if (record['status'] != 'failed' or record.get('source') == 'trial' or record.get('replay_of')
             or record.get('exit_cause', 'script_error') != 'script_error'
@@ -114,7 +109,12 @@ def retry_result(record):
     with admission.store() as db:
         if db.execute('SELECT 1 FROM work_requests WHERE id=?', (key,)).fetchone():
             return
-    enqueue(record['pid'], 'retry', dict(version=record['code_version']['task_release'], retry_of=record['run_id'], retry_attempt=attempt + 1, business_date=record.get('business_date', ''), parameters=record.get('parameters', policy['parameters'])), 'automatic-retry', identifier=key, delay=policy['retry_delay'] * 2 ** attempt)
+    code = record['code_version']
+    context = dict(version=code['task_release'], retry_of=record['run_id'], retry_attempt=attempt + 1,
+                   business_date=record.get('business_date', ''), parameters=record.get('parameters', policy['parameters']))
+    if code.get('entry'):
+        context['entry'] = code['entry']
+    enqueue(record['pid'], 'retry', context, 'automatic-retry', identifier=key, delay=policy['retry_delay'] * 2 ** attempt)
 
 def _full(db, pid, policy, replacing=0):
     # A tracked synchronous submission occupies no waiting-queue slot.
@@ -200,7 +200,8 @@ def _persist_scheduled(item, *, recovering):
     from app.bootstrap.task_packages import storage_root
     from pathlib import Path
     args, limits = item['args'], item['limits']
-    pid = args[1]
+    invocation = TaskInvocation.from_args(args)
+    pid = invocation.pid
     planned = dt.datetime.fromisoformat(item['planned'])
     identifier = schedule_spool.identifier(item)
     policy = load('dispatch')
@@ -222,7 +223,7 @@ def _persist_scheduled(item, *, recovering):
     due = planned + dt.timedelta(seconds=offset)
     version = ''
     try:
-        parts = Path(args[0]).resolve().relative_to(storage_root().resolve()).parts
+        parts = Path(invocation.main_file_path).resolve().relative_to(storage_root().resolve()).parts
         if len(parts) >= 5 and parts[1] == 'releases' and (parts[3] == 'code'):
             version = parts[2]
     except ValueError:
@@ -235,6 +236,14 @@ def _persist_scheduled(item, *, recovering):
         identity = dict(context, scheduled_time=str(planned.date()), merge_revision=item['merge_revision'])
         context.update(merge_revision=item['merge_revision'], merge_after=str(due),
                        merge_key=hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest())
+    # Dual-write after computing the existing merge identity. Rollback readers
+    # still see the exact same scheduled_args, limits, entry and version.
+    if len(args) == 9:
+        context['invocation'] = invocation.snapshot(version)
+    if version:
+        # Keep the merge identity compatible with snapshots from before the
+        # upgrade. It already includes the absolute scheduled path.
+        context['entry'] = '/'.join(parts[4:])
     # APScheduler calls this while holding its job-store lock. Serialize with
     # set_maintenance in the same admission-store transaction, so this thread
     # never waits for a process lock held by a caller of scheduler.add_job().
@@ -356,8 +365,7 @@ def _group_prefix(rows, group):
         args = context.get('scheduled_args')
         if (context.get('source') != 'scheduled' or context.get('actor') != 'scheduler'
                 or context.get('merge_key') or context.get('downtime') or context.get('replay_of')
-                or not isinstance(args, list) or len(args) != 9 or args[1] != pid or args[5] != group
-                or type(args[8]) is not int or args[8] < 1
+                or not isinstance(args, list) or dispatch_group(pid, context) != group
                 or not isinstance(context.get('version', ''), str)
                 or not isinstance(context.get('scheduled_time'), str)
                 or key != schedule_spool.identifier(dict(args=args, planned=context['scheduled_time']))):
@@ -367,21 +375,21 @@ def _group_prefix(rows, group):
 
 def _verified_prefix(batch):
     """Recheck the same configuration and pinned version as actual dispatch."""
-    from app.bootstrap import core, task_packages
+    from app.bootstrap import task_loader, task_packages
     pairs = [(pid, ctx['version']) for _, pid, ctx, _ in batch if ctx.get('version')]
     releases = task_packages.release_records(pairs)
     for key, pid, context, expiry in batch:
-        spec = core.get_task_spec(pid, core.TASK_DIR)
+        spec = task_loader.get_task_spec(pid)
         if not spec or spec.get('error') or spec.get('main_file_error'):
             break
         try:
-            core.scheduled_invocation(pid, spec, context)
+            scheduled_invocation(pid, spec, context)
             if context.get('version'):
                 data = releases[pid, context['version']]
                 if data['version'] != context['version']:
                     break
-                core.release_invocation(pid, data)
-        except (admission.PlanCancelled, ValueError, KeyError, TypeError, OSError):
+                release_invocation(pid, data, context)
+        except (PlanCancelled, ValueError, KeyError, TypeError, OSError):
             # Let the normal path record the precise terminal outcome.
             break
         yield key, pid, expiry
@@ -389,8 +397,8 @@ def _verified_prefix(batch):
 
 def _defer_group(batch, group):
     """After an actual rejection, defer only a verified prefix. Never admit here."""
-    from app.bootstrap import core, dispatch_control
-    from app.bootstrap.global_vars import runnings
+    from app.bootstrap import dispatch_control
+    from app.bootstrap.running_state import runnings
     from app.bootstrap.operational_policy import DISPATCH_DEFAULT, quota
     from app.bootstrap.receipt_retention import any_retired
 
@@ -401,7 +409,7 @@ def _defer_group(batch, group):
     if not runnings.group_wait_reason(group, capacity, set(), budget):
         return 0
 
-    with core._configuration_lock, admission.lock:
+    with coordination.configuration_lock, admission.lock:
         try:
             candidates = list(_verified_prefix(batch))
         except (ValueError, KeyError, TypeError, OSError):
@@ -463,7 +471,7 @@ def _dispatch(now):
     budget = dispatch_control.available_slots()
     if not budget:
         return
-    from app.bootstrap.global_vars import runnings
+    from app.bootstrap.running_state import runnings
     policy = load('dispatch')
     long_limit = policy.get('max_long_active', 0)
     exclude_long = bool(long_limit and runnings.long_count() >= long_limit)
@@ -513,29 +521,46 @@ def _dispatch(now):
             dispatched += 1
             from app.bootstrap.runtime_metrics import record_delay
             record_delay('queue:dispatch_wait', created, business_now())
-        except (admission.CapacityUnavailable, admission.MaintenanceClosed) as exc:
+        except (CapacityUnavailable, MaintenanceClosed) as exc:
             # 明确未获准启动才退回 pending；稍后重试并继续寻找未受组配额阻挡的任务。
             with admission.store() as db:
                 db.execute("UPDATE work_requests SET status='pending',due_at=?,message=? WHERE id=? AND status='dispatching'", (str(business_now() + dt.timedelta(seconds=1)), _wait_message(exc), identifier))
-            if isinstance(exc, admission.MaintenanceClosed) or not dispatch_control.available_slots():
+            if isinstance(exc, MaintenanceClosed) or not dispatch_control.available_slots():
                 break
-            args = context.get('scheduled_args')
-            if (kind == 'scheduled' and args and len(args) == 9 and args[5]
+            group = dispatch_group(pid, context) if kind == 'scheduled' else ''
+            if (group
                     and index + 1 >= examined_until and index + 2 < len(rows)):
-                batch = list(_group_prefix(rows[index + 1:], args[5]))
+                batch = list(_group_prefix(rows[index + 1:], group))
                 # Only inspect a given prefix once, even if a guard forces fallback.
                 examined_until = index + 1 + len(batch)
                 if len(batch) >= 2:
-                    deferred_until = index + 1 + _defer_group(batch, args[5])
+                    deferred_until = index + 1 + _defer_group(batch, group)
             continue
-        except admission.PlanCancelled as exc:
+        except PlanCancelled as exc:
             status, run_id, message = ('cancelled', None, str(exc)[:500])
         except Exception as exc:
             status, run_id, message = ('unknown', None, str(exc)[:500])
         with admission.store() as db:
             db.execute("UPDATE work_requests SET status=?,run_id=?,message=? WHERE id=? AND status='dispatching'", (status, run_id, message, identifier))
 
-def queue_status(status='', query='', page=1, include_names=False, pid=''):
+# Display order only. Use the same keys before pagination and after the settings
+# joins. Dispatch still selects by priority and due time in the worker above.
+_QUEUE_DISPLAY_ORDER = """
+    ORDER BY CASE WHEN status='unknown' THEN 0
+                  WHEN status='pending' AND LENGTH(expires_at)>0 THEN 1
+                  WHEN status='pending' THEN 2
+                  WHEN status IN ('expired','rejected') THEN 3 ELSE 4 END,
+             CASE WHEN status='unknown' THEN created_at
+                  WHEN status='pending' THEN expires_at END ASC,
+             created_at DESC, id
+"""
+
+
+def _queue_window(end):
+    return str(end - dt.timedelta(hours=24)), str(end)
+
+
+def queue_status(status='', query='', page=1, include_names=False, pid='', window_end=''):
     from app.bootstrap import dispatch_control, queue_monitor
     valid = {'pending', 'dispatching', 'accepted', 'expired', 'rejected', 'unknown', 'reviewed', 'cancelled', 'merged'}
     if status and status not in valid:
@@ -553,6 +578,19 @@ def queue_status(status='', query='', page=1, include_names=False, pid=''):
     if status:
         clauses.append('status=?')
         params.append(status)
+    if window_end:
+        # Only accept a server-style business timestamp. Old status-only links
+        # still search all retained records, including missed schedules.
+        if status not in ('expired', 'rejected', 'merged'):
+            raise ValueError('该队列状态不支持按近 24 小时筛选。')
+        try:
+            end = dt.datetime.fromisoformat(window_end)
+            if end.tzinfo is not None or str(end) != window_end:
+                raise ValueError
+            params.extend(_queue_window(end))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError('队列统计时间无效。') from exc
+        clauses.append('created_at BETWEEN ? AND ?')
     if pid:
         clauses.append('pid=?')
         params.append(pid)
@@ -564,7 +602,9 @@ def queue_status(status='', query='', page=1, include_names=False, pid=''):
     now = business_now()
     size = 25 if include_names else 100
     with admission.store() as db:
-        counts = dict(db.execute("SELECT status,COUNT(*) FROM work_requests WHERE status IN ('pending','dispatching','unknown') OR created_at>=? GROUP BY status", (str(now - dt.timedelta(hours=24)),)))
+        counts = dict(db.execute("SELECT status,COUNT(*) FROM work_requests "
+                                 "WHERE status IN ('pending','dispatching','unknown') "
+                                 "OR created_at BETWEEN ? AND ? GROUP BY status", _queue_window(now)))
         oldest, occupied = db.execute("SELECT MIN(CASE WHEN status='pending' THEN created_at END),COUNT(*) "
                                       "FROM work_requests WHERE status IN ('pending','dispatching') AND kind<>'direct'").fetchone()
         total = db.execute('SELECT COUNT(*) FROM work_requests' + where, params).fetchone()[0]
@@ -573,15 +613,12 @@ def queue_status(status='', query='', page=1, include_names=False, pid=''):
             SELECT page_rows.*,priority.payload,workload.payload FROM (
                 SELECT id,pid,kind,status,created_at,due_at,expires_at,message,run_id,
                        CASE WHEN kind='missed' AND status='expired' THEN payload ELSE NULL END AS missed
-                FROM work_requests """ + where + """
-                ORDER BY CASE WHEN status='pending' THEN 0 WHEN status IN ('expired','rejected','unknown') THEN 1 ELSE 2 END,
-                         created_at DESC,id LIMIT ? OFFSET ?
+                FROM work_requests """ + where + _QUEUE_DISPLAY_ORDER + """
+                LIMIT ? OFFSET ?
             ) page_rows
             LEFT JOIN settings priority ON priority.key='queue_priority:' || page_rows.pid
             LEFT JOIN settings workload ON workload.key='long_task:' || page_rows.pid
-            ORDER BY CASE WHEN status='pending' THEN 0 WHEN status IN ('expired','rejected','unknown') THEN 1 ELSE 2 END,
-                     created_at DESC,id
-        """, (*params, size, (page - 1) * size)).fetchall()
+        """ + _QUEUE_DISPLAY_ORDER, (*params, size, (page - 1) * size)).fetchall()
     policy = load('dispatch')
     wait = max(0, int((now - dt.datetime.fromisoformat(oldest)).total_seconds())) if oldest else 0
     backlog = dict(queue_monitor.monitor.snapshot(), occupied=occupied, maximum=policy['max_pending'],
@@ -599,7 +636,7 @@ def queue_status(status='', query='', page=1, include_names=False, pid=''):
             item['message'] = '等待长任务并发名额。'
         item['task_name'] = names.get(item['pid'], item['pid'])
         item['wait_seconds'] = max(0, int((now - dt.datetime.fromisoformat(item['created_at'])).total_seconds())) if item['status'] == 'pending' else None
-    return dict(state, counts=counts, items=items, total=total, page=page, page_size=size,
+    return dict(state, counts=counts, as_of=str(now), items=items, total=total, page=page, page_size=size,
                 oldest_wait_seconds=wait, backlog=backlog)
 
 def cancel(identifier):

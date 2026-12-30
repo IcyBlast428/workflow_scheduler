@@ -33,7 +33,7 @@ class RuntimeReadModelTests(unittest.TestCase):
                 patch('app.bootstrap.system_metrics.cpu_monitor_current', return_value=metrics), \
                 patch.object(task_loader, '_discover_task_specs', side_effect=[[{'pid': 'old'}], [{'pid': 'new'}]]) as discover, \
                 patch.object(task_loader, 'time') as clock, \
-                patch.object(views, '_event_snapshot', side_effect=lambda specs: {'tasks': specs}):
+                patch('app.bootstrap.runtime_query.event_snapshot', side_effect=lambda specs: {'tasks': specs}):
             clock.monotonic.side_effect = [0, 5, 6]
             task_loader.invalidate_task_cache()
             self.addCleanup(task_loader.invalidate_task_cache)

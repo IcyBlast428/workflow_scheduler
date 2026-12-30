@@ -4,26 +4,10 @@ import difflib
 from pathlib import Path
 import re
 
+from app.shared.errors import EvidenceError, SourceError
+from app.shared.redaction import redact_excerpt, redact_text
 
-class EvidenceError(ValueError):
-    def __init__(self, message, status=400):
-        super().__init__(message)
-        self.status = status
-
-
-_MASK = '［已脱敏］'
 _TRUNCATED = ' …［节选］'
-_SECRET_KEY = re.compile(
-    r'''(?ix)(?:(?<![\w.-])[\w.-]{0,80}(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|
-    access[_-]?key|authorization|cookie|credential|connection[_-]?string|dsn)|
-    密码|密钥|令牌)["']?\s*(?:[:=]|\s+--?\s*|\s+(?=["']))'''
-)
-_URI = re.compile(r'(?i)\b(?:[a-z][\w+.-]*://[^\s\'"<>]+|jdbc:[^\s\'"<>]+)')
-_AUTH = re.compile(r'(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+')
-_TOKEN = re.compile(r'\b(?:eyJ[\w-]+\.[\w-]+\.[\w-]+|(?:sk-|glpat-|gh[pousr]_)[\w-]{8,})\b')
-_PEM = re.compile(r'-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\r\n]*PRIVATE KEY-----|\Z)')
-_KEY_BODY = re.compile(r'^\s*[+\- ]?\s*[a-zA-Z0-9+/]{48,}={0,2}\s*$')
-_MULTILINE_SECRET = re.compile(r'''(?:[:=]\s*(?:[\[(\\|>]|"""|\x27\x27\x27)?|-----BEGIN .*PRIVATE KEY-----)\s*$''')
 _ID = re.compile(r'[a-f0-9]{32}')
 _PID = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}')
 _ROLES = {'admin', 'maintainer', 'operator', 'viewer'}
@@ -31,22 +15,6 @@ _LOG_SELECTION = re.compile(r'〔重点日志[：:]\s*([^〕]{0,160})〕')
 _LOG_METADATA = re.compile(r'〔重点日志[^〕\r\n]*(?:〕|(?=\r?$))', re.M)
 _LOG_ID = re.compile(r'L[1-9][0-9]{0,5}')
 _MAX_LOG_HIGHLIGHTS = 4
-
-
-def redact_text(text):
-    """Drop complete credential-bearing lines before excerpting logs, diff or questions."""
-    text = _PEM.sub(_MASK, str(text or ''))
-    lines = []
-    for line in text.splitlines():
-        if _SECRET_KEY.search(line) or _KEY_BODY.fullmatch(line) or re.search(
-                r'(?i)(?:^|\s)--?(?:password|token|secret|api-key)\s+\S', line):
-            lines.append(_MASK)
-            if _MULTILINE_SECRET.search(line):
-                # Continuation syntax varies across logs, YAML and Python. Drop the remainder of this excerpt.
-                break
-        else:
-            lines.append(_TOKEN.sub(_MASK, _AUTH.sub(_MASK, _URI.sub(_MASK, line))))
-    return '\n'.join(lines).strip()
 
 
 def _clip(value, limit):
@@ -96,7 +64,6 @@ def authorize(kind, form, identity):
             raise EvidenceError('没有查看这项任务资料的权限。', 403)
         if kind == 'optimization' and 'file' in form:
             from app.bootstrap.ai_optimization import validate_review_file
-            from app.bootstrap.task_source import SourceError
             try:
                 validate_review_file(form['file'])
             except SourceError as exc:
@@ -221,14 +188,7 @@ def _failure(form):
         if end <= start:
             continue
         previous = end
-        excerpt = ''.join(lines[start:end])
-        # A line excerpt may start inside a private key or multiline credential literal.
-        prefix = ''.join(lines[:start])
-        if prefix.rfind('-----BEGIN ') > prefix.rfind('-----END ') or any(
-                _SECRET_KEY.search(line) and _MULTILINE_SECRET.search(line)
-                for line in lines[max(0, start - 8):start]):
-            excerpt = '［可能包含多行凭据，本片段已省略］'
-        text = redact_text(excerpt)
+        text = redact_excerpt(lines, start, end)
         candidates = {}
         if verified_encoding:
             text, candidates = _number_log_lines(text, lines[start:end], offsets, start)
@@ -249,7 +209,6 @@ def _task_spec(form):
 
 def optimization_sources(form, expected_version=None):
     from app.bootstrap.ai_optimization import sources
-    from app.bootstrap.task_source import SourceError
     try:
         spec = _task_spec(form)
         version = _source_version(spec)
@@ -264,7 +223,6 @@ def optimization_sources(form, expected_version=None):
 
 def optimization_files(form, identity):
     from app.bootstrap.ai_optimization import review_files
-    from app.bootstrap.task_source import SourceError
     authorize('optimization', form, identity)
     try:
         return review_files(_task_spec(form))
@@ -274,7 +232,6 @@ def optimization_files(form, identity):
 
 def _description(form):
     from app.bootstrap.ai_task_source import description_sources
-    from app.bootstrap.task_source import SourceError
     spec = _task_spec(form)
     try:
         rows = description_sources(spec)
@@ -297,7 +254,6 @@ def quick_lookup_evidence(kind, form):
         if stamp:
             if kind == 'optimization' and 'file' in form:
                 from app.bootstrap.ai_optimization import check_review_file
-                from app.bootstrap.task_source import SourceError
                 try:
                     check_review_file(spec, form['file'])
                 except SourceError as exc:

@@ -13,6 +13,7 @@ from urllib.parse import quote
 import zipfile
 import uuid
 
+from app.bootstrap import coordination
 from app.bootstrap import gitlab_updates as updates, task_packages as packages
 
 
@@ -296,8 +297,7 @@ def stage(identifier, actor, fields=None):
         _target(config, item['sha'], client)
     finally:
         client.close()
-    from app.bootstrap.core import _configuration_lock
-    with _configuration_lock:
+    with coordination.configuration_lock:
         _candidate(identifier)  # Recheck registry CAS after network requests.
         managed = packages.registry()
         record = managed.get(item['pid'])
@@ -378,10 +378,9 @@ def remove(identifier, actor):
 
 def recover(identifier, actor):
     """Rebind only an explicitly confirmed existing identity; never run old code."""
-    from app.bootstrap.core import _configuration_lock
     from app.bootstrap.schedule_config import disable_saved_schedule_for_recycle
     from app.extensions import scheduler
-    with _configuration_lock:
+    with coordination.configuration_lock:
         item = _candidate(identifier)
         config = updates.configuration()
         _candidate(identifier)  # Bind against this configuration revision only.

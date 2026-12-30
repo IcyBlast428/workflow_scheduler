@@ -1,7 +1,7 @@
 """Admin-only staged platform bootstrap configuration; no live database migration."""
-import time
 from flask import Blueprint, request, g
 from app.bootstrap import platform_config as settings
+from app.bootstrap.platform_probe import probe
 from app.bootstrap.global_vars import success_msg, error_msg
 from app.settings import AUTH_ADMIN_USERNAME
 from app.bootstrap import nacos_connections, nacos_reconciliation
@@ -14,20 +14,6 @@ def can_edit():
     """平台主库只能由环境指定的内置管理员修改，不能仅依据 admin 角色放行。"""
     identity = getattr(g, 'identity', None) or {}
     return identity.get('role') == 'admin' and identity.get('username') == AUTH_ADMIN_USERNAME
-
-
-def probe(profile):
-    """用独立连接只读检查候选库；不能初始化表、迁移数据或替换当前连接池。"""
-    from app.bootstrap.database import GaussDB
-    from scripts.init_database import validate
-    began = time.monotonic()
-    try:
-        with GaussDB(config_override=profile, pooled=False) as db:
-            validate(db)
-    except Exception:
-        # 驱动异常可能带连接串或密码，管理接口统一返回可操作且不含凭据的提示。
-        raise ValueError('平台连接测试未通过：请检查地址、账号、驱动及目标库结构。不会自动建表或迁移数据。') from None
-    return {'ready': True, 'elapsed_ms': round((time.monotonic()-began)*1000, 1)}
 
 
 @blueprint.get('/api/admin/platform-database')

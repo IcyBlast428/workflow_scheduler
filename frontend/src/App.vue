@@ -382,6 +382,7 @@
     :can-manage="canManage"
     @close="detailPid = ''"
     @reinstall="openReinstall"
+    @investigate="investigate"
     @confirm-restore="confirmRestore"
   />
   <ExecutionDialog
@@ -422,7 +423,6 @@ import TaskWorkspaceView from './views/TaskWorkspaceView.vue';
 import ExecutionLogsView from './views/ExecutionLogsView.vue';
 import SystemEventsView from './views/SystemEventsView.vue';
 import { assetFailure, isAssetFailure } from './assetRecovery';
-import { useBackendStatus } from './composables/useBackendStatus';
 import { useLiveUpdates } from './composables/useLiveUpdates';
 import { useWorkspaceRefresh } from './composables/useWorkspaceRefresh.js';
 
@@ -430,23 +430,23 @@ import {
   defineAsyncComponent,
   onErrorCaptured,
   computed,
-  nextTick,
   onMounted,
   onUnmounted,
-  reactive,
   ref,
   watch,
 } from 'vue';
 import ModalShell from './components/ModalShell.vue';
 import { readPreference, writePreference } from './workspacePreferences';
-import { readRoute, routeHash } from './routeLocation';
-import { eventValues, filterValues, investigationHash, readFilter } from './investigationRoutes.js';
+import { readRoute } from './routeLocation.js';
+import { useWorkspaceSession } from './composables/useWorkspaceSession.js';
+import { useWorkspaceDialogs } from './composables/useWorkspaceDialogs.js';
+import { useWorkspaceNavigation } from './composables/useWorkspaceNavigation.js';
+import { eventValues } from './investigationRoutes.js';
 import { useSystemEvents } from './composables/useSystemEvents.js';
 import BrandLogo from './components/BrandLogo.vue';
 import { useGitlabUpdates } from './composables/useGitlabUpdates';
 import UserMenu from './components/UserMenu.vue';
-import { api, clearToken, getToken, setToken } from './api';
-import { copyText } from './clipboard';
+import { api } from './api';
 import { navItems } from './workspaceNavigation.js';
 import { useScheduleWorkspace } from './composables/useScheduleWorkspace.js';
 import { useTaskActions } from './composables/useTaskActions.js';
@@ -454,7 +454,7 @@ import ConfirmDialog from './components/ConfirmDialog.vue';
 import ScheduleDialog from './components/ScheduleDialog.vue';
 import { useTaskWorkspace } from './composables/useTaskWorkspace';
 import { useLogWorkspace } from './composables/useLogWorkspace';
-import { recentDates } from './timebase';
+import { displayDateTime } from './timebase';
 import { useDashboardWorkspace } from './composables/useDashboardWorkspace';
 import MaintenanceControl from './components/MaintenanceControl.vue';
 import ExecutionDialog from './components/ExecutionDialog.vue';
@@ -501,82 +501,31 @@ function showNavHint(item, event) {
   };
 }
 
-const ready = ref(false);
-const token = ref(getToken());
-const workspaceReady = ref(false);
-const refreshToken = computed(() => workspaceReady.value ? token.value : '');
-let acceptedHash = window.location.hash;
-const initialRoute = readRoute(acceptedHash);
-const view = ref(initialRoute.view);
-const matrixTab = ref(initialRoute.params.get('tab') || 'logs');
-const queueFilter = ref(null);
-let queueValues = {};
-const packageDialog = ref(null);
-// Keep the directory draft when returning from code review, never across sessions.
-const starterDraft = ref({});
-watch(token, () => { starterDraft.value = {}; });
-const mobileNavOpen = ref(false);
-const mobileToggle = ref(null);
-function closeMobileNav() {
-  if (!mobileNavOpen.value) return;
-  mobileNavOpen.value = false;
-  mobileToggle.value?.focus();
-}
-const loginLoading = ref(false);
-const detailPid = ref('');
-const taskDetail = ref(null);
-const executionRunId = ref('');
-const executionHistory = ref(null);
-const drawerRunId = computed(() => {
-  const id = executionHistory.value?.logid;
-  return executionRunId.value || (/^[a-f0-9]{32}$/.test(id) ? id : '');
-});
+const view = ref(readRoute(window.location.hash).view);
 const toastStack = ref(null);
-const content = ref(null);
-function focusContent() {
-  content.value?.focus({ preventScroll: true });
-  content.value?.scrollIntoView({ block: 'start' });
-}
 const { confirmState, requestConfirm, resolveConfirm } = useConfirm();
-
+function pushToast(type, title, message) {
+  toastStack.value?.show(type, title, message);
+}
 
 const {
-  backendStatus,
-  markBackendHealthy,
-  checkBackend: probeBackend,
-} = useBackendStatus();
-const hasBackendWarning = computed(() => !backendStatus.reachable ||
-  Object.values(backendStatus.components || {}).some(item => item.status === 'unavailable'));
-
-const loginForm = reactive({
-  username: '',
-  password: '',
+  ready, token, workspaceReady, refreshToken, backendStatus, hasBackendWarning, markBackendHealthy,
+  loginLoading, loginForm, loginError, passwordInput, user, canManage, canPublish, canOperate, canOpenView,
+  bootstrap, checkBackend, retryBootstrap, handleLogin, handleLogout, handleRequestFailure,
+} = useWorkspaceSession({
+  view, pushToast, requestConfirm,
+  switchView: target => switchView(target),
+  applyRoute: () => applyRoute(),
+  closeWorkspace() {
+    closeDialogs();
+    scheduleDialog.open = false;
+    scheduleDialog.data = null;
+    stopLiveEvents();
+  },
 });
-const passwordInput = ref(null), loginError = ref('');
-
-
-const user = reactive({
-  project: '',
-  name: '',
-  avatar: '',
-  roles: [],
-  taskAccess:{capabilities:[]},
-});
-const canManage = computed(() => user.roles.includes('admin'));
-const canPublish = computed(() => canManage.value ||
-  (user.roles.includes('maintainer') && user.taskAccess.capabilities.includes('publish')));
 const gitlabEnabled = computed(() => Boolean(token.value) && canManage.value);
 const { unreadCount: unreadUpdates, accept: acceptGitlabState } = useGitlabUpdates(gitlabEnabled);
-const canOperate = computed(() => canManage.value || user.roles.includes('maintainer'));
-const visibleNavItems = computed(() =>
-  navItems.filter(item => ['tasks', 'matrix'].includes(item.id) ||
-    (item.id === 'dashboard' && canManage.value) || (item.id === 'gitlab' && canPublish.value)),
-);
-
-function canOpenView(target) {
-  return canManage.value || ['tasks', 'matrix', 'taskLogs'].includes(target) ||
-    (target === 'gitlab' && canPublish.value);
-}
+watch(token, () => toastStack.value?.clear(), { flush: 'sync' });
 
 const {
   tasks,
@@ -621,7 +570,7 @@ const {
   searchTaskLogs,
   setTaskLogPage,
   setTaskLogPageSize,
-} = useLogWorkspace({ markBackendHealthy, handleRequestFailure, syncRoute });
+} = useLogWorkspace({ markBackendHealthy, handleRequestFailure, syncRoute: () => syncRoute() });
 const {
   systemLogs,
   applySystemLogRoute,
@@ -648,11 +597,24 @@ const { stopLiveEvents } = useLiveUpdates({
 });
 const {refreshActiveView} = useWorkspaceRefresh({token: refreshToken, view, loadDashboard, loadTasks, loadGroups,
   loadTaskLogs, loadSystemLogs, loadSystemIds, checkBackend, backendStatus, pushToast});
-const modal = reactive({
-  open: false,
-  title: '',
-  content: '',
-  wrap: true,
+const {
+  packageDialog, starterDraft, openPackages, openReinstall, refreshPackageTasks, detailPid, taskDetail,
+  executionRunId, executionHistory, drawerRunId, openExecution, linkExecutionHistory, closeExecution,
+  openTaskLog, openHistoryRecord, openActiveExecution, modal, showModal, closeModal, toggleWrap,
+  copyModalContent, closeDialogs,
+} = useWorkspaceDialogs({
+  token, canPublish, switchView: target => switchView(target), requestConfirm, pushToast, handleRequestFailure,
+  loadTasks, loadGroups,
+});
+
+const {
+  visibleNavItems, activeNav, mobileNavOpen, mobileToggle, closeMobileNav, content, focusContent,
+  matrixTab, queueFilter, applyRoute, switchView, replaceFilter, saveQueueFilter, syncRoute, investigate,
+  selectExecutionTab, openWaitingQueue, openDashboardLogs, openTaskHistory, openMatrixLogs, showFilteredTasks,
+} = useWorkspaceNavigation({
+  view, token, user, canManage, canPublish, canOpenView, workspaceReady, requestConfirm,
+  tasks, setTaskOverview, loadTasks, taskLogs, applyTaskLogRoute, matrixLogRange,
+  applySystemLogRoute, loadSystemLogs, detailPid, executionRunId, executionHistory,
 });
 
 const {
@@ -665,339 +627,13 @@ const {
 });
 const {pendingActions,editTask,handleCallTask,pauseTask,confirmRestore}=useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackendHealthy,handleRequestFailure,requestConfirm,pushToast,openExecution});
 
-const activeNav = computed(
-  () => navItems.find((item) => item.id === (['queue','taskLogs'].includes(view.value)?'matrix':['connections','repository'].includes(view.value)?'admin':view.value)) || navItems[0],
-);
-
-function pushToast(type, title, message) {
-  toastStack.value?.show(type, title, message);
-}
-watch(token, () => toastStack.value?.clear(), { flush: 'sync' });
-
-function isAuthError(error) {
-  return String(error?.code) === '50008';
-}
-
-async function handleRequestFailure(error, options = {}) {
-  if (isAuthError(error)) {
-    clearToken();
-    token.value = '';
-    pushToast('error', '会话已失效', '登录状态已过期，请重新登录。');
-    return true;
-  }
-
-  if (
-    error?.code === 'NETWORK_ERROR' ||
-    error?.code === 'INVALID_JSON_RESPONSE'
-  ) {
-    backendStatus.reachable = false;
-    backendStatus.error = error.message;
-    backendStatus.message = error.message;
-  } else if (String(error?.code || '').startsWith('HTTP_5')) {
-    probeBackend();
-  }
-
-  if (options.state) {
-    options.state.error = error.message;
-  }
-  if (options.toastTitle) {
-    pushToast('error', options.toastTitle, error.message);
-  }
-  return false;
-}
-
-async function checkBackend(options = {}) {
-  const reachable = await probeBackend();
-  if (!reachable && !options.silent)
-    pushToast('error', '后端不可达', backendStatus.error);
-  return reachable;
-}
-
-async function retryBootstrap() {
-  const reachable = await checkBackend();
-  if (reachable) {
-    ready.value = true;
-  }
-}
-
-function showModal(title, content) {
-  modal.title = title;
-  modal.content = formatModalContent(content);
-  modal.wrap = true;
-  modal.open = true;
-}
-
-function formatModalContent(content) {
-  if (content === undefined || content === null || content === '') {
-    return ' ';
-  }
-  if (typeof content === 'string') {
-    return content;
-  }
-  try {
-    return JSON.stringify(content, null, 2);
-  } catch (error) {
-    return String(content);
-  }
-}
-
-function closeModal() {
-  modal.open = false;
-}
-
-function toggleWrap() {
-  modal.wrap = !modal.wrap;
-}
-
-async function copyModalContent() {
-  if (await copyText(modal.content || '')) {
-    pushToast('success', '复制成功', '日志内容已复制到剪贴板。');
-  } else {
-    pushToast('error', '复制失败', '请选中日志文字，再用系统的复制命令。');
-  }
-}
-
-async function loadUser() {
-  const data = await api.userInfo();
-  markBackendHealthy();
-  user.project = data.project || '定时任务调度';
-  user.name = data.name || 'Admin';
-  user.avatar = data.avatar || '/static/img/head.gif';
-  user.roles = data.roles || [];
-  user.taskAccess=data.task_access || {capabilities:[]};
-
-  if (data.csrf_token) {
-    setToken(data.csrf_token);
-    token.value = data.csrf_token;
-  }
-  if (!canOpenView(view.value)) await switchView('tasks');
-  const prefix = canManage.value ? '/admin/' : '/viewer/';
-  window.history.replaceState(null, '', prefix + window.location.hash);
-}
-
-async function handleLogin() {
-  if (loginLoading.value) return;
-  loginError.value = '';
-  loginLoading.value = true;
-  workspaceReady.value = false;
-  try {
-    const data = await api.login({ ...loginForm });
-    loginForm.password = '';
-    user.roles = data.role ? [data.role] : [];
-    markBackendHealthy();
-    setToken(data.csrf_token);
-    token.value = data.csrf_token;
-    await loadUser();
-    await applyRoute();
-    workspaceReady.value = true;
-  } catch (error) {
-    const expired = await handleRequestFailure(error);
-    if (!expired && !backendStatus.error) {
-      loginError.value = error.message;
-      if (error.code === 'HTTP_401') {
-        loginForm.password = '';
-        await nextTick();
-        passwordInput.value?.focus();
-      }
-    }
-  } finally {
-    loginLoading.value = false;
-  }
-}
-
-async function handleLogout() {
-  if(!await confirmUnsaved(requestConfirm))return;
-
-  try {
-    await api.logout();
-  } catch (error) {
-    await handleRequestFailure(error);
-  }
-  clearToken();
-  token.value = '';
-  workspaceReady.value = false;
-  user.roles = [];
-  packageDialog.value = null;
-  detailPid.value = '';
-  closeExecution();
-  scheduleDialog.open = false;
-  scheduleDialog.data = null;
-  closeModal();
-  stopLiveEvents();
-}
-
-async function switchView(nextView, params = {}) {
-  if (token.value && !canOpenView(nextView === 'queue' ? 'matrix' : nextView)) nextView = 'tasks';
-  const hash = nextView === 'queue' ? routeHash('matrix', { tab: 'queue' }) : routeHash(nextView, nextView === 'gitlab' ? params : {});
-  const route = readRoute(hash);
-  if (route.view !== view.value && !await confirmUnsaved(requestConfirm)) return;
-  const changedTaskScope = setTaskOverview('');
-  if (route.view === 'systemLogs' && view.value !== 'systemLogs') applySystemLogRoute(route.params);
-  view.value = route.view;
-  matrixTab.value = route.params.get('tab') || 'logs';
-  acceptedHash = hash;
-  window.location.hash = acceptedHash;
-  const fromMenu = mobileNavOpen.value;
-  mobileNavOpen.value = false;
-  if (changedTaskScope && route.view === 'tasks') loadTasks();
-  if (fromMenu) await nextTick(focusContent);
-}
-
-function openPackages(pid) {
-  detailPid.value = '';
-  if (pid) packageDialog.value = { pid };
-  else switchView('packages');
-}
-async function openReinstall(pid) {
-  if (!pid || !canPublish.value || packageDialog.value) return;
-  const session = token.value;
-  if (!await confirmUnsaved(requestConfirm) || session !== token.value || !canPublish.value) return;
-  detailPid.value = '';
-  packageDialog.value = { pid, reinstall: true };
-}
-async function refreshPackageTasks() {
-  await Promise.all([loadTasks(), loadGroups()]);
-}
-
-function openTaskLog(row) {
-  openExecution('', row);
-}
-
-async function applyRoute(event) {
-  const hash = window.location.hash;
-  const route = readRoute(hash);
-  if (token.value && user.roles.length && !canOpenView(route.view)) {
-    switchView('tasks');
-    return;
-  }
-  if ((route.view !== view.value || route.pid !== detailPid.value) && !await confirmUnsaved(requestConfirm)) {
-    const previousHash = event?.oldURL ? new URL(event.oldURL).hash : acceptedHash;
-    window.history.replaceState(null, '', previousHash || routeHash(view.value));
-    return;
-  }
-  if (hash !== window.location.hash) return;
-  const previous = view.value;
-  acceptedHash = hash;
-  view.value = route.view;
-  matrixTab.value = route.params.get('tab') || 'logs';
-  if (!token.value) return;
-  detailPid.value = route.run ? '' : route.pid;
-  if (executionHistory.value?.logid !== route.run) executionHistory.value = null;
-  executionRunId.value = route.run;
-  const changedTaskScope = setTaskOverview(route.view === 'tasks' ? route.params.get('overview') : '');
-  if (changedTaskScope && route.view === 'tasks') loadTasks();
-  if (route.view === 'taskLogs') applyTaskLogRoute(route.params);
-  if (route.view === 'systemLogs' && applySystemLogRoute(route.params) &&
-      previous === 'systemLogs' && workspaceReady.value) loadSystemLogs();
-  applyQueueRoute(route);
-}
-function investigate(payload) {
-  if (!canManage.value) return;
-  const hash = investigationHash(payload);
-  if (hash && hash !== location.hash) location.hash = hash;
-}
-function replaceFilter(target, values) {
-  const current = readRoute(location.hash);
-  if (current.view !== target || view.value !== target) return;
-  acceptedHash = routeHash(target, { ...Object.fromEntries(current.params), ...values });
-  history.replaceState(history.state, '', acceptedHash);
-}
-function applyQueueRoute(route) {
-  if (!['matrix', 'queue', 'taskLogs'].includes(route.view) || !canManage.value) {
-    queueValues = {};
-    queueFilter.value = null;
-    return;
-  }
-  if (route.view !== 'queue' && route.params.get('tab') !== 'queue') return;
-  const filter = readFilter(route.params, 'queue');
-  const next = filterValues(filter);
-  // A drawer open/close on the same page must not erase unsent search text.
-  if (Object.keys(next).some(key => next[key] !== queueValues[key])) queueFilter.value = filter;
-  queueValues = next;
-}
-function saveQueueFilter(filter) {
-  const route = readRoute(location.hash);
-  if (!(route.view === 'queue' || (route.view === 'matrix' && route.params.get('tab') === 'queue'))) return;
-  queueValues = filterValues(filter);
-  replaceFilter(route.view, queueValues);
-}
-function syncRoute() {
-  const current = readRoute(window.location.hash);
-  const values = Object.fromEntries(current.params);
-  if(!detailPid.value || current.pid!==detailPid.value){delete values.detail;delete values.detailRun;}
-  values.pid = detailPid.value;
-  values.run = executionRunId.value;
-  if (view.value === 'taskLogs') Object.assign(values, logRouteValues());
-  const hash = routeHash(view.value, values);
-  if (hash !== window.location.hash) {
-    const dashboard = current.view === 'dashboard' && view.value === 'dashboard';
-    if (dashboard && (current.pid || current.run) && !values.pid && !values.run) {
-      // Closing an overlay must not put the just-closed run behind the Back button.
-      // A direct link has no known return entry, so keep the user on this page.
-      if (window.history.state?.dashboardReturn === hash) window.history.back();
-      else window.history.replaceState(null, '', hash);
-    } else {
-      const origin = dashboard && !current.pid && !current.run ? { dashboardReturn: window.location.hash } : null;
-      window.history.pushState(origin, '', hash);
-    }
-  }
-  acceptedHash = hash;
-}
-function logRouteValues() {
-  return {
-      taskid: taskLogs.params.taskid,
-      taskname: taskLogs.params.taskname,
-      state: taskLogs.params.taskstate,
-      start: taskLogs.params.startDate,
-      end: taskLogs.params.endDate,
-      scope: taskLogs.params.scope,
-      from: matrixLogRange.value[0] || '',
-      to: matrixLogRange.value[1] || '',
-  };
-}
-window.addEventListener('hashchange', applyRoute);
-watch([detailPid, executionRunId], syncRoute);
-
-function openExecution(runId, history = null) {
-  detailPid.value = '';
-  executionHistory.value = history;
-  executionRunId.value = runId;
-}
-function linkExecutionHistory(runId) {
-  if (executionHistory.value?.logid === runId) executionRunId.value = runId;
-}
-function closeExecution() {
-  executionRunId.value = '';
-  executionHistory.value = null;
-}
-async function openActiveExecution(row) {
-  try {
-    const runs = await api.runs(row.id);
-    const active = runs.find((run) =>
-      ['running', 'queued'].includes(run.status),
-    );
-    if (active) openExecution(active.run_id);
-    else detailPid.value = row.id;
-  } catch (error) {
-    await handleRequestFailure(error, { toastTitle: '执行记录读取失败' });
-  }
-}
-function selectExecutionTab(tab) {
-  const hash=tab==='logs'?routeHash('taskLogs',logRouteValues()):routeHash('matrix',{tab,...(tab==='queue'?queueValues:{})});
-  if(hash!==window.location.hash)window.location.hash=hash;
-}
-function openHistoryRecord(record) {
-  openTaskLog({id:record.pid,name:record.name,logid:record.run_id,datetime:record.query_end || record.end_time});
-}
-function openWaitingQueue() {
-  if (canManage.value) window.location.hash = routeHash('matrix', { tab: 'queue', status: 'pending' });
-}
 async function rerunFromDashboard(task) {
   const session = token.value;
   if (!canManage.value || pendingActions[task.pid]) return;
   const confirmed = await requestConfirm({
     title: '重新执行任务？', message: task.name, eyebrow: '手动执行',
-    details: [task.pid, '将按当前配置手动执行一次，可能重复处理业务数据。不会重放历史参数。'],
+    details: [task.pid, '异常执行结束于 ' + displayDateTime(task.end_time),
+      '将按当前配置手动执行一次，可能重复处理业务数据。不会重放历史参数。'],
     confirmText: '确认执行',
   });
   if (!confirmed || session !== token.value || view.value !== 'dashboard' || pendingActions[task.pid]) return;
@@ -1019,78 +655,12 @@ async function rerunFromDashboard(task) {
   }
   await handleCallTask(row);
 }
-function openDashboardLogs(hour) {
-  if (!hour) {
-    window.location.hash = routeHash('taskLogs', { ...recentDates(), scope: 'all' });
-    return;
-  }
-  const day = hour.slice(0, 10);
-  if (hour.length === 10) {
-    window.location.hash = routeHash('taskLogs', {
-      scope: 'all', start: day, end: day, from: day + ' 00:00:00', to: day + ' 23:59:59.999999',
-    });
-    return;
-  }
-  // The history endpoint accepts inclusive end times, down to microseconds.
-  window.location.hash = routeHash('taskLogs', {
-    scope: 'all', start: day, end: day, from: hour, to: hour.slice(0, 13) + ':59:59.999999',
-  });
-}
-function openTaskHistory(record) {
-  const dates=recentDates();
-  const end=record.end_time?.slice(0,10) || dates.end;
-  window.location.hash=routeHash('taskLogs',{taskid:record.pid,scope:'all',start:end<dates.start?end:dates.start,end:end<dates.start?end:dates.end});
-}
-function openMatrixLogs(record) {
-  // A bucket can end at midnight, while its inclusive query ends on the previous day.
-  const { query_start: from, query_end: to } = record;
-  window.location.hash = routeHash('taskLogs', {
-    taskid: record.pid, scope: record.scope || 'online', from, to,
-    start: (from || record.start_time).slice(0, 10), end: (to || record.end_time).slice(0, 10),
-  });
-}
-function showFilteredTasks(status) {
-  window.location.hash = routeHash('tasks', { overview: status || 'all' });
-}
-// Keep a dashboard link reloadable without overwriting the user's saved list.
-watch(() => tasks.overview, overview => {
-  if (!overview || view.value !== 'tasks') return;
-  const current = readRoute(window.location.hash);
-  if (current.view !== 'tasks' || current.params.get('overview') === overview) return;
-  current.params.set('overview', overview);
-  acceptedHash = routeHash('tasks', Object.fromEntries(current.params));
-  window.history.replaceState(window.history.state, '', acceptedHash);
-});
-onMounted(async () => {
-  if (!navItems.some((item) => item.id === view.value)) {
-    view.value = 'dashboard';
-  }
 
-  const reachable = await checkBackend({ silent: true });
-  ready.value = true;
-
-  if (!reachable) {
-    return;
-  }
-  const hadToken = Boolean(token.value);
-  try {
-    await loadUser();
-    await applyRoute();
-    workspaceReady.value = true;
-  } catch (error) {
-    if (isAuthError(error)) {
-      clearToken();
-      token.value = '';
-    }
-    if (hadToken || !isAuthError(error))
-      pushToast('error', '登录状态检查失败', error.message);
-  }
+onMounted(() => {
+  if (!navItems.some(item => item.id === view.value)) view.value = 'dashboard';
+  return bootstrap();
 });
-
-onUnmounted(() => {
-  window.removeEventListener('hashchange', applyRoute);
-  stopLiveEvents();
-});
+onUnmounted(() => stopLiveEvents());
 </script>
 
 <style scoped>

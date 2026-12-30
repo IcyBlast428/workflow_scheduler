@@ -87,7 +87,8 @@ export function useTaskActions({view,taskLogs,loadTasks,loadTaskLogs,markBackend
       }
     } catch (error) {
       await handleRequestFailure(error, { toastTitle: '任务触发失败' });
-      if (error.code === 'HTTP_409' && await requestConfirm({title:'核对原执行请求',message:'请先查看执行记录，确认原请求是否已经执行。',details:['只在确认需要新的执行后清除原请求编号，否则再次点击会继续核对原请求。','清除后再次手动执行可能重复业务操作。'],confirmText:'已核对，允许新请求',cancelText:'继续保留原请求',danger:true})) api.discardManualRequest(pid);
+      const uncertain = error.errorCode ? error.errorCode === 'OUTCOME_UNKNOWN' : error.code === 'HTTP_409';
+      if (uncertain && await requestConfirm({title:'核对原执行请求',message:'请先查看执行记录，确认原请求是否已经执行。',details:['只在确认需要新的执行后清除原请求编号，否则再次点击会继续核对原请求。','清除后再次手动执行可能重复业务操作。'],confirmText:'已核对，允许新请求',cancelText:'继续保留原请求',danger:true})) api.discardManualRequest(pid);
     } finally {
       delete pendingActions[pid];
     }

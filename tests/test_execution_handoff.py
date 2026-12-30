@@ -20,7 +20,7 @@ class ExecutionHandoffTests(unittest.TestCase):
         job = add.call_args.kwargs
         # Avoid contaminating another test if the assertion about capacity fails.
         self.addCleanup(runnings.remove, job['args'][-1])
-        self.addCleanup(core._manual_reservations.pop, job['id'], None)
+        self.addCleanup(core.manual_submissions.take, job['id'])
         self.assertEqual(run_id, job['kwargs']['run_id'])
         return job
 
@@ -36,7 +36,7 @@ class ExecutionHandoffTests(unittest.TestCase):
                 self.execute(job)
             start.assert_not_called()
             self.assertEqual(runnings.count(self.pid), 0)
-            self.assertNotIn(job['id'], core._manual_reservations)
+            self.assertNotIn(job['id'], core.manual_submissions)
             core.my_listener(SimpleNamespace(code=EVENT_JOB_ERROR, job_id=job['id']))
             record = operations.read_run(job['kwargs']['run_id'])
             self.assertEqual(record['status'], 'failed')
@@ -125,6 +125,57 @@ class ExecutionHandoffTests(unittest.TestCase):
         self.assertTrue(record['history_saved'])
         self.assertTrue(record['log_error'])
         self.assertFalse(runnings.is_running(self.pid))
+
+    def test_registration_failure_after_popen_still_reaps_the_child_once(self):
+        job = self.submit()
+        children = []
+        popen = execution.subprocess.Popen
+
+        def capture(*args, **kwargs):
+            children.append(popen(*args, **kwargs))
+            return children[-1]
+
+        with (patch.object(execution.subprocess, 'Popen', capture),
+              patch.object(runnings, 'set_process', side_effect=RuntimeError('registration failed')),
+              patch.object(execution, 'release_reservation', wraps=execution.release_reservation) as release,
+              self.assertLogs(execution.logger, level='ERROR')):
+            self.assertEqual(self.execute(job), 1)
+        release.assert_called_once_with(job['args'][-1])
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].returncode)
+        self.assertTrue(children[0].stdout.closed)
+        record = operations.read_run(job['kwargs']['run_id'])
+        self.assertEqual(record['exit_cause'], 'executor_error')
+        self.assertEqual(record['process_id'], children[0].pid)
+        self.assertFalse(runnings.is_running(self.pid))
+
+    def test_protected_slot_released_once_even_if_heartbeat_cleanup_fails(self):
+        from app.bootstrap import operational_policy
+        job = self.submit()
+        load = operational_policy.load
+
+        def policy(kind, *args, **kwargs):
+            result = load(kind, *args, **kwargs)
+            return dict(result, failure_pause=True) if kind == 'task' else result
+
+        slots = []
+
+        def fail(run_id):
+            slots.append(bool(runnings.is_running(self.pid)))
+            raise RuntimeError('heartbeat unavailable')
+
+        with (patch.object(operational_policy, 'load', policy),
+              patch.object(operations, 'forget_run_heartbeat', side_effect=fail),
+              patch.object(execution, 'release_reservation', wraps=execution.release_reservation) as release,
+              self.assertLogs(operations.logger, level='ERROR')):
+            self.assertEqual(self.execute(job), 0)
+        # Both the terminal checkpoint and history_saved can clear telemetry.
+        self.assertTrue(slots and all(slots))
+        release.assert_called_once_with(job['args'][-1])
+        self.assertFalse(runnings.is_running(self.pid))
+        record = operations.read_run(job['kwargs']['run_id'])
+        self.assertEqual(record['status'], 'success')
+        self.assertTrue(record['history_saved'])
 
     def test_running_write_failure_retains_actual_start_evidence(self):
         script = Path(shared._tmp.name) / 'checkpoint.py'

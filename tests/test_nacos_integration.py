@@ -138,7 +138,8 @@ class NacosIntegrationTests(unittest.TestCase):
     def test_platform_reconcile_stages_after_interrupted_local_save(self):
         from app.api import platform_database as api
         form = {**platform_config.saved(), **self.form(), 'schema':'wfs', 'driver':'DWS'}
-        with patch.object(api, 'probe', return_value={'ready':True}):
+        with patch.object(api, 'probe', return_value={'ready':True}) as probe, \
+                patch('app.bootstrap.platform_probe.probe', probe):
             with patch.object(platform_config, 'save', side_effect=OSError()):
                 response = self.post('platform-database/save', form)
             self.assertEqual(response.status_code, 503, response.json)
@@ -168,7 +169,8 @@ class NacosIntegrationTests(unittest.TestCase):
     def test_platform_reconciliation_requires_durable_directory_even_after_rename(self):
         from app.api import platform_database as api
         form = {**platform_config.saved(), **self.form(), 'schema':'wfs', 'driver':'DWS'}
-        with patch.object(api, 'probe', return_value={'ready':True}):
+        with patch.object(api, 'probe', return_value={'ready':True}) as probe, \
+                patch('app.bootstrap.platform_probe.probe', probe):
             with patch.object(platform_config, 'sync_directory', side_effect=OSError('private-directory')) as sync:
                 self.assertEqual(self.post('platform-database/save', form).status_code, 503)
                 self.assertEqual(platform_config.saved()['revision'], 1)

@@ -101,11 +101,12 @@ class ScheduleRuleTests(unittest.TestCase):
         spec = {'pid':'completed-once','trigger':'date','schedule_rules':rules,
                 'schedule_configured':True,'schedule_enabled':True,'start_enabled':True,
                 'raw_start':'true','main_file_path':str(shared._tmp.name)+'/once.py'}
-        with patch.object(core,'discover_task_specs',return_value=[spec]), \
+        with patch('app.bootstrap.task_loader.discover_task_specs',return_value=[spec]), \
              patch.object(core.scheduler,'get_job',return_value=None), \
              patch.object(core.scheduler,'add_job') as add, \
              patch.object(core.scheduler,'resume_job'), \
-             patch.object(core,'_sync_job_stats'), patch.object(core,'record_application'):
+             patch('app.bootstrap.schedule_sync._sync_job_stats'), \
+             patch('app.bootstrap.scheduler_registration.record_application'):
             core.aps_start(task_pid=spec['pid'])
         add.assert_not_called()
 

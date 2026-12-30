@@ -53,10 +53,12 @@ test('health overview separates task counts from instance counts and limits reru
   await expect(band).toContainText('3 / 8');
   await expect(band.getByRole('button', {name:/今日执行/})).toContainText('110');
   await expect(band).toContainText('75.00%');
+  await expect(band.locator('.rate')).toContainText('成功 66 · 失败 22');
   const alerts = page.getByRole('region', {name:'异常任务'});
   await expect(alerts).toContainText('连败 4 次');
   const again = alerts.getByRole('button', {name:'重新执行'});
   await again.click();
+  await expect(page.getByRole('dialog')).toContainText('异常执行结束于 2026-11-02 21:20:18');
   await page.getByRole('dialog').getByRole('button', {name:'取消'}).click();
   expect(calls).toEqual([]);
   await again.click();

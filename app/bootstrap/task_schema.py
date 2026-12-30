@@ -35,7 +35,7 @@ def validate_tags(values):
     return list(dict.fromkeys((v.strip() for v in values)))
 
 def _put(key, revision, value, actor):
-    with admission.store() as db:
+    with admission.store(write_scope='configuration') as db:
         db.execute('BEGIN')
         row = db.execute('SELECT payload FROM settings WHERE key=?', (key,)).fetchone()
         old = json.loads(row[0]) if row else {'revision': 0}

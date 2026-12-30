@@ -143,9 +143,11 @@ class ExecutionRecoveryEfficiencyTests(unittest.TestCase):
             [('task', '{"deleted_at":"2026-01-01"}'), ('other', '{"deleted_at":null}')],
             [('task', '{"deleted_at":null}')],
         ]
-        with patch('app.bootstrap.core.aps_start') as refresh:
-            operations._reconcile_configuration()
+        from app.bootstrap import schedule_sync
+        with (patch.object(schedule_sync, 'GaussDB', self.platform),
+              patch.object(schedule_sync, 'sync_schedules') as refresh):
+            schedule_sync.reconcile_configuration()
             refresh.assert_called_once_with(task_pid='other', action='refresh')
             refresh.reset_mock()
-            operations._reconcile_configuration()
+            schedule_sync.reconcile_configuration()
             refresh.assert_called_once_with(task_pid='task', action='refresh')

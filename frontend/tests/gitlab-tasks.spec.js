@@ -25,6 +25,10 @@ test('GitLab task discovery, publication and deletion through Task Updates', asy
   await page.screenshot({path:'../data/gitlab-task-configuration.png',fullPage:true});
   await dialog.getByRole('button', {name:'获取 GitLab 版本并查看差异',exact:true}).click();
   await expect(dialog.getByLabel('发布版本预览')).toContainText('新增 2');
+  await dialog.getByRole('button',{name:'查看来源与其他版本'}).click();
+  await expect(dialog.getByLabel('发布任务名称')).toHaveValue('平台报表任务');
+  await dialog.getByRole('button',{name:'收起来源与版本'}).click();
+  await expect(dialog.getByLabel('发布任务名称')).toBeHidden();
   await expect(dialog.getByLabel('发布检查摘要')).toContainText('任务入口：main.py');
   await expect(dialog.getByLabel('仅显示变更文件')).toBeChecked();
   await dialog.getByRole('button', {name:'新增 helper.py',exact:true}).click();

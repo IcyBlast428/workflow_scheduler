@@ -3,7 +3,7 @@ from pathlib import PurePosixPath
 from flask import Blueprint, request, send_file
 from app.bootstrap.global_vars import success_msg, error_msg
 from app.bootstrap import task_artifacts as artifacts
-from app.bootstrap.task_source import SourceError
+from app.shared.errors import SourceError
 
 blueprint = Blueprint('task_artifacts', __name__)
 

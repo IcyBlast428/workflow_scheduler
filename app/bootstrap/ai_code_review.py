@@ -4,7 +4,7 @@ import json
 import re
 
 from app.bootstrap import ai_provider
-from app.bootstrap.ai_evidence import redact_text
+from app.shared.redaction import redact_text
 
 
 _PROMPT = """你是 Python 任务平台的性能代码审阅者。阅读本批提供的任务代码，寻找值得维护者实施或验证的具体优化。

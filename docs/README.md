@@ -12,6 +12,7 @@
 - [服务结构与已有实例运维](systemd-deployment.md)
 - [固定目录生产配置说明](../deploy/root-test/README.md)
 - [本机协议测试](local-postgres-windows.md)
+- [调度、执行与接口兼容](execution-contracts.md)
 - [任务发布](task-packages.md)
 - [GitLab 扫描与差异](gitlab-updates.md)
 - [独立环境与私有 PyPI](task-environments-and-nexus.md)

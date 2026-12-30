@@ -4,7 +4,7 @@ const pid = 'report';
 const active = 'a'.repeat(32), target = 'b'.repeat(32), previous = 'c'.repeat(32);
 const deepFile = 'archive/' + 'long-folder-'.repeat(18) + '/report.py';
 
-async function openHistory(page, { blockTrial = false, failRefresh = false } = {}) {
+async function openHistory(page, { blockTrial = false, failRefresh = false, paged = false } = {}) {
   const actions = [];
   const task = { pid, task_name: '每日汇总', revision: 5, active_version: active };
   const versions = [
@@ -31,6 +31,10 @@ async function openHistory(page, { blockTrial = false, failRefresh = false } = {
         failRefresh = false;
         return fail('版本读取暂不可用');
       }
+      if (paged) {
+        if (searchParams.get('before') === 'cursor') return reply({ task, versions:[versions[1], versions.at(-1)] });
+        return reply({task, versions:versions.filter(item => ![active,previous].includes(item.version)), next_cursor:'cursor'});
+      }
       return reply({ task, versions });
     }
     if (pathname === '/api/taskinfo/packages/preview') {
@@ -47,7 +51,9 @@ async function openHistory(page, { blockTrial = false, failRefresh = false } = {
         ...base, release: { ...release, main_file: 'main.py', manifest: paths.map(path => ({ path })) },
         changes: paths.map(path => ({ path, kind: 'modified' })),
         preflight: { entry_present: true, entry: 'main.py', environment_ready: true, active_instances: 2,
-          schedule_enabled: true, next_run_time: '2026-11-20 12:00:00' },
+          schedule_enabled: true, next_run_time: '2026-11-20 12:00:00',
+          execution_counts: paged ? null : {pending:8, dispatching:3, queued:2, running:1},
+          dependency_origin:{source:'file',requirements:[]},previous_additions:['openpyxl>=3.1'] },
         gates: { environment: 'test', window_open: true, require_trial: blockTrial, trial: { passed: false } },
       });
     }
@@ -69,6 +75,45 @@ async function openHistory(page, { blockTrial = false, failRefresh = false } = {
   const button = name => dialog.getByRole('button', { name, exact: true });
   return { dialog, preview, button, actions };
 }
+
+test('release impact separates evidence and keeps actions in reach when reviewing files', async ({page}) => {
+  const {dialog,button,actions} = await openHistory(page);
+  const summary = dialog.getByLabel('发布检查摘要');
+  await expect(summary).toContainText('2026-11-20 12:00:00');
+  await expect(summary).toContainText('main.py');
+  await expect(summary).toContainText('需人工确认');
+  await expect(summary).toContainText('可选 · 无成功记录');
+  await expect(summary).toContainText('等待派发 8');
+  await expect(summary).toContainText('运行中 1');
+  await expect(dialog.locator('.dependency-changes')).toContainText('未包含 openpyxl>=3.1');
+  for (const width of [1366, 390, 320]) {
+    await page.setViewportSize({width,height:width === 320 ? 568 : 768});
+    await summary.getByRole('button',{name:/查看文件差异/}).click();
+    await expect(dialog.locator('.file-controls')).toBeFocused();
+    await expect(dialog.locator('.file-controls')).toBeInViewport();
+    await expect(button('刷新发布检查')).toBeInViewport();
+    await expect(button('发布此版本')).toBeInViewport();
+    expect(await dialog.locator('.task-detail-body').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  expect(actions).toEqual([]);
+});
+
+test('active code stays directly accessible outside the loaded page and earlier versions are searchable', async ({page}) => {
+  const {dialog,button,actions} = await openHistory(page,{paged:true});
+  await expect(dialog.getByLabel('发布检查摘要')).toContainText('运行中 待确认');
+  await button('返回版本列表').click();
+  await button('查看当前版本').click();
+  await expect(dialog.getByLabel('当前代码详情')).toBeVisible();
+  await button('返回版本列表').click();
+  await dialog.getByRole('searchbox',{name:'搜索版本'}).fill('月底结账');
+  await expect(dialog.locator('.version-history')).toContainText('已加载的记录中没有匹配的版本');
+  await button('加载更早代码版本').click();
+  await expect(button('加载更早代码版本')).toHaveCount(0);
+  await expect(button('查看版本')).toHaveCount(1);
+  await button('查看版本').click();
+  await expect(button('回滚到此版本')).toBeVisible();
+  expect(actions).toEqual([]);
+});
 
 test('drafts follow their version, rollback is confirmed and a failed refresh never replays the write', async ({ page }) => {
   const { dialog, preview, button, actions } = await openHistory(page, { failRefresh: true });

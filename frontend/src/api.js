@@ -1,11 +1,13 @@
+import { requestRejected } from './requestOutcome.js';
 import { createRequestId } from './requestId.js';
 
 // 登录身份由会话 Cookie 验证；此令牌只用于 CSRF 校验，不能据此判断角色或权限。
 const TOKEN_KEY = 'wfs_csrf_token';
 
-function createError(message, code = 'REQUEST_ERROR') {
+function createError(message, code = 'REQUEST_ERROR', payload) {
   const error = new Error(message);
   error.code = code;
+  if (payload?.error_code) error.errorCode = payload.error_code;
   return error;
 }
 
@@ -43,7 +45,7 @@ async function request(path, options = {}) {
   const searchParams = new URLSearchParams();
   appendParams(searchParams, options.params);
   const query = searchParams.toString();
-  const headers = { ...(options.headers || {}) };
+  const headers = { 'X-WFS-Error-Contract': '1', ...(options.headers || {}) };
   const token = getToken();
 
   if (token && !['GET', 'HEAD'].includes(method)) {
@@ -94,10 +96,10 @@ async function request(path, options = {}) {
   }
 
   if (!response.ok && payload.code !== 50008 && !(options.acceptUnavailable && response.status === 503)) {
-    throw createError(payload.message || `服务请求失败（HTTP ${response.status}）。`, `HTTP_${response.status}`);
+    throw createError(payload.message || `服务请求失败（HTTP ${response.status}）。`, `HTTP_${response.status}`, payload);
   }
   if (payload.code !== 20000) {
-    throw createError(payload.message || '请求失败', payload.code);
+    throw createError(payload.message || '请求失败', payload.code, payload);
   }
   if (options.starterZip) throw createError('未收到任务模板压缩包，请重试。', 'INVALID_ZIP_RESPONSE');
   return payload.data;
@@ -127,9 +129,11 @@ export const api = {
   changeTaskDdl(pid,body) {return request('/api/taskinfo/ddl',{method:'POST',params:{pid},body});},
   dispatchStatus(params={}) { return request('/api/admin/operational/dispatch',{params}); },
   operationalPolicy(kind,pid='') { return request(`/api/admin/operational/policy/${kind}`,{params:{pid}}); },
+  taskConnections(pid) { return request('/api/admin/task-connections',{params:{pid}}); },
   saveOperationalPolicy(kind,body,pid='') { return request(`/api/admin/operational/policy/${kind}`,{method:'POST',params:{pid},body}); },
   reconcileDispatch(body) {return request('/api/admin/operational/dispatch/reconcile',{method:'POST',body});},
   cancelExecutionRequest(id) {return request('/api/admin/operational/requests',{method:'POST',body:{action:'cancel',id}});},
+  /** @returns {Promise<import('./contracts').ExecutionRequest[]>} */
   executionRequests(pid='') { return request('/api/admin/operational/requests',{params:{pid}}); },
   // 同一会话、任务和执行上下文复用请求编号，让结果不确定后的重试取回原回执。
   // 仅成功或明确拒绝时清除；网络超时保留编号，避免下一次点击启动重复任务。
@@ -142,7 +146,7 @@ export const api = {
       sessionStorage.removeItem(storageKey);return result;
     } catch(error) {
       error.requestId = identifier;
-      if(['HTTP_400','HTTP_401','HTTP_403','HTTP_404','HTTP_413'].includes(error.code))sessionStorage.removeItem(storageKey);
+      if (requestRejected(error)) sessionStorage.removeItem(storageKey);
       throw error;
     }
   },
@@ -189,7 +193,7 @@ export const api = {
   changeDatabaseConnection(action, body) { return request(`/api/admin/database-connections/${action}`, {method: 'POST', body, timeout: 65000}); },
   attention() { return request('/api/taskinfo/attention'); },
   storage(keep) { return request('/api/admin/storage', {params:{keep},timeout:20000}); },
-  packages(pid = '') { return request('/api/taskinfo/packages', { params: { pid } }); },
+  packages(pid = '', before = '') { return request('/api/taskinfo/packages', { params: before ? { pid, before } : { pid } }); },
   packagePreview(pid, version, path) { return request('/api/taskinfo/packages/preview', { params: { pid, version, path } }); },
   gitlabTasks() { return request('/api/taskinfo/packages/gitlab'); },
   gitlabTaskAction(body) { return request('/api/taskinfo/packages/gitlab', { method: 'POST', body, timeout: 65000 }); },
@@ -209,6 +213,7 @@ export const api = {
   userInfo() {
     return request('/api/user/info');
   },
+  /** @returns {Promise<{items: import('./contracts').TaskSummary[], total: number}>} */
   taskState(params) {
     return request('/api/taskinfo/state', { params });
   },
@@ -269,6 +274,7 @@ export const api = {
   },
   taskSources(pid, dir = '', offset = 0) { return request('/api/taskinfo/source', { params: { pid, dir, offset } }); },
   taskSource(pid, file) { return request('/api/taskinfo/source', { params: { pid, file } }); },
+  /** @returns {Promise<import('./contracts').ExecutionRun[]>} */
   runs(pid) { return request('/api/taskinfo/runs', { params: { pid } }); },
   execution(run_id, offset = 0) { return request('/api/taskinfo/run', { params: { run_id, offset } }); },
   logStorage(days) { return request('/api/admin/operational/log-storage', {params:{days}}); },

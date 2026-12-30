@@ -20,38 +20,40 @@
             <button v-if="canManage" type="button" class="btn subtle" @click="navigate('admin')">查看运行状态</button>
           </div>
           <ul v-if="issues.length" class="attention-list">
-            <li v-for="item in issues" :key="item.key">
+            <li v-for="item in issues" :key="noteKey(item)">
               <div>
                 <strong>{{ item.title }}</strong>
                 <p v-if="item.message">{{ item.message }}</p>
                 <small v-if="item.time" class="muted">{{ displayDateTime(item.time) }}</small>
                 <p v-if="item.resolution?.note">
-                  已处理：{{ item.resolution.note }}<template v-if="item.resolution.actor"> · {{ item.resolution.actor }}</template>
+                  {{ item.active ? '已记录，仍待核对' : '已处理' }} · {{ item.resolution.note }}<template v-if="item.resolution.actor"> · {{ item.resolution.actor }}</template>
                 </p>
+                <p v-if="item.can_annotate === false" class="hint">记录过多或列表有变化，请进入详情逐项核对。</p>
               </div>
               <div v-if="item.run_id || item.pid || canManage" class="filter-actions">
                 <button v-if="item.run_id" type="button" class="btn subtle" @click="navigate('execution', item.run_id)"><ActionIcon name="log" />查看执行</button>
                 <button v-else-if="item.pid" type="button" class="btn subtle" @click="navigate('detail', item.pid)"><ActionIcon name="task" />查看任务</button>
                 <template v-else-if="canManage && item.key === 'queue-expired'">
-                  <button type="button" class="btn subtle" @click="navigate('investigate', {target:'queue', status:'expired'})">查看等待超时</button>
-                  <button type="button" class="btn subtle" @click="navigate('investigate', {target:'queue', status:'rejected'})">查看未接收</button>
+                  <button type="button" class="btn subtle" @click="navigate('investigate', {target:'queue', status:'expired', window_end:item.window_end})">查看等待超时</button>
+                  <button type="button" class="btn subtle" @click="navigate('investigate', {target:'queue', status:'rejected', window_end:item.window_end})">查看未接收</button>
                 </template>
                 <button v-else-if="canManage && item.key.startsWith('queue-')" type="button" class="btn subtle"
                   @click="navigate('investigate', { target:'queue', status:item.key.startsWith('queue-backlog-') || item.key === 'queue-resource' ? 'pending' : item.key.slice(6) })">查看队列</button>
                 <button v-else-if="canManage && item.key.startsWith('alerts-')" type="button" class="btn subtle"
                   @click="navigate('investigate', { target:'alerts', status:item.key.slice(7) })">查看通知</button>
                 <button v-else-if="canManage" type="button" class="btn subtle" @click="navigate('admin')">平台设置</button>
-                <button v-if="canManage && !item.resolution?.note" type="button" class="btn" :disabled="saving"
-                  @click="openResolution(item.key)">记录处理结果</button>
+                <button v-if="canManage && item.can_annotate !== false && !item.resolution?.note" type="button" class="btn" :disabled="saving"
+                  @click="openResolution(noteKey(item))">记录处理结果</button>
               </div>
-              <form v-if="canManage && resolving === item.key" class="attention-resolution" @submit.prevent="resolve(item.key)">
+              <form v-if="canManage && resolving === noteKey(item)" class="attention-resolution" @submit.prevent="resolve(noteKey(item))">
+                <small v-if="item.active">说明仅关联本次异常。请在对应页面核对结果，保存说明不会解除异常。</small>
                 <input v-model.trim="note" class="input" aria-label="异常处理说明" maxlength="1000" :disabled="saving">
                 <button type="submit" class="btn" :disabled="saving || !note">保存处理结果</button>
                 <p v-if="resolutionError" class="inline-alert danger" role="alert">{{ resolutionError }}</p>
               </form>
             </li>
           </ul>
-          <p v-if="data.truncated" class="hint">更多记录可在执行记录中查询。</p>
+          <p v-if="data.truncated" class="hint">仅显示优先级较高的事项，更多详情请查看执行队列、通知和执行记录。</p>
           <p v-else-if="!schedulerUnhealthy && !issues.length" class="hint">当前没有待处理事项。</p>
         </template>
       </div>
@@ -79,11 +81,14 @@ const note = ref('');
 const saving = ref(false);
 const resolutionError = ref('');
 const issues = computed(() => data.value.issues || []);
+const noteKey = item => item.resolution_key || item.key;
 const schedulerUnhealthy = computed(() => data.value.scheduler?.healthy === false);
-const pendingCount = computed(() => issues.value.filter(item => !item.resolution?.note).length + Number(schedulerUnhealthy.value));
+const pendingCount = computed(() => issues.value.filter(item => item.active || !item.resolution?.note).length
+  + Number(schedulerUnhealthy.value && !issues.value.some(item => item.key === 'scheduler-progress')));
 const triggerLabel = computed(() => {
   if (error.value) return '运行状态读取失败';
-  if (pendingCount.value) return `待处理 ${pendingCount.value} 项`;
+  if (pendingCount.value) return `待处理 ${pendingCount.value}${data.value.truncated ? '+' : ''} 项`;
+  if (data.value.truncated) return '查看更多事项';
   return issues.value.length ? `已处理 ${issues.value.length} 项` : '';
 });
 let stopped = false;
@@ -107,6 +112,10 @@ async function load() {
     const result = await api.attention();
     if (!stopped) {
       data.value = result;
+      if (resolving.value && !issues.value.some(item => noteKey(item) === resolving.value)) {
+        resolving.value = '';
+        note.value = '';
+      }
       error.value = '';
     }
   } catch (err) {
@@ -153,6 +162,7 @@ onBeforeUnmount(() => { stopped = true; });
 .attention-list > li + li { border-top: 1px solid var(--line); }
 .attention-list p { margin: 4px 0; color: var(--muted); font-size: 13px; }
 .attention-resolution { display: flex; flex-wrap: wrap; gap: 8px; }
+.attention-resolution small { flex-basis: 100%; color: var(--muted-strong); }
 .attention-resolution .input { flex: 1 1 200px; min-width: 0; }
 .attention-resolution .inline-alert { flex-basis: 100%; color: var(--danger); }
 </style>

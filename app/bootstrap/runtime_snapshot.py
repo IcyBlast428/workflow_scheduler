@@ -45,12 +45,12 @@ def publish():
     if not WFS_ENABLE_SCHEDULER or not _publish_lock.acquire(blocking=False):
         return
     try:
-        from app.api.task.views import _event_snapshot
+        from app.bootstrap.runtime_query import event_snapshot
         from app.bootstrap.operations import service_state
         from app.bootstrap.system_metrics import TASK_EVENT_LIMIT, cpu_monitor_current, recent_task_starts
         from app.bootstrap.task_loader import discover_task_specs
         specs = discover_task_specs(max_age=TASK_DESCRIPTION_MAX_AGE_SECONDS)
-        value = _event_snapshot(specs)
+        value = event_snapshot(specs)
         starts = recent_task_starts(business_now()-dt.timedelta(minutes=2), include_active=True)
         active = [item for item in starts if not item.get('end_time')]
         completed = [item for item in starts if item.get('end_time')][-TASK_EVENT_LIMIT:]

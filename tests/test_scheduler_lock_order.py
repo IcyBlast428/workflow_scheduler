@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from app.bootstrap import admission, core, execution_requests
+from app.bootstrap import admission, coordination, core, execution_requests
 from app.bootstrap.timebase import business_now
 
 
@@ -33,7 +33,7 @@ class SchedulerLockOrderTests(unittest.TestCase):
         # nor its digest bucket exists. Keep the actual lookup on this path.
         db.execute.return_value.fetchone.return_value = (None,) * 5
         with (
-            patch.object(core, '_configuration_lock', ConfigurationLock()),
+            patch.object(coordination, 'configuration_lock', ConfigurationLock()),
             patch.object(admission, 'store', return_value=nullcontext(db)),
             patch.object(admission, 'maintenance', return_value={'enabled': False}),
             ThreadPoolExecutor(max_workers=1) as pool,

@@ -69,6 +69,23 @@ try {
   assert.equal(attempts.length, 2);
   assert.equal(attempts[0], attempts[1]);
   assert.deepEqual(opened, ['accepted']);
+  // A write may be committed even when the scheduler's response was lost.
+  const ids = [];
+  let signal = 'OUTCOME_UNKNOWN';
+  globalThis.fetch = async (_url, options) => {
+    ids.push(JSON.parse(options.body).request_id);
+    assert.equal(options.headers['X-WFS-Error-Contract'], '1');
+    return { ok: false, status: 409, headers: {get: () => 'application/json'},
+      json: async () => ({code: 100, error_code: signal, message: 'same text, different outcome'}) };
+  };
+  const submitTrial = () => api.submitExecutionRequest('trial-task', {kind: 'trial', context: {version: 'b'}});
+  await assert.rejects(submitTrial(), {errorCode: 'OUTCOME_UNKNOWN', code: 'HTTP_409'});
+  signal = 'EXECUTION_REJECTED';
+  await assert.rejects(submitTrial(), {errorCode: 'EXECUTION_REJECTED'});
+  await assert.rejects(submitTrial(), {errorCode: 'EXECUTION_REJECTED'});
+  assert.equal(ids.length, 3);
+  assert.equal(ids[0], ids[1], 'manual verification must retain the original request key');
+  assert.notEqual(ids[1], ids[2], 'only an explicit rejection permits a fresh key');
   useCrypto(undefined);
   assert.throws(createRequestId, /新版 Chrome 或 Edge/);
 } finally {

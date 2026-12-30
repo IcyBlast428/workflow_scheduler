@@ -1,16 +1,16 @@
 <template>
   <div class="version-history" aria-label="版本记录">
     <div v-if="entries.length > recentLimit" class="version-filter">
-      <input v-model="query" type="search" class="input" aria-label="搜索版本" placeholder="搜索版本号、操作人或发布说明">
+      <input v-model="query" type="search" class="input" aria-label="搜索版本" placeholder="搜索已加载的版本、操作人或发布说明">
       <span class="hint">{{ filtered.length }} / {{ entries.length }} 条</span>
     </div>
-    <p v-if="!filtered.length && !loading" class="hint">{{ entries.length ? '没有匹配的版本。' : '暂无版本记录。' }}</p>
+    <p v-if="!filtered.length && !loading" class="hint">{{ entries.length ? '已加载的记录中没有匹配的版本。' : '暂无版本记录。' }}</p>
     <template v-if="filtered.length">
       <div class="version-columns" aria-hidden="true">
         <span>类型</span><span>版本</span><span>状态</span><span>时间</span><span>操作人</span><span>操作</span>
       </div>
       <ul class="version-list">
-        <li v-for="item in expanded ? filtered : filtered.slice(0, recentLimit)" :key="item.key">
+        <li v-for="item in visible" :key="item.key">
           <span class="version-type">{{ item.kind === 'code' ? '任务代码' : '调度配置' }}</span>
           <span class="version-id mono" :title="String(item.version)">{{ item.label }}</span>
           <span class="version-state" :class="item.current ? 'current' : item.status">{{ item.current ? '当前' : labels[item.status] || '历史' }}</span>
@@ -26,6 +26,8 @@
         <ActionIcon :name="expanded ? 'up' : 'down'" />{{ expanded ? '收起更早记录' : '查看更早记录' }}
       </button>
     </template>
+    <button v-if="currentCode && inspect && !visible.some(item => item.kind === 'code' && item.current)"
+      type="button" class="btn" :disabled="busy" @click="inspect(currentCode, $event.currentTarget)">查看当前版本</button>
   </div>
 </template>
 
@@ -76,7 +78,11 @@ const filtered = computed(() => {
   return entries.value.filter(item => [item.label, item.version, item.actor, ...(item.search || [])]
     .some(field => String(field || '').toLowerCase().includes(value)));
 });
+const visible = computed(() => expanded.value ? filtered.value : filtered.value.slice(0, recentLimit));
 watch(query, () => { expanded.value = false; });
+watch(() => props.versions.length, (length, previous) => {
+  if (previous && length > previous) expanded.value = true;
+});
 </script>
 
 <style scoped>

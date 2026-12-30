@@ -73,7 +73,7 @@ def enqueue_result(db, record, output):
             db.execute_sql("INSERT INTO wfs_notifications(id,pid,channel,status,attempts,created_at,due_at,payload,message,kind,incident) VALUES(?,?,?,'pending',0,?,?,?,'',?,?)", params=(identifier, pid, channel, ended, ended, payload, kind, incident))
 
 def _resolve(db, receiver, channel):
-    from app.bootstrap.core import getReceiverList
+    from app.bootstrap.notification_recipients import getReceiverList
     return getReceiverList(receiver, 'telephone' if channel == 'sms' else 'email', db.get_connection())
 
 def _send(channel, recipients, pid, payload, kind):
@@ -91,29 +91,71 @@ def _send(channel, recipients, pid, payload, kind):
         send_mail(to_receivers=recipients, subject=f"WFS任务 {payload['task_name'] or pid} {label}", body=f"PID: {html.escape(pid)}<br/><pre>{html.escape(payload['output'])}</pre>")
     return True
 
+def _claim(identifier, attempts):
+    """Commit the send boundary before contacting the gateway, even across workers."""
+    with GaussDB() as db:
+        db.begin_transaction()
+        try:
+            rows = db.execute_query_sql(
+                "SELECT id FROM wfs_notifications WHERE id=? AND status='pending' AND attempts=? FOR UPDATE",
+                params=(identifier, attempts))
+            if rows:
+                db.execute_sql("UPDATE wfs_notifications SET status='sending',attempts=attempts+1 WHERE id=?",
+                               params=(identifier,))
+            db.set_commit()
+            return bool(rows)
+        except Exception:
+            db.set_rollback()
+            raise
+
+
+def _record_result(identifier, attempts, status, message):
+    # A late gateway response cannot overwrite recovery or manual resolution.
+    with GaussDB() as db:
+        db.execute_sql("UPDATE wfs_notifications SET status=?,message=? "
+                       "WHERE id=? AND status='sending' AND attempts=?",
+                       params=(status, message, identifier, attempts))
+
+
+def _deliver(identifier, pid, channel, raw, kind, attempts):
+    try:
+        payload = json.loads(raw)
+        with GaussDB() as db:
+            recipients = _resolve(db, payload['receiver'], channel)
+        if not recipients:
+            raise ValueError('没有可用的接收人')
+    except Exception as exc:
+        # No gateway call has started. Keep the original backoff and retry limit.
+        due = business_now() + dt.timedelta(seconds=min(3600, 30 * 2 ** (attempts + 1)))
+        with GaussDB() as db:
+            db.execute_sql("UPDATE wfs_notifications SET attempts=attempts+1,status=?,due_at=?,message=? "
+                           "WHERE id=? AND status='pending' AND attempts=?",
+                           params=('failed' if attempts + 1 >= 5 else 'pending', due, str(exc)[:1000],
+                                   identifier, attempts))
+        return
+    if not _claim(identifier, attempts):
+        return
+    try:
+        accepted = _send(channel, recipients, pid, payload, kind)
+        status, message = ('sent', '网关已接受') if accepted else ('unknown', '网关未确认；请核对发送记录后人工处理。')
+    except Exception as exc:
+        status, message = 'unknown', str(exc)[:1000]
+    _record_result(identifier, attempts + 1, status, message)
+
+
 def process_batch(limit=20, recover=False):
-    with _lock, GaussDB() as db:
-        if recover:
-            db.execute_sql("UPDATE wfs_notifications SET status='unknown',message='服务重启前发送未确认；请核对网关记录，系统不会自动重发。' WHERE status='sending'")
-        rows = db.execute_query_sql("SELECT id,pid,channel,payload,kind,attempts FROM wfs_notifications WHERE status='pending' AND due_at<=? ORDER BY due_at LIMIT ?", params=(business_now(), limit))
-        for identifier, pid, channel, raw, kind, attempts in rows:
-            payload = json.loads(raw)
-            try:
-                recipients = _resolve(db, payload['receiver'], channel)
-                if not recipients:
-                    raise ValueError('没有可用的接收人')
-            except Exception as exc:
-                attempts += 1
-                db.execute_sql('UPDATE wfs_notifications SET attempts=?,status=?,due_at=?,message=? WHERE id=?', params=(attempts, 'failed' if attempts >= 5 else 'pending', business_now() + dt.timedelta(seconds=min(3600, 30 * 2 ** attempts)), str(exc)[:1000], identifier))
-                continue
-            db.execute_sql("UPDATE wfs_notifications SET status='sending',attempts=attempts+1 WHERE id=? AND status='pending'", params=(identifier,))
-            try:
-                accepted = _send(channel, recipients, pid, payload, kind)
-                status, message = ('sent', '网关已接受') if accepted else ('unknown', '网关未确认；请核对发送记录后人工处理。')
-            except Exception as exc:
-                status, message = ('unknown', str(exc)[:1000])
-            db.execute_sql('UPDATE wfs_notifications SET status=?,message=? WHERE id=?', params=(status, message, identifier))
+    with _lock:
+        with GaussDB() as db:
+            if recover:
+                db.execute_sql("UPDATE wfs_notifications SET status='unknown',message='服务重启前发送未确认；请核对网关记录，系统不会自动重发。' WHERE status='sending'")
+            rows = db.execute_query_sql(
+                "SELECT id,pid,channel,payload,kind,attempts FROM wfs_notifications "
+                "WHERE status='pending' AND due_at<=? ORDER BY due_at,id LIMIT ?",
+                params=(business_now(), limit))
+        for row in rows:
+            _deliver(*row)
     return len(rows)
+
 
 def start_notifications():
     global _started

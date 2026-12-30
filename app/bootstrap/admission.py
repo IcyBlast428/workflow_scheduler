@@ -14,7 +14,10 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from app.bootstrap import coordination
 from app.bootstrap.timebase import business_now
+from app.shared.errors import CapacityUnavailable, InvalidRequestKey, MaintenanceClosed, PlanCancelled, RetryConflict
+
 lock = threading.RLock()
 _policy_lock = threading.RLock()
 _policy_cache = OrderedDict()
@@ -22,6 +25,12 @@ _policy_inflight = {}
 _policy_generation = 0
 _POLICY_TTL_SECONDS = 5
 _POLICY_CACHE_LIMIT = 512
+
+
+def check_downtime_maintenance(planned):
+    state = maintenance(fresh=True)
+    if state['enabled'] or (state.get('updated_at') or '') >= planned:
+        raise PlanCancelled('停机补跑已跨过维护切换，取消旧请求。')
 
 
 def _policy_marker():
@@ -78,9 +87,9 @@ if hasattr(os, 'register_at_fork'):
     os.register_at_fork(after_in_child=_reset_policy_after_fork)
 
 @contextmanager
-def store():
+def store(*, write_scope=None):
     from app.bootstrap.auxiliary_store import gauss_store
-    with gauss_store('admission') as db:
+    with gauss_store('admission', write_scope=write_scope) as db:
         yield db
 
 def _read_policy(key):
@@ -157,15 +166,6 @@ def set_maintenance(enabled, revision, reason, actor):
         invalidate_policy_cache()
     return value
 
-class CapacityUnavailable(ValueError):
-    pass
-
-class PlanCancelled(ValueError):
-    pass
-
-class RetryConflict(ValueError):
-    pass
-
 
 def _check_manual_retry(db, pid):
     # Check the journal first. The retry worker inserts the queue row before
@@ -182,9 +182,6 @@ def _check_manual_retry(db, pid):
         raise RetryConflict('任务已有自动重试，请先核对执行队列和执行记录，避免重复处理。')
 
 
-class MaintenanceClosed(RuntimeError):
-    pass
-
 def ensure_open(*, fresh=False):
     if maintenance(fresh=fresh)['enabled']:
         raise MaintenanceClosed('平台处于维护模式，暂不接受新的执行。')
@@ -192,17 +189,16 @@ def ensure_open(*, fresh=False):
 def manual_request(actor, pid, key, submit, *, direct=False):
     """用调用者提供的请求号防重复提交，不承诺业务副作用恰好一次。"""
     if not isinstance(key, str) or not re.fullmatch('[A-Za-z0-9_-]{16,100}', key):
-        raise ValueError('执行请求编号无效，请刷新后重试。')
+        raise InvalidRequestKey('执行请求编号无效，请刷新后重试。')
     # submit() also uses the configuration lock to register the execution.
     # Acquire it first, in the same order as release activation and cleanup.
-    from app.bootstrap.core import _configuration_lock
     # Queue submissions already own a row. A synchronous HTTP submission gets
     # its own tracking ID because receipt keys are scoped to the caller.
     tracking_id = 'direct:' + uuid.uuid4().hex if direct else None
-    with _configuration_lock, lock:
+    with coordination.configuration_lock, lock:
         # 先取策略再打开回执事务，避免持有一个连接时嵌套借取另一个连接。
         closed = maintenance()['enabled']
-        with store() as db:
+        with store(write_scope='queue') as db:
             db.execute('BEGIN')
             from app.bootstrap.receipt_retention import lookup
             row = lookup(db, actor, key)
@@ -234,19 +230,19 @@ def manual_request(actor, pid, key, submit, *, direct=False):
                 raise RuntimeError('未返回执行编号，请核对执行记录；不会自动重复启动。')
         # 只有明确尚未接收的拒绝才释放请求号；结果不明确时必须保留证据。
         except (CapacityUnavailable, MaintenanceClosed, PlanCancelled) as exc:
-            with store() as db:
+            with store(write_scope='queue') as db:
                 db.execute('DELETE FROM receipts WHERE actor=? AND key=?', (actor, key))
                 if direct:
                     db.execute("UPDATE work_requests SET status='rejected',message=? WHERE id=?", (str(exc)[:500], tracking_id))
             raise
         except Exception:
-            with store() as db:
+            with store(write_scope='queue') as db:
                 message = '执行未确认，请先核对原执行记录。'
                 db.execute("UPDATE receipts SET status='unknown',message=? WHERE actor=? AND key=?", (message, actor, key))
                 if direct:
                     db.execute("UPDATE work_requests SET status='unknown',message=? WHERE id=?", (message, tracking_id))
             raise
-        with store() as db:
+        with store(write_scope='queue') as db:
             db.execute("UPDATE receipts SET status='accepted',run_id=? WHERE actor=? AND key=?", (run_id, actor, key))
             if direct:
                 db.execute("UPDATE work_requests SET status='accepted',run_id=? WHERE id=?", (run_id, tracking_id))

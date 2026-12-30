@@ -78,6 +78,69 @@ class ScaleTests(unittest.TestCase):
         with GaussDB() as db:
             self.assertFalse(db.execute_query_sql('SELECT failures FROM wfs_run_totals WHERE pid=?',params=(self.pid,)))
 
+    def test_slow_gateway_releases_the_only_database_connection_before_sending(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from app.bootstrap import platform_config, platform_pool
+        limits = dict(platform_config.active(), web_pool_size=1, scheduler_pool_size=1,
+                      web_max_overflow=0, scheduler_max_overflow=0, pool_timeout=0.5)
+        platform_pool.dispose()
+        self.addCleanup(platform_pool.dispose)
+        self.enterContext(patch.object(platform_config, 'active', return_value=limits))
+        self._notice()
+        sending, finish = threading.Event(), threading.Event()
+
+        def slow(*args):
+            sending.set()
+            return finish.wait(timeout=10)
+
+        with patch.object(notifications, '_resolve', return_value=['test@example.invalid']), \
+                patch.object(notifications, '_send', side_effect=slow) as send, ThreadPoolExecutor(1) as workers:
+            batch = workers.submit(notifications.process_batch)
+            try:
+                self.assertTrue(sending.wait(timeout=5))
+                # Simulate an unrelated reader while the external transport is blocked.
+                with GaussDB() as db:
+                    self.assertEqual(db.execute_query_sql('SELECT status,attempts FROM wfs_notifications WHERE id=?',
+                                                          params=(self.pid,))[0][0], 'sending')
+                self.assertFalse(notifications._claim(self.pid, 0))
+            finally:
+                finish.set()
+            batch.result(timeout=5)
+            send.assert_called_once()
+        self.assertEqual(self._notice_state(), ('sent', 1))
+        self.assertTrue(all(pool['limit'] == 1 and not pool['timeouts'] for pool in platform_pool._payload()['pools']))
+
+    def _notice(self):
+        with GaussDB() as db:
+            db.execute_sql("INSERT INTO wfs_notifications(id,pid,channel,status,attempts,created_at,due_at,payload,message,kind,incident) "
+                           "VALUES(?,?,'email','pending',0,?,?,?,'','failure','test')",
+                           params=(self.pid, self.pid, ops.now(), ops.now(), json.dumps({'receiver':'test'})))
+
+    def _notice_state(self):
+        with GaussDB() as db:
+            return tuple(db.execute_query_sql('SELECT status,attempts FROM wfs_notifications WHERE id=?', params=(self.pid,))[0])
+
+    def test_recipient_retry_and_lost_gateway_receipt_have_different_recovery(self):
+        self._notice()
+        with patch.object(notifications, '_resolve', side_effect=ValueError('no recipient')), \
+                patch.object(notifications, '_send') as send:
+            notifications.process_batch()
+            send.assert_not_called()
+        self.assertEqual(self._notice_state(), ('pending', 1))
+        with GaussDB() as db:
+            db.execute_sql('UPDATE wfs_notifications SET due_at=? WHERE id=?', params=(ops.now(), self.pid))
+        with patch.object(notifications, '_resolve', return_value=['test@example.invalid']), \
+                patch.object(notifications, '_send', return_value=True) as send:
+            with patch.object(notifications, '_record_result', side_effect=OSError('lost receipt')):
+                with self.assertRaises(OSError):
+                    notifications.process_batch()
+            self.assertEqual(self._notice_state(), ('sending', 2))
+            notifications.process_batch(recover=True)
+            notifications._record_result(self.pid, 2, 'sent', 'late')
+            self.assertEqual(self._notice_state(), ('unknown', 2))
+            send.assert_called_once()
+
     def test_alert_cooldown_recovery_and_timeout_never_resends(self):
         with GaussDB() as db:
             db.execute_sql('INSERT INTO wfs_job_stats(pid,task_name,email_receiver) VALUES(?,?,?)',params=(self.pid,self.pid,'test'))

@@ -6,7 +6,7 @@ import json
 import threading
 from app.bootstrap import matrix_history
 from app.bootstrap.database import GaussDB
-from app.bootstrap.global_vars import ignores
+from app.bootstrap.running_state import ignores
 from app.bootstrap import journal, operations
 from app.bootstrap.task_loader import discover_task_specs
 from app.bootstrap.timebase import business_now, business_time

@@ -84,15 +84,34 @@ class Result:
         return iter(self.rows)
 
 
+_ADMISSION_WRITES = {
+    # Keep receipt retirement and all mixed transactions on the full lock.
+    "queue": ("receipts", "work_requests"),
+    "configuration": ("settings", "ddl_history", "hook_events"),
+}
+
+
 class Store:
-    def __init__(self, namespace, database):
+    def __init__(self, namespace, database, *, write_scope=None):
         self.namespace, self.database, self.locked = namespace, database, False
+        if write_scope is not None and (namespace != "admission" or write_scope not in _ADMISSION_WRITES):
+            raise ValueError("Unknown state write scope")
+        self.write_tables = _ADMISSION_WRITES.get(write_scope)
+
+    def _check_write(self, sql):
+        # Narrow scopes are opt-in. Reject new statement forms or cross-scope
+        # writes instead of silently taking more locks out of order.
+        if self.write_tables is None or sql.lstrip().upper().startswith("SELECT"):
+            return
+        target = re.match(r"\s*(?:INSERT\s+INTO|DELETE\s+FROM|UPDATE)\s+(\w+)\b", sql, re.I)
+        if not target or target[1] not in self.write_tables:
+            raise ValueError("Write outside the selected state scope")
 
     def _lock(self):
         if self.locked:
             return
         tables = ",".join(
-            physical(self.namespace, table) for table in SCHEMAS[self.namespace]
+            physical(self.namespace, table) for table in (self.write_tables or SCHEMAS[self.namespace])
         )
         from app.bootstrap.runtime_metrics import measure
         with measure('lock:' + self.namespace):
@@ -112,6 +131,7 @@ class Store:
         return "".join(parts)
 
     def _run(self, sql, params=()):
+        self._check_write(sql)
         cursor = self.database.conn.cursor()
         try:
             cursor.execute(
@@ -155,6 +175,7 @@ class Store:
         return self._run(sql, params)
 
     def executemany(self, sql, rows):
+        self._check_write(sql)
         self._lock()
         cursor = self.database.conn.cursor()
         try:
@@ -216,11 +237,11 @@ def read_setting(key):
 
 
 @contextmanager
-def gauss_store(namespace):
+def gauss_store(namespace, *, write_scope=None):
     with _connection() as database:
         database.begin_transaction()
         try:
-            yield Store(namespace, database)
+            yield Store(namespace, database, write_scope=write_scope)
             database.conn.commit()
         except BaseException:
             database.conn.rollback()

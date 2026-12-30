@@ -1,6 +1,9 @@
 <template>
 <section class="task-operations" aria-label="任务运行策略">
-<h3>运行策略</h3><p class="hint">重试与补跑默认关闭。参数供任务从运行环境读取，请勿在参数中填写密码或令牌。</p>
+<header class="policy-state"><h3>运行策略</h3>
+  <span v-if="loaded" class="tag" :class="dirty ? 'warning' : 'info'">{{ dirty ? '有未保存的修改' : form.revision ? '已保存版本 ' + form.revision : '默认策略' }}</span>
+</header>
+<p class="hint">调度配置与运行策略分别保存。重试与补跑默认关闭，请勿在运行参数中填写密码或令牌。</p>
 <p v-if="error" class="inline-alert danger" role="alert">{{ error }}</p><p v-if="message" role="status">{{ message }}</p>
 <form @submit.prevent="save"><fieldset :disabled="busy || !loaded">
 <label class="checkbox-row"><input v-model="form.idempotent" type="checkbox">已核实此任务可安全重复执行</label>
@@ -52,7 +55,7 @@
 </details>
 <label>默认运行参数（JSON 对象）<textarea v-model="parameters" class="input mono" rows="4" spellcheck="false" /></label>
 <p class="hint">保存运行策略后更新默认参数。下方的参数化执行和补跑会使用此处输入的内容，包括未保存的修改。</p>
-<label>声明使用的业务连接（每行一个标识）<textarea v-model="declared" class="input" rows="3" /></label>
+<label>声明使用的业务连接（每行一个标识）<textarea ref="declaration" v-model="declared" class="input" rows="3" /></label>
 <label>试运行连接替换（每行 原标识=测试标识）<textarea v-model="mapping" class="input" rows="3" placeholder="orders=orders_test" /></label>
 <p class="hint">试运行不替换当前发布版本、调度策略或正式任务数据，只提供上述测试连接。脚本仍须避免自行连接生产系统或产生外部副作用。</p>
 <label>执行隔离<select v-model="form.isolation" class="select"><option value="process">普通进程（可信脚本）</option><option value="systemd">systemd 隔离与资源限制（Linux）</option></select></label>
@@ -83,13 +86,14 @@ import { computed,ref,watch,onBeforeUnmount } from 'vue';import { api } from '..
 import {businessDate as today, displayDateTime} from '../timebase.js';
 import {cancelRequestPrompt, missedRequestPrompt, shortRequestId} from '../composables/useTaskActions.js';
 import {useUnsavedChanges} from '../composables/useUnsavedChanges';
-const props=defineProps({pid:String,confirm:Function,published:{type:Boolean,default:true}});
+const props=defineProps({pid:String,confirm:Function,published:{type:Boolean,default:true},focusConnections:Boolean});
+const declaration = ref(null);
 const emit = defineEmits(['execution', 'requests-read']);
 const form=ref({}),parameters=ref('{}'),declared=ref(''),mapping=ref(''),businessDate=ref(''),error=ref(''),message=ref(''),busy=ref(false),loaded=ref(false),requests=ref([]),probeResult=ref(null);
 const savedParameters=ref(''), savedIdempotent=ref(false);
 const parameterSource=computed(()=>parameters.value===savedParameters.value ? '已保存的默认参数' : '上方未保存的临时参数（仅本次使用）');
 const canBackfill=computed(()=>loaded.value && savedIdempotent.value && form.value.idempotent && Boolean(businessDate.value));
-const {saved:markSaved}=useUnsavedChanges(()=>({form:form.value,parameters:parameters.value,declared:declared.value,mapping:mapping.value}),()=>loaded.value);
+const {dirty,saved:markSaved}=useUnsavedChanges(()=>({form:form.value,parameters:parameters.value,declared:declared.value,mapping:mapping.value}),()=>loaded.value);
 function policySaved(){
   savedParameters.value=parameters.value;
   savedIdempotent.value=form.value.idempotent;
@@ -114,8 +118,12 @@ async function loadRequests() {
     emit('requests-read', { pid, error: e.message });
   }
 }
-defineExpose({ loadRequests });
-watch(()=>props.pid,async pid=>{
+// Refresh request status without discarding the open editor or racing a save.
+function refresh(){
+  return dirty.value || busy.value || businessDate.value ? loadRequests() : loadPolicy(props.pid);
+}
+defineExpose({ loadRequests, refresh });
+async function loadPolicy(pid){
   const seq=++generation;
   loaded.value=false;
   busy.value=false;
@@ -136,7 +144,14 @@ watch(()=>props.pid,async pid=>{
     loaded.value=true;
     policySaved();
   }catch(e){if(seq===generation)error.value=e.message;}
-},{immediate:true});
+}
+watch(()=>props.pid,loadPolicy,{immediate:true});
+watch(loaded, ready => {
+  if (ready && props.focusConnections) {
+    declaration.value?.focus({preventScroll:true});
+    declaration.value?.scrollIntoView({block:'center'});
+  }
+}, {flush:'post',once:true});
 
 function readParameters(){
   let value;
@@ -228,4 +243,8 @@ async function cancelRequest(item){
 async function probe(){try{probeResult.value=await api.isolationProbe();}catch(e){error.value=e.message;}}
 onBeforeUnmount(()=>{ generation++; requestSequence++; });
 </script>
-<style scoped>.merge-warning{color:var(--warning-ink)}.task-operations,.task-operations fieldset,.operational-stack{display:grid;gap:16px}.task-operations fieldset{border:0;padding:0;margin:0;min-width:0}.task-operations label{display:grid;gap:8px}.task-operations .checkbox-row{display:flex}.task-operations .filter-grid{grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}</style>
+<style scoped>
+.policy-state {display:flex;align-items:center;gap:12px}
+.policy-state h3 {margin:0}
+.task-operations,.task-operations fieldset {grid-template-columns:minmax(0,1fr)}
+.merge-warning{color:var(--warning-ink)}.task-operations,.task-operations fieldset,.operational-stack{display:grid;gap:16px}.task-operations fieldset{border:0;padding:0;margin:0;min-width:0}.task-operations label{display:grid;gap:8px}.task-operations .checkbox-row{display:flex}.task-operations .filter-grid{grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}</style>

@@ -11,7 +11,7 @@ from unittest.mock import patch
 import test_local_integration
 from app.bootstrap import (admission, attention, core, dispatch_control, downtime, execution,
                            execution_requests as queue, failure_guard, notifications,
-                           operational_policy as policy, operations, process_guard, schedule_spool)
+                           operational_policy as policy, operations, process_guard, schedule_spool, task_loader)
 from app.bootstrap.database import GaussDB
 from app.bootstrap.global_vars import runnings
 from app.bootstrap.timebase import business_now
@@ -30,7 +30,7 @@ class ResilienceTests(unittest.TestCase):
         self.first = self.now - dt.timedelta(minutes=3)
         self.spec = dict(pid=self.pid, task_name='report', trigger='interval', schedule_rules={'MINUTES': '1'},
                          config_record={'version': 7}, task_release='a'*32, start_enabled=True,
-                         schedule_enabled=True, main_file_path=str(self.script), max_instances=4)
+                         schedule_enabled=True, main_file='main.py', main_file_path=str(self.script), max_instances=4)
         self.job = SimpleNamespace(id=self.pid, args=[str(self.script), self.pid], func=execution.execute_py,
                                    next_run_time=self.first, kwargs={'limits': {'_schedule_revision': 7}},
                                    misfire_grace_time=600)
@@ -87,7 +87,7 @@ class ResilienceTests(unittest.TestCase):
         import sys
         self.configure(idempotent=True, missed_policy='latest')
         downtime.save({self.pid:self.plan})
-        with (patch.object(core,'_should_process_in_dev',return_value=True),
+        with (patch('app.bootstrap.schedule_scope.should_process_in_dev', return_value=True),
               patch('app.bootstrap.task_loader.discover_task_specs',return_value=[self.spec]),
               patch.object(scheduler,'get_jobs',return_value=[]),
               patch.object(downtime,'time') as clock):
@@ -100,8 +100,9 @@ class ResilienceTests(unittest.TestCase):
         code.mkdir()
         marker = self.root / 'business-day'
         (code / 'main.py').write_text(f'import os\nfrom pathlib import Path\nPath({str(marker)!r}).write_text(os.environ["WFS_BUSINESS_DATE"])')
-        release = dict(version=self.spec['task_release'], status='applied', main_file='main.py', python=sys.executable)
-        with (patch.object(core,'get_task_spec',return_value=self.spec),
+        release = dict(pid=self.pid, version=self.spec['task_release'], status='applied', main_file='main.py',
+                       manifest=[{'path': 'main.py'}], python=sys.executable)
+        with (patch.object(task_loader, 'get_task_spec',return_value=self.spec),
               patch.object(task_packages,'release',return_value=release),
               patch.object(task_packages,'release_dir',return_value=self.root),
               patch.object(scheduler,'add_job') as add):
@@ -137,7 +138,7 @@ class ResilienceTests(unittest.TestCase):
         ctx = json.loads(request['context'])
         self.assertEqual(ctx['actor'],'user')
         self.assertEqual(ctx['scheduled_time'],str(self.first))
-        with patch.object(core,'get_task_spec',return_value=dict(self.spec,task_release='b'*32)):
+        with patch.object(task_loader, 'get_task_spec',return_value=dict(self.spec,task_release='b'*32)):
             queue.dispatch()
         self.assertEqual([r['status'] for r in queue.snapshot() if r['id']==key],['cancelled'])
 
@@ -146,7 +147,7 @@ class ResilienceTests(unittest.TestCase):
         self.assertEqual(self.reconcile(), 1)
         admission.set_maintenance(True, 0, 'hold', 'admin')
         admission.set_maintenance(False, 1, '', 'admin')
-        with patch.object(core, 'get_task_spec', return_value=self.spec), patch.object(core.scheduler, 'add_job') as add:
+        with patch.object(task_loader, 'get_task_spec', return_value=self.spec), patch.object(core.scheduler, 'add_job') as add:
             queue.dispatch()
             add.assert_not_called()
         rows = queue.snapshot()
@@ -256,7 +257,7 @@ class ResilienceTests(unittest.TestCase):
             execution.execute_py(self.script,self.pid)
         with self.assertRaises(admission.PlanCancelled):
             failure_guard.automatic_limit(self.pid,settings,4)
-        with patch.object(core,'get_task_spec',return_value=self.spec):
+        with patch.object(task_loader, 'get_task_spec',return_value=self.spec):
             queue.enqueue_scheduled(self.job,business_now())
             queue.dispatch()
             self.assertEqual(queue.snapshot()[0]['status'],'cancelled')

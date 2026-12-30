@@ -200,7 +200,7 @@ def review(identifier, change_id, close=False):
                 return _mismatch(item, '本地连接内容已变化，请核实当前登记。', remote['md5'])
             try:
                 if kind == 'platform':
-                    from app.api.platform_database import probe
+                    from app.bootstrap.platform_probe import probe
                     probe(candidate)
                 else:
                     connection_settings.probe_business(candidate)

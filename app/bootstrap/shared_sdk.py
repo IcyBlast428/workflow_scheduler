@@ -15,7 +15,7 @@ def freeze(root):
     records=[]
     for path in sorted(source.rglob('*.py')):
         rel=path.relative_to(source)
-        if len(rel.parts)>1 and rel.parts[0] not in ('common','bootstrap'): continue
+        if len(rel.parts)>1 and rel.parts[0] not in ('common','bootstrap','shared'): continue
         if '__pycache__' in rel.parts or path.is_symlink(): continue
         target=destination/rel;target.parent.mkdir(parents=True,exist_ok=True)
         blob=path.read_bytes();target.write_bytes(blob)

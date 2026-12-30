@@ -6,12 +6,14 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from app.bootstrap.global_vars import TASK_DIR
+from app.shared.errors import ScheduleConflict, TaskNotFound
 from app.bootstrap.owner_directory import normalize_owner_settings
 from app.bootstrap.task_loader import discover_task_specs, resolve_main_file
 WEEKDAY_OPTIONS = {'*', 'mon-fri', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'}
 from app.bootstrap.timebase import BUSINESS_TZ
 SCHEDULER_TZ = BUSINESS_TZ
 PREVIEW_LIMIT = 16
+
 
 def find_task_spec(pid=None, group_name=None, folder_name=None):
     if not pid:
@@ -24,7 +26,7 @@ def find_task_spec(pid=None, group_name=None, folder_name=None):
 def resolve_task_spec(pid=None, group_name=None, folder_name=None):
     spec = find_task_spec(pid=pid)
     if not spec:
-        raise ValueError('task not found: {}'.format(pid or ''))
+        raise TaskNotFound('task not found: {}'.format(pid or ''))
     if spec.get('error'):
         raise ValueError('task config is invalid: {}'.format(spec.get('error')))
     return spec
@@ -346,7 +348,7 @@ def _save_schedule_record(spec, trigger, rules, schedule_type, form):
             old_version = int(previous[0][0] or 1) if previous else 0
             expected = int(form.get('version', old_version))
             if expected != old_version:
-                raise ValueError('配置已被其他操作修改，请重新打开配置后保存。')
+                raise ScheduleConflict('配置已被其他操作修改，请重新打开配置后保存。')
             version = old_version + 1
             db.execute_sql('DELETE FROM wfs_task_config WHERE pid = ?', params=(spec.get('pid'),))
             db.execute_sql('\n                INSERT INTO wfs_task_config (\n                    pid, group_name, folder_name, task_name, main_file, enabled,\n                    max_instances, timeout_seconds, trigger_type, schedule_type,\n                    schedule_json, trigger_json, updated_at, version, updated_by\n                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n                ', params=payload + (version, form.get('updated_by', 'system')))
@@ -415,7 +417,7 @@ def save_schedule(pid, form, *, allow_legacy_owner=True):
     previous = _load_schedule_record(pid) or {}
     previous_version = int(previous.get('version') or 1) if previous else 0
     if int(form.get('version', previous_version)) != previous_version:
-        raise RuntimeError('配置已被其他操作修改，请重新打开配置后保存。')
+        raise ScheduleConflict('配置已被其他操作修改，请重新打开配置后保存。')
     form['version'] = previous_version
     previous_form = _json_loads(previous.get('schedule_json'), {})
     if 'description' not in form and 'description' in previous_form:

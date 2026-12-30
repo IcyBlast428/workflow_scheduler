@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 import test_local_integration
 from app.bootstrap import admission,execution_requests as queue,operational_policy as policy,dispatch_control as control,core
-from app.bootstrap.global_vars import RunningState
+from app.bootstrap.running_state import RunningState
 from app.bootstrap.timebase import business_now
 
 class QueueTests(unittest.TestCase):
@@ -27,10 +27,12 @@ class QueueTests(unittest.TestCase):
     def job(self,pid='task',grace=600):
         return SimpleNamespace(id=pid,func=core.execute_py,args=[str(self.root/'main.py'),pid,pid,'',0,'group','folder','',1],
                                kwargs={'limits':{'_schedule_revision':3}},misfire_grace_time=grace)
-    def saturated(self, names):
-        from app.bootstrap import global_vars
+    def saturated(self, names, version=None):
+        from app.bootstrap import running_state, task_loader, task_packages
+        if version:
+            self.enterContext(patch.dict(os.environ, {'WFS_TASK_RELEASE_DIR': str(self.root / 'packages')}))
         state = RunningState()
-        self.enterContext(patch.object(global_vars, 'runnings', state))
+        self.enterContext(patch.object(running_state, 'runnings', state))
         self.enterContext(patch.object(core, 'runnings', state))
         self.configure(max_active=3)
         policy.save('groups', '', {**policy.load('groups'), 'quotas': {'group': 1}}, 'admin')
@@ -38,11 +40,16 @@ class QueueTests(unittest.TestCase):
         self.assertIsNotNone(hold)
         specs = {pid: dict(pid=pid, group_name='group', schedule_enabled=True,
                            config_record={'version': 3}) for pid in names}
-        self.enterContext(patch.object(core, 'get_task_spec', side_effect=lambda pid, root: dict(specs[pid])))
+        self.enterContext(patch.object(task_loader, 'get_task_spec', side_effect=lambda pid: dict(specs[pid])))
         planned = business_now() - dt.timedelta(seconds=2)
         keys = {}
         for i, pid in enumerate(names):
             job = self.job(pid)
+            if version and i:
+                entry = task_packages.release_dir(pid, version) / 'code' / 'main.py'
+                entry.parent.mkdir(parents=True)
+                entry.touch()
+                job.args[0] = str(entry)
             if pid == 'free':
                 job.args[5] = 'other'
             keys[pid] = queue.enqueue_scheduled(job, planned + dt.timedelta(milliseconds=i))
@@ -104,16 +111,12 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(rows['old']['message'], receipt_retention.EXPIRED_MESSAGE)
 
     def test_group_wait_rechecks_capacity_after_pinned_release_validation(self):
-        state, hold, _, keys = self.saturated(['one', 'two', 'three'])
         version = 'a' * 32
-        with admission.store() as db:
-            for key in list(keys.values())[1:]:
-                ctx = json.loads(db.execute('SELECT payload FROM work_requests WHERE id=?', (key,)).fetchone()[0])
-                ctx['version'] = version
-                db.execute('UPDATE work_requests SET payload=? WHERE id=?', (json.dumps(ctx), key))
+        state, hold, _, keys = self.saturated(['one', 'two', 'three'], version)
         def release_slot(pairs):
             state.remove(hold)
-            return {pair: dict(status='applied', version=version, main_file='main.py', python='python')
+            return {pair: dict(status='applied', version=version, main_file='main.py', python='python',
+                               manifest=[{'path': 'main.py'}])
                     for pair in pairs}
         real = core.call_task_once
         def start(pid, **kwargs):
@@ -126,14 +129,10 @@ class QueueTests(unittest.TestCase):
                          {'one': 'pending', 'two': 'accepted', 'three': 'accepted'})
 
     def test_group_wait_validates_pinned_releases_and_does_not_hide_a_bad_version(self):
-        _, _, _, keys = self.saturated(['first', 'second', 'third', 'bad'])
         version = 'b' * 32
-        with admission.store() as db:
-            for key in list(keys.values())[1:]:
-                ctx = json.loads(db.execute('SELECT payload FROM work_requests WHERE id=?', (key,)).fetchone()[0])
-                ctx['version'] = version
-                db.execute('UPDATE work_requests SET payload=? WHERE id=?', (json.dumps(ctx), key))
+        _, _, _, keys = self.saturated(['first', 'second', 'third', 'bad'], version)
         releases = {(pid, version): dict(version=version, main_file='main.py', python='python',
+                                         manifest=[{'path': 'main.py'}],
                                          status='failed' if pid == 'bad' else 'applied')
                     for pid in ('second', 'third', 'bad')}
         with (patch('app.bootstrap.task_packages.release_records', return_value=releases),
@@ -286,12 +285,17 @@ class QueueTests(unittest.TestCase):
             with patch.object(control,'_measure',return_value=(95,50)):
                 control.sample();control.sample();self.assertFalse(control._blocked)
                 control.sample();self.assertTrue(control._blocked);self.assertFalse(control.reserve_launch())
+                incident = control.snapshot()['resource_incident']
+                self.assertTrue(incident)
             with patch.object(control,'_measure',return_value=(80,50)):
                 for _ in range(3):control.sample()
                 self.assertTrue(control._blocked)
             with patch.object(control,'_measure',return_value=(30,50)):
                 control.sample();control.sample();self.assertTrue(control._blocked)
                 control.sample();self.assertFalse(control._blocked);self.assertTrue(control.reserve_launch())
+            with patch.object(control,'_measure',return_value=(95,50)):
+                for _ in range(3): control.sample()
+                self.assertNotEqual(control.snapshot()['resource_incident'], incident)
             with patch.object(control,'_sample_at',0):self.assertFalse(control.reserve_launch())
     def test_lower_concurrency_drains_without_stopping_existing_runs(self):
         state=RunningState();self.configure(max_active=2)
@@ -324,12 +328,52 @@ class QueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):queue.queue_status('invalid')
         with self.assertRaises(ValueError):queue.queue_status(page=0)
 
+    def test_recent_queue_filter_pins_creation_window_without_narrowing_status_links(self):
+        now = dt.datetime(2026, 12, 20, 0, 0, 0, 123456)
+        with admission.store() as db:
+            for status in ('expired', 'rejected', 'merged'):
+                for index, age in enumerate((48, 24, 1, 0, -1)):
+                    at = str(now - dt.timedelta(hours=age))
+                    db.execute("INSERT INTO work_requests(id,pid,kind,status,payload,created_at,due_at) "
+                               "VALUES(?,?,?,?,?,?,?)",
+                               (status + str(index), 'task' + str(index), 'scheduled', status, '{}', at, at))
+        with patch.object(queue, 'business_now', return_value=now):
+            snapshot = queue.queue_status()
+        with patch.object(queue, 'business_now', return_value=now + dt.timedelta(hours=2)):
+            for status in ('expired', 'rejected', 'merged'):
+                self.assertEqual(snapshot['counts'][status], 3)
+                window = snapshot['as_of']
+                self.assertEqual(window, str(now))
+                recent = queue.queue_status(status, window_end=window)
+                self.assertEqual([r['pid'] for r in recent['items']], ['task3', 'task2', 'task1'])
+                self.assertEqual(queue.queue_status(status, pid='task1', window_end=window)['total'], 1)
+                self.assertEqual(queue.queue_status(status)['total'], 5)
+        for status, end in [('pending', str(now)), ('', str(now)), ('expired', '2026-12-01'),
+                            ('expired', '0001-01-01 00:00:00'), ('merged', now.isoformat() + 'Z')]:
+            with self.assertRaises(ValueError):
+                queue.queue_status(status, window_end=end)
+
+    def test_queue_display_orders_oldest_unknown_then_earliest_deadline_before_paging(self):
+        from app.bootstrap import task_loader
+        now = business_now()
+        with admission.store() as db:
+            for n in range(29):
+                created = str(now - dt.timedelta(minutes=n))
+                deadline = str(now + dt.timedelta(minutes=n)) if n else ''
+                db.execute("INSERT INTO work_requests(id,pid,kind,status,payload,created_at,due_at,expires_at) "
+                           "VALUES(?,?,?,?,?,?,?,?)", (f'q{n}', 'job', 'scheduled',
+                           'unknown' if n >= 26 else 'pending', '{}', created, created, deadline))
+        with patch.object(task_loader, 'discover_task_specs', return_value=[]):
+            pages = [queue.queue_status(page=n, include_names=True) for n in (1, 2)]
+        ids = [row['id'] for page in pages for row in page['items']]
+        self.assertEqual(ids, ['q28', 'q27', 'q26'] + [f'q{n}' for n in range(1, 26)] + ['q0'])
+
     def test_full_global_capacity_leaves_waiting_rows_untouched(self):
-        from app.bootstrap import global_vars
+        from app.bootstrap import running_state
         from app.bootstrap.auxiliary_store import Store
         self.configure(max_active=1)
         state=RunningState()
-        with patch.object(global_vars,'runnings',state):
+        with patch.object(running_state,'runnings',state):
             state.claim('busy')
             for n in range(12):queue.enqueue('queued_'+str(n),'manual',{},'admin')
             original=queue.snapshot()
@@ -345,10 +389,10 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(queue.snapshot(),original)
 
     def test_dispatch_batch_respects_initial_available_capacity(self):
-        from app.bootstrap import global_vars
+        from app.bootstrap import running_state
         self.configure(max_active=3)
         state=RunningState()
-        with patch.object(global_vars,'runnings',state):
+        with patch.object(running_state,'runnings',state):
             state.claim('busy')
             for n in range(8):queue.enqueue('queued_'+str(n),'manual',{},'admin')
             with patch.object(core,'call_task_once',return_value='run') as submit:
@@ -428,7 +472,7 @@ class QueueIntegrationTests(unittest.TestCase):
         from concurrent.futures import ThreadPoolExecutor
         from app.extensions import scheduler
         from app.bootstrap import operations, task_loader
-        from app.bootstrap.global_vars import runnings
+        from app.bootstrap.running_state import runnings
         from app.bootstrap.scheduled_executor import ScheduledExecutor
         policy.save('dispatch','',{**policy.load('dispatch'),'max_active':3,'start_interval_ms':150},'admin')
         script=self.fixture.root/'burst.py';script.write_text('import time\ntime.sleep(0.25)\nprint("BURST_OK")')

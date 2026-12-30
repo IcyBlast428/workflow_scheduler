@@ -317,7 +317,7 @@ test('narrow batch actions keep task rows in place and are reachable by keyboard
 
 test('task detail keeps common tabs visible and restores deep links and unsaved edits',async({page})=>{
  await login(page);await slow(page).locator('.task-name-link').click();const dialog=page.locator('.task-workbench');
- await expect(dialog.getByRole('tab')).toHaveText(['说明与配置','执行与输出','查看代码','版本历史','DDL 与标签','操作记录']);
+ await expect(dialog.getByRole('tab')).toHaveText(['说明与配置','执行与输出','运行策略','查看代码','版本历史','DDL 与标签','业务连接','操作记录']);
  await expect(dialog.getByRole('button',{name:'刷新详情',exact:true})).toBeVisible();
  await expect(dialog.locator('.detail-toolbar summary')).toHaveCount(0);
  await detailTab(page,'查看代码');await expect(page).toHaveURL(/detail=source/);await expect(dialog.getByRole('tab',{name:'查看代码',exact:true})).toHaveAttribute('aria-selected','true');

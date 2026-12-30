@@ -294,7 +294,7 @@ class Nacos:
             return deepcopy(value)
 
     def read_document(self, binding, force_refresh=False):
-        from app.bootstrap.nacos_bindings import validate
+        from app.shared.nacos_fields import validate
         binding = validate(binding)
         key = (binding['namespace'], binding['data_id'], binding['group'])
         with self.cache.lock:
@@ -320,7 +320,7 @@ class Nacos:
 
     def publish_document(self, binding, document, expected_md5):
         """Nacos 2.x casMd5 是请求头；单次写入之后必须只读核验，不盲目重试。"""
-        from app.bootstrap.nacos_bindings import validate
+        from app.shared.nacos_fields import validate
         binding = validate(binding)
         if not isinstance(expected_md5, str) or not re.fullmatch(r'[0-9a-fA-F]{32}', expected_md5):
             raise ValueError('保存前请先读取 Nacos 配置，缺少有效版本。')

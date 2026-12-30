@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import uuid
+from app.bootstrap import coordination
 from app.bootstrap import admission, task_packages as packages
 from app.bootstrap.timebase import business_now
 from app.bootstrap.version_storage import snapshot
@@ -30,15 +31,15 @@ def _no_links(root):
                     raise ValueError('版本包含外部链接，请由运维核对。')
 
 def execute(form,actor,full_references=None,scan_seconds=3):
-    from app.bootstrap.core import _configuration_lock
     if not admission.maintenance()['enabled']: raise RuntimeError('请先进入维护模式，再执行版本清理。')
-    from app.bootstrap.global_vars import runnings, DATA_DIR
+    from app.bootstrap.global_vars import DATA_DIR
+    from app.bootstrap.running_state import runnings
     from app.bootstrap import journal
     recovery=journal.health(Path(os.environ.get('WFS_DATA_DIR',DATA_DIR))/'executions')
     if recovery['pending_writes']:
         raise RuntimeError('仍有执行记录待恢复或补写，请先完成核对再清理。')
     if runnings.count(): raise RuntimeError('仍有活动或预留执行，不能清理。')
-    with _configuration_lock, admission.lock:
+    with coordination.configuration_lock, admission.lock:
         current=plan(form.get('keep',20),full_references=full_references,scan_seconds=scan_seconds)
         if current['truncated']: raise RuntimeError('扫描不完整，不能清理。请缩小版本数量后由运维核对。')
         if form.get('fingerprint')!=current['fingerprint'] or form.get('confirm')!=current['confirm']:

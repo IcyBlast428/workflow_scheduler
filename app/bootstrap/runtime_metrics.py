@@ -15,21 +15,14 @@ import threading
 import time
 import uuid
 
+from app.shared.statistics import summarize
+
 WINDOW_SECONDS = 900
 MAX_SAMPLES = 512
 MAX_METRICS = 128
 MAX_PROCESSES = 64
 FLUSH_SECONDS = 5
 _FILE = re.compile(r'^process-[0-9]+-[a-f0-9]{12}\.json$')
-
-
-def summarize(values):
-    ordered = sorted(values)
-    if not ordered:
-        return None
-    return {'samples': len(ordered), 'p50_ms': round(ordered[math.ceil(len(ordered)*.5)-1], 2),
-            'p95_ms': round(ordered[math.ceil(len(ordered)*.95)-1], 2),
-            'max_ms': round(ordered[-1], 2), 'mean_ms': round(sum(ordered)/len(ordered), 2)}
 
 
 class Collector:
@@ -203,12 +196,22 @@ def _current():
             from app.bootstrap.global_vars import DATA_DIR
             collector = Collector(Path(DATA_DIR) / 'runtime-metrics')
             _collector = collector
+            stopping = threading.Event()
+
             def export():
-                while True:
-                    time.sleep(FLUSH_SECONDS)
+                while not stopping.wait(FLUSH_SECONDS):
                     collector.flush()
-            threading.Thread(target=export, name='wfs-metrics', daemon=True).start()
-            atexit.register(collector.flush)
+
+            def finish():
+                if os.getpid() != collector.pid:
+                    return
+                stopping.set()
+                worker.join(timeout=1)
+                collector.flush()
+
+            worker = threading.Thread(target=export, name='wfs-metrics', daemon=True)
+            worker.start()
+            atexit.register(finish)
         return _collector
 
 

@@ -1,7 +1,7 @@
 """A deterministic summary of records and retained logs, independent of inference."""
 import re
 
-from app.bootstrap.ai_evidence import redact_text
+from app.shared.redaction import redact_text
 from app.bootstrap.timebase import business_time
 
 

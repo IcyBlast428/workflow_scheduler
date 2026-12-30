@@ -18,7 +18,7 @@ def receive(token, event, identifier, body):
     project = body.get('project') or {}
     if not config['enabled'] or config['project'] not in (str(project.get('id', '')), project.get('path_with_namespace')):
         raise ValueError('事件项目与平台配置不匹配。')
-    with admission.store() as db:
+    with admission.store(write_scope='configuration') as db:
         db.execute('BEGIN')
         if db.execute('SELECT 1 FROM hook_events WHERE id=?', (identifier,)).fetchone():
             return False
@@ -30,7 +30,8 @@ def receive(token, event, identifier, body):
 def request_pending():
     pending = admission.policy('gitlab-hook-pending', {})
     if pending and gitlab_updates.request_scan(force=True):
-        with admission.store() as db:
+        with admission.store(write_scope='configuration') as db:
+            db.execute('BEGIN')
             row = db.execute("SELECT payload FROM settings WHERE key='gitlab-hook-pending'").fetchone()
             if row and json.loads(row[0]).get('id') == pending['id']:
                 db.execute("DELETE FROM settings WHERE key='gitlab-hook-pending'")

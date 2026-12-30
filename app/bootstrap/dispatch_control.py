@@ -3,8 +3,10 @@ import math
 import threading
 import time
 import shutil
+import uuid
 from app.bootstrap.launch_pacing import AdaptivePacing, STALE_SECONDS, ample_headroom, high_load
-from app.bootstrap.operational_policy import load
+from app.bootstrap.operational_policy import effective_max, load
+from app.shared.errors import LaunchCancelled, LaunchExpired
 
 _lock=threading.Lock()
 _next_start=0.0
@@ -25,12 +27,7 @@ _disk_at = 0
 _disk_blocked = False
 _disk_good = 0
 _disk_limit = 0
-
-class LaunchExpired(RuntimeError):
-    pass
-
-class LaunchCancelled(RuntimeError):
-    pass
+_resource_incident = ''
 
 
 def _measure():
@@ -90,8 +87,9 @@ def sample():
                 _blocked = True
             if _low_samples >= 3:
                 _blocked = False
+        blocked = bool(_observe_resource(policy))
         if adaptive:
-            _pacing.observe(policy, now, cpu, memory, blocked=bool(_resource_reason(policy)), pool_busy=pool_busy)
+            _pacing.observe(policy, now, cpu, memory, blocked=blocked, pool_busy=pool_busy)
         interval, explanation = _interval(policy, now)
         _extend_wait(policy, interval)
     limits = dict(start_interval_ms=interval, max_active=effective_max(policy))
@@ -135,6 +133,17 @@ def _resource_reason(policy):
     return ''
 
 
+def _observe_resource(policy):
+    """Called under _lock. Separate episodes even when no dashboard was open."""
+    global _resource_incident
+    blocked = _resource_reason(policy)
+    if not blocked:
+        _resource_incident = ''
+    elif not _resource_incident:
+        _resource_incident = uuid.uuid4().hex
+    return blocked
+
+
 def reason(policy=None,include_interval=True):
     policy=policy or load('dispatch')
     with _lock:
@@ -164,26 +173,22 @@ def reserve_launch():
         return True
 
 
-def effective_max(policy):
-    import os
-    return min(policy['max_active'], int(os.environ.get('WFS_MAX_ACTIVE_RUNS', '20')))
-
-
 def available_slots(policy=None):
     """返回单个调度进程的剩余名额；仍受部署环境设置的硬上限约束。"""
-    from app.bootstrap.global_vars import runnings
+    from app.bootstrap.running_state import runnings
     return max(0, effective_max(policy or load('dispatch')) - runnings.count())
 
 
 def snapshot():
     policy=load('dispatch')
-    from app.bootstrap.global_vars import runnings
+    from app.bootstrap.running_state import runnings
     with _lock:
         interval, explanation = _interval(policy, time.monotonic())
         value=dict(interval_mode=policy.get('interval_mode', 'fixed'), start_interval_ms=interval,
                    interval_reason=explanation, cpu_percent=_cpu,memory_percent=_memory,sample_error=_error,
                    disk_free_mb=_disk_free_mb if time.monotonic()-_disk_at <= 10 else None,
-                   disk_min_mb=policy.get('disk_min_mb', 0), resource_reason=_resource_reason(policy))
+                   disk_min_mb=policy.get('disk_min_mb', 0), resource_reason=_observe_resource(policy),
+                   resource_incident=_resource_incident)
     return dict(value,reason=reason(policy),active=runnings.count(),
                 max_active=effective_max(policy), long_active=runnings.long_count(),
                 max_long_active=policy.get('max_long_active', 0))
@@ -201,7 +206,7 @@ def _interval_wait():
 def wait_for_launch(reservation,deadline='',launch=lambda:None):
     """Do not hold admission lock while waiting; maintenance/cancellation remain responsive."""
     from app.bootstrap import admission
-    from app.bootstrap.global_vars import runnings
+    from app.bootstrap.running_state import runnings
     from app.bootstrap.timebase import business_now
     while True:
         admission.ensure_open()

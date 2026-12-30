@@ -42,12 +42,13 @@ class DashboardFailuresTests(unittest.TestCase):
         self.complete('late-recovery', 1, 0)
         with GaussDB() as db:
             stats = dict(db.execute_query_sql('SELECT pid,last_status FROM wfs_job_stats'))
-        self.assertEqual(stats, {'trial-later': 1, 'late-recovery': 1})
+        self.assertEqual(stats, {'trial-later': 1, 'late-recovery': 0})
         rows = previews.failure_previews([task(pid, code) for pid, code in stats.items()])
         self.assertEqual(rows, [
             dict(task('trial-later'), run_id=first, end_time=str(self.now)),
-            dict(task('late-recovery'), run_id='', end_time=''),
         ])
+        self.assertEqual(previews.failure_previews([task('late-recovery')]),
+                         [dict(task('late-recovery'), run_id='', end_time='')])
 
     def test_latest_online_and_archive_rows_must_agree_before_linking(self):
         with GaussDB() as db:

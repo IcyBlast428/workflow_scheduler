@@ -4,6 +4,7 @@ The database is the registry; disk holds releases, independently of platform Git
 Activation has a durable intent and a scheduler acknowledgement. An interrupted
 intent is conservatively rolled back during scheduler startup.
 """
+from app.bootstrap import coordination
 from app.bootstrap.timebase import business_now
 import ast
 import difflib
@@ -25,6 +26,9 @@ import uuid
 import zipfile
 from app.bootstrap.database import GaussDB
 from app.bootstrap.global_vars import DATA_DIR
+from app.bootstrap.release_controls import effective_entry
+from app.shared.errors import PackageError
+
 logger = logging.getLogger(__name__)
 IDENTIFIER = re.compile('^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$')
 VERSION = re.compile('^[a-f0-9]{32}$')
@@ -33,11 +37,6 @@ _preparing = {}
 _prepare_lock = threading.Lock()
 _slots = threading.BoundedSemaphore(2)
 
-class PackageError(ValueError):
-
-    def __init__(self, message, status=400):
-        super().__init__(message)
-        self.status = status
 
 def limits():
     return {'upload_bytes': int(os.environ.get('WFS_PACKAGE_UPLOAD_MB', '64')) * 1024 ** 2, 'expanded_bytes': int(os.environ.get('WFS_PACKAGE_EXPANDED_MB', '256')) * 1024 ** 2, 'files': int(os.environ.get('WFS_PACKAGE_MAX_FILES', '2000'))}
@@ -358,9 +357,8 @@ def _create(record, blob=None, source=None, entry='', actor='admin', note='', ar
         raise
 
 def stage(blob, fields, actor):
-    from app.bootstrap.core import _configuration_lock
     from app.bootstrap.task_loader import discover_task_specs
-    with _configuration_lock:
+    with coordination.configuration_lock:
         pid = fields.get('pid')
         if pid:
             record = task(pid)
@@ -391,8 +389,7 @@ def stage(blob, fields, actor):
 
 def rebuild(pid, version, revision, actor):
     """Keep the active code/environment immutable while preparing its dependencies anew."""
-    from app.bootstrap.core import _configuration_lock
-    with _configuration_lock:
+    with coordination.configuration_lock:
         record, original = task(pid), release(pid, version)
         if record['revision'] != revision or record.get('deleted_at') or record.get('pending'):
             raise PackageError('任务状态已变化，请刷新后重试。', 409)
@@ -413,8 +410,7 @@ def rebuild(pid, version, revision, actor):
         return data
 
 def prepare(pid, version, entry='', requirements=None):
-    from app.bootstrap.core import _configuration_lock
-    with _configuration_lock, _prepare_lock:
+    with coordination.configuration_lock, _prepare_lock:
         record, data = (task(pid), release(pid, version))
         if record.get('deleted_at') or record.get('pending'):
             raise PackageError('任务当前不能准备版本。', 409)
@@ -618,10 +614,10 @@ def _prepare_worker(pid, version, token):
                 _preparing.pop((pid, version), None)
         _slots.release()
 
-def publish(pid, version, revision, actor, rollback=False, reason=''):
+def publish(pid, version, revision, actor, rollback=False, reason='', expected_entry=None):
     if not isinstance(reason, str) or len(reason) > 500:
         raise PackageError('发布说明最多 500 字。')
-    from app.bootstrap.core import _configuration_lock, aps_start
+    from app.bootstrap.core import aps_start
     from app.bootstrap.schedule_config import load_schedule
     if not rollback:
         from app.bootstrap.gitlab_tasks import validate_release
@@ -629,7 +625,7 @@ def publish(pid, version, revision, actor, rollback=False, reason=''):
     from app.bootstrap.release_controls import enforce, recheck
     from app.bootstrap import admission
     receipt = enforce(release(pid, version))
-    with _configuration_lock:
+    with coordination.configuration_lock:
         record, data = (task(pid), release(pid, version))
         if record['revision'] != revision or record.get('deleted_at') or record.get('pending'):
             raise PackageError('任务状态已变化，请刷新后重新发布。', 409)
@@ -643,9 +639,10 @@ def publish(pid, version, revision, actor, rollback=False, reason=''):
             with admission.lock:
                 recheck(receipt)
             return record
-        from app.bootstrap.task_loader import _record_maps
-        config = _record_maps().get(pid)
-        selected = (config or {}).get('main_file') or data['main_file']
+        selected = effective_entry(data)
+        if ((receipt.get('require_trial') and receipt['trial_entry'] != selected)
+                or (expected_entry is not None and expected_entry != selected)):
+            raise PackageError('调度入口已变化，请刷新预览后重新确认。', 409)
         if selected not in {f['path'] for f in data['manifest'] if f['path'].endswith('.py')}:
             raise PackageError('任务包缺少当前调度配置使用的入口文件，请保留入口后重新上传。', 409)
         root = release_dir(pid, version)
@@ -710,10 +707,9 @@ def publish(pid, version, revision, actor, rollback=False, reason=''):
         return record
 
 def recycle(pid, revision, actor, restore=False):
-    from app.bootstrap.core import _configuration_lock
     from app.bootstrap.schedule_config import disable_saved_schedule_for_recycle
     from app.extensions import scheduler
-    with _configuration_lock:
+    with coordination.configuration_lock:
         record = task(pid)
         if record['revision'] != revision or record.get('pending'):
             raise PackageError('任务状态已变化，请刷新重试。', 409)
@@ -788,7 +784,9 @@ def discovery(records_by_pid=None, *, defer_entry=False):
         result.append(spec)
     return result
 
-def overview(pid=None):
+def overview(pid=None, *, before=None):
+    if before and (not pid or not VERSION.fullmatch(before)):
+        raise PackageError('无效的版本分页标识。')
     query = """SELECT t.revision, t.payload, c.task_name
                FROM wfs_package_tasks t LEFT JOIN wfs_task_config c ON c.pid=t.pid"""
     with GaussDB() as db:
@@ -803,11 +801,75 @@ def overview(pid=None):
             return {'tasks': tasks, 'limits': limits()}
         if not tasks:
             raise PackageError('任务尚未纳入版本管理。', 404)
-        rows = db.execute_query_sql('SELECT payload FROM wfs_task_releases WHERE pid=? ORDER BY created_at DESC LIMIT 50', params=(pid,))
-    versions = [json.loads(row[0]) for row in rows]
+        # The immutable version is the cursor. Resolve its timestamp on the server
+        # so ties and the database's timestamp precision survive the round trip.
+        sql = 'SELECT payload FROM wfs_task_releases WHERE pid=?'
+        params = (pid,)
+        if before:
+            anchor = db.execute_query_sql('SELECT created_at FROM wfs_task_releases WHERE pid=? AND version=?',
+                                          params=(pid, before))
+            if not anchor:
+                raise PackageError('分页起点已失效，请刷新版本列表。', 409)
+            created = anchor[0][0]
+            sql += ' AND (created_at < ? OR (created_at = ? AND version < ?))'
+            params += (created, created, before)
+        rows = db.execute_query_sql(sql + ' ORDER BY created_at DESC, version DESC LIMIT 51', params=params)
+    versions = [json.loads(row[0]) for row in rows[:50]]
     for data in versions:
         data['file_count'] = len(data.pop('manifest', []))
-    return {'task': tasks[0], 'versions': versions, 'limits': limits()}
+    return {'task': tasks[0], 'versions': versions, 'limits': limits(),
+            'next_cursor': versions[-1]['version'] if len(rows) > 50 else None}
+
+
+def _execution_impact(pid):
+    """One read-only snapshot. Dispatching requests may already have a run."""
+    from app.bootstrap import admission
+    try:
+        with admission.store() as db:
+            rows = db.execute("""
+                SELECT status, COUNT(*) FROM work_requests
+                WHERE pid=? AND status IN ('pending','dispatching') AND kind<>'direct' GROUP BY status
+                UNION ALL
+                SELECT status, COUNT(*) FROM wfs_state_journal_journal
+                WHERE pid=? AND status IN ('queued','running') GROUP BY status
+            """, (pid, pid))
+            return dict(pending=0, dispatching=0, queued=0, running=0) | {key: int(count) for key, count in rows}
+    except Exception:
+        logger.warning('Cannot read release impact for %s', pid, exc_info=True)
+        return None
+
+
+def _dependency_origin(data):
+    """A manual edit replaces the plan, never the package's declaration."""
+    if not data:
+        return None
+    if any(item['path'] == 'requirements.txt' for item in data.get('manifest', [])):
+        try:
+            code = release_dir(data['pid'], data['version']) / 'code'
+            if not (code / 'requirements.txt').is_file():
+                return None
+            return {'source': 'file', 'requirements': _requirements(code)}
+        except (OSError, PackageError):
+            return None
+    report = data.get('dependency_report') or {}
+    if 'requirements' in report:
+        return {'source': 'auto', 'requirements': report['requirements']}
+    return None
+
+
+def _manual_additions(base):
+    if not base or base.get('requirements_source') != 'manual':
+        return []
+    original = _dependency_origin(base)
+    if not original:
+        return None
+    from packaging.requirements import Requirement, InvalidRequirement
+    from packaging.utils import canonicalize_name
+    try:
+        declared = {canonicalize_name(Requirement(line).name) for line in original['requirements']}
+        return [line for line in base['requirements'] if canonicalize_name(Requirement(line).name) not in declared]
+    except InvalidRequirement:
+        return None
 
 def preview(pid, version, filename=None):
     data = release(pid, version)
@@ -817,9 +879,9 @@ def preview(pid, version, filename=None):
     new = {f['path']: f for f in data['manifest']}
     changes = [{'path': name, 'kind': 'added' if name not in old else 'deleted' if name not in new else 'modified'} for name in sorted(old.keys() | new.keys()) if old.get(name) != new.get(name)]
     result = {'release': data, 'changes': changes, 'current_revision': record['revision'], 'against_version': record.get('active_version')}
-    from app.bootstrap.global_vars import runnings
-    from app.bootstrap.task_loader import _record_maps
-    config = _record_maps().get(pid) or {}
+    from app.bootstrap.running_state import runnings
+    from app.bootstrap.schedule_config import _load_schedule_record
+    config = _load_schedule_record(pid) or {}
     selected = config.get('main_file') or data['main_file']
     result['preflight'] = dict(active_instances=runnings.count(pid), entry=selected, entry_present=selected in new, entry_changed=bool(base and base['main_file'] != data['main_file']), shared_sdk_changed=bool(base and base.get('shared_sdk_sha256') != data.get('shared_sdk_sha256')), shared_sdk_current=(base or {}).get('shared_sdk_sha256', ''), shared_sdk_candidate=data.get('shared_sdk_sha256', ''), dependencies_changed=any((c['path'] in ('requirements.txt', 'requirements.lock', 'pyproject.toml') or c['path'].startswith('wheels/') for c in changes)), environment_ready=data['status'] in ('ready', 'applied'), schedule_enabled=str(config.get('enabled', '')).lower() in ('1', 'true', 'yes', 'on'), current_version=record.get('active_version'), candidate_version=version, business_verified=False)
     result['preflight']['dependencies_changed'] |= (base or {}).get('requirements', []) != data['requirements']
@@ -831,8 +893,11 @@ def preview(pid, version, filename=None):
         from app.bootstrap.release_controls import preview as gates
         from app.extensions import scheduler
         next_run = getattr(scheduler.get_job(pid), 'next_run_time', None)
+        result['preflight']['execution_counts'] = _execution_impact(pid)
+        result['preflight']['dependency_origin'] = _dependency_origin(data)
+        result['preflight']['previous_additions'] = _manual_additions(base)
         result['preflight']['next_run_time'] = next_run.strftime('%Y-%m-%d %H:%M:%S') if next_run else ''
-        result['gates'] = gates(data)
+        result['gates'] = gates(data, selected)
     if filename is not None:
         if filename not in old and filename not in new:
             raise PackageError('文件不在版本清单中。', 404)

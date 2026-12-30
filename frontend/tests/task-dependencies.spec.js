@@ -103,6 +103,13 @@ test('reinstall from task details edits the published code, retries installation
   await expect(input).toBeVisible();
   await expect(dialog.locator('.release-route strong')).toHaveAttribute('title', original);
   await input.fill('Jinja2');
+  await expect(dialog.locator('.dependency-changes')).toContainText('页面新增或调整');
+  await expect(dialog.locator('.dependency-changes')).toContainText('Jinja2');
+  await page.evaluate(() => Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+    writeText:async text => { window.copiedDependencies = text; }
+  }}));
+  await dialog.getByRole('button',{name:'复制依赖变更'}).click();
+  expect(await page.evaluate(() => window.copiedDependencies)).toBe('Jinja2');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name:'继续编辑' }).click();
   await expect(input).toHaveValue('Jinja2');

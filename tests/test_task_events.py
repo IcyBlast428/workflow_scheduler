@@ -10,7 +10,7 @@ from unittest.mock import patch
 from flask import Flask
 import test_local_integration  # Disposable database settings before application imports.
 from app.api.task import views
-from app.bootstrap import runtime_snapshot, task_loader
+from app.bootstrap import runtime_snapshot, task_loader, runtime_query
 
 
 class TaskEventTests(unittest.TestCase):
@@ -18,9 +18,10 @@ class TaskEventTests(unittest.TestCase):
         self.app = Flask(__name__)
         self.jobs, self.counts = {}, {}
         self.logs = {'latest_end_time': '2026-01-01 01:02:03', 'latest_id': 'a' * 32, 'count': 1}
-        self.enterContext(patch.object(views, '_local_runtime_index', return_value=(self.jobs, self.counts)))
+        self.enterContext(patch.object(runtime_query, 'local_runtime_index', return_value=(self.jobs, self.counts)))
         self.enterContext(patch.object(views, '_latest_log_marker', return_value=self.logs))
-        self.enterContext(patch.object(views, 'ignores', set()))
+        self.enterContext(patch.object(runtime_query, 'latest_log_marker', return_value=self.logs))
+        self.enterContext(patch.object(runtime_query, 'ignores', set()))
         self.enterContext(patch.object(views, 'WFS_ENABLE_SCHEDULER', True))
 
     def events(self, scope=''):
@@ -34,12 +35,12 @@ class TaskEventTests(unittest.TestCase):
     def test_task_revision_tracks_state_and_catalog_but_ignores_order_clock_and_history(self):
         now = dt.datetime(2026, 1, 1)
         specs = [{'pid': 'b'}, {'pid': 'a', 'task_release': '1', 'config_record': {'version': 1}}]
-        with patch.object(views, 'business_now', return_value=now):
+        with patch.object(runtime_query, 'business_now', return_value=now):
             before = views._event_snapshot(specs)
         revision = before['task_revision']
         self.assertEqual([item['id'] for item in before['tasks']], ['a', 'b'])
-        with (patch.object(views, 'business_now', return_value=now + dt.timedelta(seconds=2)),
-              patch.object(views, '_latest_log_marker', return_value={'count': 2})):
+        with (patch.object(runtime_query, 'business_now', return_value=now + dt.timedelta(seconds=2)),
+              patch.object(runtime_query, 'latest_log_marker', return_value={'count': 2})):
             after = views._event_snapshot(list(reversed(specs)))
         self.assertNotEqual(after['server_time'], before['server_time'])
         self.assertNotEqual(after['logs'], before['logs'])

@@ -11,6 +11,7 @@
       <svg class="metric-icon" viewBox="0 0 24 24" aria-hidden="true">
         <path :d="item.icon" />
       </svg>
+      <span v-if="item.note" class="metric-note">{{ item.note }}</span>
     </component>
   </section>
 </template>
@@ -35,7 +36,7 @@ const today = computed(() => {
     failed += row.failed;
     other += row.other;
   }
-  return { day, total: success + failed + other, rate: successRate({ success, failed }) };
+  return { day, total: success + failed + other, success, failed, rate: successRate({ success, failed }) };
 });
 
 const layers = 'M3 7l9-4 9 4-9 4z M3 12l9 4 9-4 M3 17l9 4 9-4';
@@ -55,13 +56,17 @@ const cards = computed(() => {
   const day = today.value;
   return [
     { key: 'today', label: '今日执行', icon: layers, title: '查看今天已结束的执行记录',
+      note: '按执行结束时间统计',
       value: day?.total.toLocaleString('zh-CN'), disabled: !day, action: () => emit('logs', day.day) },
     { key: 'rate', label: '今日成功率', icon: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M7.5 12l3 3 6-6',
+      note: day ? `成功 ${day.success.toLocaleString('zh-CN')} · 失败 ${day.failed.toLocaleString('zh-CN')}` : '仅计成功和失败',
       value: day?.rate == null ? null : day.rate.toFixed(2) + '%', title: '今日成功次数 ÷ 今日成功与失败次数之和，跳过、取消等其他结果不计入' },
     { key: 'instances', label: '运行实例', icon: pulse, title: '活动实例数 / 全局并发上限，点击查看有活动实例的任务',
+      note: '活动实例 / 并发上限',
       value: activity.value.active, disabled: activity.value.active == null, action: () => emit('tasks', 'active') },
     { key: 'waiting', label: '等待派发', icon: 'M5 3h14M5 21h14M6 3v3c0 3 6 5 6 6s-6 3-6 6v3M18 3v3c0 3-6 5-6 6s6 3 6 6v3',
-      title: '查看等待派发的请求', value: activity.value.waiting,
+      title: props.canManage ? '查看等待派发的请求' : undefined, value: activity.value.waiting,
+      note: activity.value.waiting == null ? '暂无队列数据' : props.canManage ? '查看执行队列 →' : '已排队，尚未派发',
       disabled: !props.canManage || activity.value.waiting == null, action: () => emit('queue') },
   ];
 });
@@ -94,6 +99,8 @@ const cards = computed(() => {
   grid-column: 2; grid-row: 1 / 3; align-self: center; width: clamp(25px, 2.35vw, 38px);
   fill: none; stroke: var(--icon-color); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
 }
+.metrics .metric-note { grid-column: 1 / -1; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.waiting:enabled .metric-note { color: var(--queued); }
 .task-counts { margin-top: var(--panel-padding); gap: var(--panel-padding); }
 .task-counts .metric-card {
   padding: var(--panel-padding);
@@ -123,6 +130,10 @@ button.metric-card:is(:hover,:focus-visible):enabled {
 }
 @container overview (max-width: 690px) {
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container overview (max-width: 560px) {
+  .dashboard-summary { grid-auto-rows: 1fr; }
+  .metrics .metric-note { line-height: 1.4; }
 }
 @container overview (max-width: 370px) {
   .metric-icon { width: 18px; grid-row: 1; }

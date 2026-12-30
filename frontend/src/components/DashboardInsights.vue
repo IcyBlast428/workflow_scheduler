@@ -1,9 +1,9 @@
 <template>
-  <section class="surface-card dashboard-insights" :aria-label="current.label">
+  <section class="surface-card dashboard-insights" :aria-label="current.label" @focusin="chosen = tab">
     <header>
       <div class="dashboard-tabs" role="group" aria-label="任务信息">
         <button v-for="item in tabs" :key="item.id" type="button" :aria-pressed="tab === item.id"
-          @click="tab = item.id">
+          @click="chosen = item.id">
           {{ item.label }}<span v-if="item.id === 'failures' && summary.failed_jobs" class="count">{{ summary.failed_jobs }}</span>
           <i v-if="item.id === 'failures' && summary.invalid" class="invalid" :title="summary.invalid + ' 个任务配置异常'" />
         </button>
@@ -23,7 +23,7 @@
 
     <template v-if="tab === 'failures'">
       <ul v-if="insights.failures?.length">
-        <li v-for="task in insights.failures" :key="task.pid" class="failure-row">
+        <li v-for="task in visibleFailures" :key="task.pid" class="failure-row">
           <button type="button" class="entry failure action-row" @click="inspect(task)">
             <span class="identity">
               <i class="marker" :class="exitClass(task.last_status)" aria-hidden="true">!</i>
@@ -48,12 +48,18 @@
             </button>
           </div>
         </li>
+        <li v-if="insights.failures.length > previewLimit" class="more-failures">
+          <button type="button" class="btn ghost" :aria-expanded="showAll" @click="showAll = !showAll">
+            {{ showAll ? '收起' : '再看 ' + (insights.failures.length - previewLimit) + ' 项异常' }}
+            <ActionIcon :name="showAll ? 'up' : 'down'" />
+          </button>
+        </li>
       </ul>
-      <p v-else-if="!insights.failures || !summary.invalid" class="empty">
-        <svg v-if="insights.failures" viewBox="0 0 20 20" aria-hidden="true">
+      <p v-else-if="!confirmedClear || !summary.invalid" class="empty">
+        <svg v-if="confirmedClear" viewBox="0 0 20 20" aria-hidden="true">
           <circle cx="10" cy="10" r="8" /><path d="m6 10 3 3 5-6" />
         </svg>
-        {{ insights.failures ? '暂无执行异常的任务' : '暂时无法读取异常任务' }}
+        {{ confirmedClear ? '暂无执行异常的任务' : '暂时无法读取异常任务' }}
       </p>
       <button v-if="summary.invalid" type="button" class="config action-row" @click="$emit('tasks', 'invalid')">
         <span class="identity"><i class="marker warning" aria-hidden="true">!</i>{{ summary.invalid }} 个任务配置异常</span>
@@ -116,12 +122,18 @@ const props = defineProps({
   hasDistribution: Boolean, canManage: Boolean, pendingActions: Object,
 });
 const emit = defineEmits(['record', 'detail', 'tasks', 'logs', 'rerun']);
+const previewLimit = 3;
+const showAll = ref(false);
+const confirmedClear = computed(() => props.summary.failed_jobs === 0 && props.insights.failures?.length === 0);
+const visibleFailures = computed(() => showAll.value ? props.insights.failures : props.insights.failures?.slice(0, previewLimit));
 const tabs = [
   { id: 'failures', label: '异常任务' }, { id: 'recent', label: '最近执行' },
   { id: 'upcoming', label: '即将执行' }, { id: 'counts', label: '任务概况' },
 ];
 // Keep the selected tab stable during background refreshes.
-const tab = ref(props.summary.failed_jobs === 0 && !props.summary.invalid && props.insights.recent?.length ? 'recent' : 'failures');
+const chosen = ref('');
+const tab = computed(() => chosen.value || (confirmedClear.value && !props.summary.invalid &&
+  props.insights.recent?.length ? 'recent' : 'failures'));
 const current = computed(() => tabs.find(item => item.id === tab.value));
 
 function when(value) {
@@ -163,6 +175,8 @@ header { flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; padding
 .count { margin-left: 6px; color: var(--danger); }
 .invalid { width: 6px; height: 6px; background: var(--warning); display: inline-block; border-radius: 50%; vertical-align: top; margin-left: 4px; }
 .more { margin: 0 0 8px auto; }
+.more-failures { text-align: center; padding: 4px; }
+.more-failures button { font-size: 13px; color: var(--muted-strong); }
 .more, .action { min-width: var(--overview-action-width); }
 ul { padding: 0; list-style: none; }
 li + li, :is(ul, .empty) + .config { border-top: 1px solid var(--line); }

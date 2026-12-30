@@ -1,7 +1,5 @@
 from app.bootstrap.timebase import business_now
 import datetime
-import hashlib
-import json
 import logging
 import time
 import threading
@@ -12,8 +10,15 @@ from flask import request, g
 from flask_restful import Resource
 from app.bootstrap.core import aps_start, call_task_once, kill_process
 from app.bootstrap.database import GaussDB
+from app.bootstrap.runtime_query import (
+    event_snapshot as _event_snapshot, latest_log_marker as _latest_log_marker,
+    local_runtime_index as _local_runtime_index, task_invalid as _task_invalid,
+    task_revision as _task_revision, task_runtime as _task_runtime,
+)
 from app.bootstrap.dashboard_insights import DashboardInsights
-from app.bootstrap.global_vars import TASK_DIR, error_msg, ignores, runnings, success_msg
+from app.api.responses import CONTRACT_HEADER, failure, saved_schedule, task_failure
+from app.bootstrap.global_vars import TASK_DIR, error_msg, success_msg
+from app.bootstrap.running_state import ignores, runnings
 from app.bootstrap.schedule_config import load_schedule, preview_schedule, resolve_task_spec, save_schedule, set_schedule_enabled
 from app.bootstrap.system_metrics import cpu_monitor_current, cpu_monitor_snapshot, recent_task_starts
 from app.bootstrap.task_loader import discover_task_specs
@@ -104,48 +109,31 @@ def _shared_runtime():
         return read_snapshot()
     return None
 
-def _local_runtime_index():
-    return {job.id: job for job in scheduler.get_jobs()}, runnings.counts_by_task()
-
 def _view_specs(shared):
     if shared and shared.get('catalog_revision'):
         return discover_task_specs(TASK_DIR, revision=shared['catalog_revision'])
     return discover_task_specs(TASK_DIR)
 
-def _task_invalid(spec, snapshot):
-    # The scheduler and Web task catalogs may have refreshed at different times.
-    return bool(spec.get('error') or spec.get('main_file_error') or snapshot.get('state') == 'invalid')
-
 def _last_run_failed(job_stats, pid):
     return is_failure((job_stats.get(pid) or {}).get('last_status'))
 
-def _task_runtime(spec, shared=None, *, local=None):
-    pid = spec.get('pid') or spec.get('folder_name')
-    if shared is not None:
-        value = shared.get(pid, {})
-        # Older snapshots may only carry the pending flag.
-        active = bool(value.get('running_instances', value.get('pending')))
-        result = {**value, 'state': value.get('state', 'false'), 'pending': active,
-                  'running_instances': value.get('running_instances', 0), 'next_run_time': value.get('next_run_time', '')}
-    else:
-        if local is None:
-            job, instances = scheduler.get_job(pid), runnings.count(pid)
-        else:
-            jobs, counts = local
-            job, instances = jobs.get(pid), counts.get(pid, 0)
-        next_time = getattr(job, 'next_run_time', None)
-        result = {'state': 'pause' if pid in ignores else 'true' if job else 'false', 'pending': bool(instances), 'running_instances': instances, 'next_run_time': next_time.strftime('%Y-%m-%d %H:%M:%S') if next_time else ''}
-    if _task_invalid(spec, result):
-        result['state'] = 'invalid'
-    return result
-
 def _internal_auth_headers():
     headers = {}
+    if request.headers.get(CONTRACT_HEADER) == '1':
+        headers[CONTRACT_HEADER] = '1'
     if request.headers.get('Cookie'):
         headers['Cookie'] = request.headers['Cookie']
     if request.headers.get('X-CSRF-Token'):
         headers['X-CSRF-Token'] = request.headers['X-CSRF-Token']
     return headers
+
+def _control_failure(message):
+    # A failed response from the control process does not prove a write was rejected.
+    from app.bootstrap.permissions import READ_POSTS
+    read = request.method in ('GET', 'HEAD') or (request.method == 'POST' and request.path in READ_POSTS)
+    code = 'UNAVAILABLE' if read else 'OUTCOME_UNKNOWN'
+    return failure(message, code, legacy_status=200)
+
 
 def _proxy_scheduler_resource(resource_path):
     g.audit_forwarded = True
@@ -154,11 +142,11 @@ def _proxy_scheduler_resource(resource_path):
     try:
         response = requests.request(method=request.method, url=url, headers=headers, params=request.args, json=request.get_json(silent=True), timeout=30)
     except requests.RequestException as exc:
-        return error_msg('scheduler control unavailable: {}'.format(exc))
+        return _control_failure('scheduler control unavailable: {}'.format(exc))
     try:
         payload = response.json()
     except ValueError:
-        return error_msg('scheduler control returned non-json response')
+        return _control_failure('scheduler control returned non-json response')
     return (payload, response.status_code)
 
 _failure_totals_cache = {}
@@ -337,50 +325,6 @@ def _log_content(value):
         return ' '
     return str(value)
 
-def _latest_log_marker():
-    try:
-        with GaussDB() as db:
-            rows = db.execute_query_sql('''
-                SELECT end_time, MAX(id), COUNT(*) FROM wfs_run_history
-                WHERE end_time = (SELECT MAX(end_time) FROM wfs_run_history)
-                GROUP BY end_time
-                ''')
-        if not rows:
-            return {'latest_end_time': '', 'count': 0}
-        end_time, run_id, count = rows[0]
-        return {'latest_end_time': str(end_time or ''), 'latest_id': run_id, 'count': int(count)}
-    except Exception as exc:
-        return {'latest_end_time': '', 'count': 0, 'error': str(exc)}
-
-def _task_revision(rows):
-    # Stable across Web workers and scheduler restarts. Only the digest is public.
-    encoded = json.dumps(rows, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
-    return hashlib.blake2s(encoded.encode('utf-8'), digest_size=16).hexdigest()
-
-def _event_snapshot(specs=None):
-    if specs is None:
-        specs = discover_task_specs(TASK_DIR)
-    local = _local_runtime_index()
-    tasks, catalog = [], []
-    for spec in sorted(specs, key=lambda item: item.get('pid') or item.get('folder_name') or ''):
-        pid = spec.get('pid') or spec.get('folder_name')
-        runtime = _task_runtime(spec, local=local)
-        if runtime['state'] != 'true':
-            runtime['next_run_time'] = ''
-        task = dict(runtime, id=pid, max_instances=spec.get('max_instances') or 1,
-                    schedule_configured=spec.get('schedule_configured'), schedule_enabled=spec.get('schedule_enabled'))
-        tasks.append(task)
-        # Invalidate the Web catalog after a rename or deployment, not every time a job starts.
-        catalog.append((pid, spec.get('task_release'), (spec.get('config_record') or {}).get('version'),
-                        spec.get('task_name'), spec.get('group_name'), spec.get('folder_name'),
-                        spec.get('main_file'), spec.get('error') or spec.get('main_file_error'),
-                        task['max_instances'], task['schedule_configured'], task['schedule_enabled']))
-    catalog_revision = _task_revision(catalog)
-    return {'server_time': business_now().strftime('%Y-%m-%d %H:%M:%S'), 'tasks': tasks,
-            'catalog_revision': catalog_revision, 'task_revision': _task_revision((catalog_revision, tasks)),
-            'logs': _latest_log_marker(),
-            'scheduler': {'enabled': WFS_ENABLE_SCHEDULER, 'job_count': len(local[0]) if WFS_ENABLE_SCHEDULER else 0}}
-
 def _event_payload(snapshot, scope):
     if scope == 'logs':
         return {'logs': snapshot['logs']}
@@ -406,7 +350,7 @@ class Events(Resource):
         try:
             if scope == 'logs':
                 return success_msg({'logs': _latest_log_marker()})
-            return success_msg(_event_payload(_event_snapshot(), scope))
+            return success_msg(_event_payload(_event_snapshot(discover_task_specs(TASK_DIR)), scope))
         except Exception as exc:
             return (error_msg(str(exc)), 503)
 
@@ -598,11 +542,11 @@ class Schedule(Resource):
             return _proxy_scheduler_resource('/api/taskinfo/schedule')
         pid = request.args.get('pid')
         if not pid:
-            return error_msg('missing task pid')
+            return failure('missing task pid', legacy_status=200)
         try:
             return success_msg(load_schedule(pid))
         except Exception as exc:
-            return error_msg(str(exc))
+            return task_failure(exc)
 
     def post(self):
         if _scheduler_control_enabled():
@@ -611,7 +555,7 @@ class Schedule(Resource):
         try:
             return success_msg({'preview': preview_schedule(form=payload)})
         except Exception as exc:
-            return error_msg(str(exc))
+            return task_failure(exc)
 
     def put(self):
         if _scheduler_control_enabled():
@@ -619,18 +563,19 @@ class Schedule(Resource):
         payload = request.get_json(silent=True) or {}
         pid = payload.get('pid') or request.args.get('pid')
         if not pid:
-            return error_msg('missing task pid')
+            return failure('missing task pid', legacy_status=200)
         try:
             payload['updated_by'] = g.identity['username']
             if 'version' not in payload:
-                return (error_msg('缺少配置版本，请重新打开配置。'), 409)
+                return failure('缺少配置版本，请重新打开配置。', 'VERSION_CONFLICT')
             data = save_schedule(pid, payload, allow_legacy_owner=False)
             if data.get('pid') != pid:
-                return error_msg('schedule save pid mismatch: request {}, response {}'.format(pid, data.get('pid')))
+                return failure('schedule save pid mismatch: request {}, response {}'.format(pid, data.get('pid')),
+                               'OUTCOME_UNKNOWN', legacy_status=200)
             from app.api.operations import _apply
-            return success_msg(_apply(pid, data))
+            return saved_schedule(_apply(pid, data))
         except Exception as exc:
-            return error_msg(str(exc))
+            return task_failure(exc)
 
 class Action(Resource):
 
@@ -640,6 +585,7 @@ class Action(Resource):
         req_data = request.args
         pid = req_data.get('id')
         state = req_data.get('state')
+        spec = None
         try:
             spec = resolve_task_spec(pid=pid)
             pid = spec.get('pid')
@@ -666,17 +612,17 @@ class Action(Resource):
                 aps_start(task_pid=pid, action='refresh')
                 msg = 'task refreshed'
             else:
-                return error_msg('unsupported state action')
+                return failure('unsupported state action', legacy_status=200)
             from app.bootstrap.schedule_config import record_application
             saved = load_schedule(pid)
             record_application(pid, saved.get('version', 0), 'applied')
             return success_msg(msg)
         except Exception as exc:
-            if pid and state in ('start', 'refresh'):
+            if pid and state in ('start', 'refresh') and spec is not None:
                 from app.bootstrap.schedule_config import record_application
                 saved = load_schedule(pid)
                 record_application(pid, saved.get('version', 0), 'failed', str(exc))
-            return error_msg(str(exc))
+            return task_failure(exc)
 
     def kill(self, pid):
         for process_id in runnings.cancel(pid):
@@ -707,7 +653,7 @@ class TaskLogs(Resource):
         except ValueError as err:
             return (error_msg(str(err)), 400)
         except Exception as err:
-            return error_msg(str(err))
+            return task_failure(err)
 
 class SystemLogs(Resource):
 
@@ -740,7 +686,7 @@ class SystemLogs(Resource):
         except ValueError as err:
             return (error_msg(str(err)), 400)
         except Exception as err:
-            return error_msg(str(err))
+            return task_failure(err)
 
 class TaskIds(Resource):
 
@@ -762,7 +708,7 @@ class DetailLog(Resource):
             with GaussDB() as db:
                 res = db.execute_query_sql(sql=sql, return_json=False, params=(pid,))
         except Exception as exc:
-            return error_msg('log read failed: ' + str(exc))
+            return failure('log read failed: ' + str(exc), 'UNAVAILABLE', legacy_status=200)
         return success_msg(_log_content(res[0][0]) if res else ' ')
 
 class TaskLogDetail(Resource):
@@ -783,9 +729,9 @@ class TaskLogDetail(Resource):
                 with GaussDB() as db:
                     res = db.execute_query_sql(sql=sql, return_json=False, params=(pid,))
             else:
-                return error_msg('missing log id')
+                return failure('missing log id', legacy_status=200)
         except Exception as exc:
-            return error_msg('log read failed: ' + str(exc))
+            return failure('log read failed: ' + str(exc), 'UNAVAILABLE', legacy_status=200)
         content = _log_content(res[0][0]) if res else ' '
         if res:
             # New history rows contain only a small summary. Preserve the existing
@@ -811,11 +757,12 @@ class CallTask(Resource):
     def post(self):
         if _scheduler_control_enabled():
             return _proxy_scheduler_resource('/api/taskinfo/call_task')
-        from app.bootstrap.admission import manual_request, RetryConflict
+        from app.bootstrap.admission import manual_request
+        from app.shared.errors import CapacityUnavailable, InvalidRequestKey, MaintenanceClosed, PlanCancelled, RetryConflict
         try:
             pid = request.args.get('pid')
             if not pid:
-                return error_msg('missing task pid')
+                return failure('missing task pid', legacy_status=200)
             import uuid
             actor = g.identity['username']
             key = (request.get_json(silent=True) or {}).get('request_id') or uuid.uuid4().hex
@@ -823,7 +770,11 @@ class CallTask(Resource):
                                     lambda: call_task_once(pid, actor=actor, context={'request_id': key}),
                                     direct=True)
         except RetryConflict as exc:
-            return error_msg(str(exc)), 400
+            return failure(str(exc), 'CONFLICT', legacy_status=400)
+        except InvalidRequestKey as exc:
+            return failure(str(exc), legacy_status=409)
+        except (CapacityUnavailable, MaintenanceClosed, PlanCancelled) as exc:
+            return failure('任务启动未确认：' + str(exc), 'EXECUTION_REJECTED')
         except Exception as exc:
-            return (error_msg('任务启动未确认：' + str(exc)), 409)
+            return failure('任务启动未确认：' + str(exc), 'OUTCOME_UNKNOWN')
         return success_msg(result)

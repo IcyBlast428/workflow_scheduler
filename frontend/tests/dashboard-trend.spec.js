@@ -72,6 +72,8 @@ test.describe('touch trend review', () => {
   test('touch controls retain the inspected hour across refresh without horizontal scrolling', async ({ page }) => {
     const trend = fixture();
     const panel = await openTrend(page, trend);
+    await expect(page.getByText('暂时无法读取异常任务')).toBeVisible();
+    await expect(panel.locator('.fold-chart')).toHaveAttribute('aria-expanded', 'true');
     const previous = panel.getByRole('button', { name: '上一个小时' });
     await previous.tap();
     await expect(panel.getByRole('button', { name: '暂无记录', exact: true })).toBeDisabled();

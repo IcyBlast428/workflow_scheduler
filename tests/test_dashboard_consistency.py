@@ -67,7 +67,7 @@ class DashboardConsistencyTests(unittest.TestCase):
 
     def test_local_cards_count_each_live_task_once_even_when_invalid_or_paused(self):
         with (patch.object(views, '_shared_runtime', return_value=None),
-              patch.object(views, 'ignores', self.paused),
+              patch('app.bootstrap.runtime_query.ignores', self.paused),
               patch.object(views.scheduler, 'get_job', side_effect=self.jobs.get),
               patch.object(views.scheduler, 'get_jobs', return_value=list(self.jobs.values())),
               patch.object(views.runnings, 'count', side_effect=self.counts.__getitem__),

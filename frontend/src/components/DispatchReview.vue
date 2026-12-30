@@ -1,28 +1,51 @@
 <template>
-  <form class="surface-card review-form" aria-label="核对派发请求" @submit.prevent="submit('check')">
-    <div><h3>核对派发请求 · {{ item.task_name }}</h3><div class="mono hint">{{ item.id }}</div></div>
-    <label>已有执行编号（选填）<input ref="firstField" v-model.trim="runId" class="input" maxlength="32" autocomplete="off" placeholder="留空以按请求编号查找"></label>
-    <div class="filter-actions">
-      <button type="submit" class="btn primary" :disabled="busy">匹配执行记录</button>
-      <button type="button" class="btn" :disabled="busy" @click="$emit('close')">收起</button>
-    </div>
-    <p v-if="message" role="status">{{ message }}</p>
-    <details v-if="checked">
-      <summary>记录人工核对结果</summary>
-      <label>处理说明<textarea v-model.trim="note" class="input" rows="2" maxlength="500" placeholder="填写已检查的业务结果和处理决定"></textarea></label>
-      <button type="button" class="btn" :disabled="busy || !note" @click="submit('close')">人工结案</button>
-    </details>
-  </form>
+  <Teleport to="body">
+    <ModalShell :open="active" label="核对执行" panel-class="dispatch-review" @close="close">
+      <header class="modal-head">
+        <h3>核对执行</h3>
+        <button type="button" class="btn icon-only" aria-label="关闭核对" :disabled="busy" @click="close"><ActionIcon name="close" /></button>
+      </header>
+      <form class="modal-body review-form" aria-label="核对派发请求" @submit.prevent="submit('check')">
+        <div class="evidence">
+          <strong>{{ item.task_name || item.pid }}</strong>
+          <div class="mono hint">{{ item.pid }} · {{ displayDateTime(item.created_at) }}</div>
+          <div>请求编号 <span class="mono">{{ item.id }}</span></div>
+          <p v-if="item.message">{{ item.message }}</p>
+          <p class="hint">核对期间暂停自动刷新。匹配记录和人工结案均不会启动任务。</p>
+        </div>
+        <label>已有执行编号（选填）
+          <input v-model.trim="runId" class="input" data-dialog-initial maxlength="32" autocomplete="off"
+            :disabled="busy" placeholder="留空以按请求编号查找" @input="checked = false; message = ''">
+        </label>
+        <div class="filter-actions">
+          <button type="submit" class="btn primary" :disabled="busy">匹配执行记录</button>
+          <button type="button" class="btn" :disabled="busy" @click="close">收起</button>
+        </div>
+        <p v-if="message" role="status">{{ message }}</p>
+        <details v-if="checked">
+          <summary>记录人工核对结果</summary>
+          <label>处理说明<textarea v-model.trim="note" class="input" rows="2" maxlength="500" placeholder="填写已检查的业务结果和处理决定"></textarea></label>
+          <button type="button" class="btn" :disabled="busy || !note" @click="submit('close')">人工结案</button>
+        </details>
+      </form>
+    </ModalShell>
+  </Teleport>
 </template>
+
 <script setup>
-import { onMounted, ref } from 'vue';
+import { ref } from 'vue';
+import ActionIcon from './ActionIcon.vue';
+import ModalShell from './ModalShell.vue';
+import { displayDateTime } from '../timebase';
 import { api } from '../api';
 
-const props = defineProps({item:{type:Object,required:true}, confirm:{type:Function,required:true}});
+const props = defineProps({ active: Boolean, item: { type: Object, required: true }, confirm: { type: Function, required: true } });
 const emit = defineEmits(['close', 'resolved']);
-const firstField = ref(null), runId = ref(''), note = ref(''), message = ref('');
+const runId = ref(''), note = ref(''), message = ref('');
 const busy = ref(false), checked = ref(false);
-onMounted(() => firstField.value?.focus());
+function close() {
+  if (!busy.value) emit('close');
+}
 
 async function submit(action) {
   if (busy.value) return;
@@ -45,6 +68,16 @@ async function submit(action) {
   }
 }
 </script>
+
 <style scoped>
-.review-form,.review-form label,.review-form details[open]{display:grid;gap:10px}.review-form{padding:16px;max-width:640px}.review-form h3,.review-form p{margin:0}.review-form summary{cursor:pointer}
+:global(.modal.dispatch-review) { width: min(570px, 100%); }
+.review-form, .review-form label, .review-form details[open], .evidence {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere;
+}
+.evidence { gap: 5px; padding-bottom: 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.evidence strong { font-size: 16px; color: var(--ink-strong); }
+.evidence .mono { font-size: 12px; }
+.review-form p, .review-form .filter-actions { margin: 0; }
+.review-form .input { width: 100%; min-width: 0; }
+.review-form summary { cursor: pointer; }
 </style>

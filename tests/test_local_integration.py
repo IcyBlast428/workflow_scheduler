@@ -115,7 +115,7 @@ class LocalIntegrationTests(unittest.TestCase):
                     core.call_task_once(pid)
             finally:
                 runnings.remove(reservation)
-                core._manual_reservations.pop(add_job.call_args.kwargs['id'], None)
+                core.manual_submissions.take(add_job.call_args.kwargs['id'])
         self.assertFalse(runnings.is_running(pid))
 
     def test_missed_manual_job_releases_reservation(self):

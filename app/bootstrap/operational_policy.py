@@ -1,8 +1,10 @@
 """Versioned operational policy. No credentials belong in these documents."""
 import json
+import os
 import re
 from app.bootstrap import admission
 from app.bootstrap.timebase import business_now
+from app.shared.parameters import parameters
 TASK_DEFAULT = dict(revision=0, idempotent=False, retry_enabled=False, retry_limit=0, retry_delay=60, stagger_seconds=0, expected_by='', slow_minutes=60, parameters={}, declared_connections=[], test_connections={}, isolation='process', resources={'memory_mb': 512, 'processes': 64, 'cpu_percent': 100})
 TASK_DEFAULT.update(missed_policy='record', missed_limit=3, launch_timeout_seconds=0,
                     queue_priority=0, long_task=False, merge_pending=False,
@@ -41,7 +43,7 @@ def save(kind, identifier, form, actor):
         raise ValueError('未知策略类型。')
     value.update(revision=previous['revision'] + 1, actor=actor, updated_at=str(business_now()))
     with admission.lock:
-        with admission.store() as db:
+        with admission.store(write_scope='configuration') as db:
             db.execute('BEGIN')
             row = db.execute('SELECT payload FROM settings WHERE key=?', (kind + ':' + identifier,)).fetchone()
             # 表单读到的版本可能已过时，必须在写事务内再次比较实际版本。
@@ -67,19 +69,6 @@ def string_list(value, maximum=100):
     if not isinstance(value, list) or len(value) > maximum or any((not isinstance(s, str) or not s.strip() or len(s) > 200 for s in value)):
         raise ValueError('请填写有效列表。')
     return sorted(set(value))
-
-def parameters(value):
-    if not isinstance(value, dict) or len(value) > 50:
-        raise ValueError('运行参数必须是最多 50 项的 JSON 对象。')
-    try:
-        encoded = json.dumps(value, allow_nan=False)
-    except (ValueError, TypeError):
-        raise ValueError('运行参数不支持此类型。') from None
-    if len(encoded) > 16000:
-        raise ValueError('运行参数最多 16 KiB。')
-    if any((not re.fullmatch('[A-Za-z][A-Za-z0-9_]{0,63}', k) for k in value)):
-        raise ValueError('参数名只允许字母开头的字母、数字与下划线。')
-    return value
 
 def time_text(value):
     if value and (not isinstance(value, str) or not re.fullmatch('(?:[01][0-9]|2[0-3]):[0-5][0-9]', value)):
@@ -142,6 +131,10 @@ def validate_release(form):
     if value['environment'] not in ('development', 'test', 'production'):
         raise ValueError('请选择部署环境。')
     return value
+
+def effective_max(policy):
+    return min(policy['max_active'], int(os.environ.get('WFS_MAX_ACTIVE_RUNS', '20')))
+
 
 def quota(group):
     return load('groups')['quotas'].get(group, 0)

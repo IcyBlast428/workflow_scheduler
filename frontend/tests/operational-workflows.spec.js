@@ -6,11 +6,11 @@ async function login(page,route='tasks',user='admin'){
 test('runtime retry requires explicit idempotence and persists parameters',async({page})=>{
  await login(page);await page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'}).locator('.task-name-link').click();
  const dialog = page.getByRole('dialog');
- await expect(dialog.getByRole('tab',{name:'运行策略',exact:true})).toHaveCount(0);
+ await detailTab(page,'运行策略');
+ await expect(page).toHaveURL(/detail=policy/);
  const policy = dialog.locator('summary').filter({hasText:'试运行设置与执行请求'});
  const pane = dialog.getByLabel('任务运行策略');
- await detailTab(page, '版本历史');
- await policy.click();
+ await expect(dialog.getByRole('button',{name:'编辑调度配置'})).toBeVisible();
  await expect(pane.getByLabel('脚本失败后自动重试',{exact:false})).toBeDisabled();
  await pane.getByText('排队优先级与积压合并',{exact:true}).click();
  await expect(pane.getByLabel('排队优先级')).toHaveValue('0');
@@ -44,6 +44,42 @@ test('runtime retry requires explicit idempotence and persists parameters',async
  await expect(pane.getByLabel('排队优先级')).toHaveValue('1');
  await expect(pane.getByLabel('标记为长任务')).toBeChecked();
  await expect(pane.getByLabel('合并积压的自动计划')).toBeChecked();
+});
+test('task connection comparison is read-only and the queue shortcut protects a policy draft', async ({page}) => {
+  await login(page);
+  const writes = [];
+  await page.route('**/api/admin/task-connections?*', async route => {
+    if (route.request().method() !== 'GET') writes.push('grant');
+    await route.fulfill({json:{code:20000,data:{grant:{connections:['billing','legacy']}}}});
+  });
+  await page.route('**/api/admin/operational/policy/task?*', async route => {
+    if (route.request().method() !== 'GET') writes.push('policy');
+    const response = await route.fetch(), json = await response.json();
+    Object.assign(json.data, {declared_connections:['billing','orders'], test_connections:{orders:'orders_test'}});
+    await route.fulfill({response,json});
+  });
+  await page.locator('.task-table tbody tr').filter({hasText:'acceptance__slow'}).locator('.task-name-link').click();
+  const dialog = page.locator('.task-workbench');
+  await detailTab(page,'业务连接');
+  const access = dialog.getByRole('table',{name:'业务连接权限对照'});
+  await expect(access.getByRole('row').filter({hasText:'orders'})).toContainText('已声明未授权orders_test');
+  await expect(access.getByRole('row').filter({hasText:'legacy'})).toContainText('未声明已授权未映射');
+  await dialog.getByRole('button',{name:'编辑声明与映射'}).click();
+  await expect(page).toHaveURL(/detail=policy/);
+  await expect(dialog.getByLabel('声明使用的业务连接')).toBeFocused();
+  const parameters = dialog.getByLabel('默认运行参数');
+  await parameters.fill('{"project":"draft"}');
+  await dialog.getByRole('button',{name:'刷新详情'}).click();
+  await expect(parameters).toHaveValue('{"project":"draft"}');
+  const queue = dialog.getByRole('button',{name:'查看执行队列'});
+  await queue.click();
+  await page.getByRole('button',{name:'继续编辑'}).click();
+  await expect(parameters).toHaveValue('{"project":"draft"}');
+  await queue.click();
+  await page.getByRole('button',{name:'放弃修改并离开'}).click();
+  await expect(page).toHaveURL(/tab=queue.*taskid=acceptance__slow/);
+  await expect(page.getByRole('button',{name:'移除任务 ID 筛选'})).toBeVisible();
+  expect(writes).toEqual([]);
 });
 test('connection edits survive cancelled navigation',async({page})=>{
  await login(page,'connections');await page.getByLabel('连接标识',{exact:true}).fill('unsaved_connection');await page.getByRole('button',{name:'任务列表',exact:true}).click();const confirm=page.locator('.confirm-modal');await expect(confirm).toContainText('未保存');await confirm.getByRole('button',{name:'继续编辑',exact:true}).click();await expect(page).toHaveURL(/#connections$/);await expect(page.getByLabel('连接标识',{exact:true})).toHaveValue('unsaved_connection');await page.getByRole('button',{name:'任务列表',exact:true}).click();await confirm.getByRole('button',{name:'放弃修改并离开',exact:true}).click();await expect(page).toHaveURL(/#tasks$/);

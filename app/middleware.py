@@ -7,6 +7,7 @@ from app.bootstrap.auth_sessions import is_session_active
 from app.bootstrap.permissions import READ_POSTS, identity, allowed
 from app.bootstrap.operations import audit
 from app.browser_support import reject_unsupported_browser
+from app.api.responses import describe_error
 
 
 PUBLIC_API_PATHS = {
@@ -83,6 +84,7 @@ def init_middleware(app):
         try:
             if is_api:
                 resp.headers['Cache-Control'] = 'no-store'
+                describe_error(resp)
                 # 转发给调度服务的写操作由实际处理方审计，避免 Web 再记一次。
                 if (request.method in WRITE_METHODS
                         and request.path not in PUBLIC_API_PATHS

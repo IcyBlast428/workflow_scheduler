@@ -52,7 +52,7 @@ class ExecutorResourceTests(unittest.TestCase):
         with patch.object(core.scheduler, 'add_job') as add:
             run_id = core.call_task_once(pid)
         job = SimpleNamespace(**add.call_args.kwargs)
-        self.addCleanup(core._manual_reservations.pop, job.id, None)
+        self.addCleanup(core.manual_submissions.take, job.id)
         self.addCleanup(core.runnings.remove, job.args[-1])
         return pid, job, run_id
 
@@ -66,7 +66,7 @@ class ExecutorResourceTests(unittest.TestCase):
               core._configuration_lock, admission.lock,
               self.assertRaisesRegex(RuntimeError, 'unavailable')):
             scheduler.submit(executor.submit_job, job, []).result(timeout=5)
-        self.assertNotIn(job.id, core._manual_reservations)
+        self.assertNotIn(job.id, core.manual_submissions)
         self.assertFalse(core.runnings.is_running(pid))
         self.assertEqual(operations.read_run(run_id)['status'], 'interrupted')
         with patch.object(core, 'execute_py') as start:
@@ -82,7 +82,7 @@ class ExecutorResourceTests(unittest.TestCase):
         with self.assertLogs(executor._logger, level='ERROR'):
             future.cancel()
         self.assertFalse(executor._instances)
-        self.assertNotIn(job.id, core._manual_reservations)
+        self.assertNotIn(job.id, core.manual_submissions)
         self.assertFalse(core.runnings.is_running(pid))
         self.assertEqual(operations.read_run(run_id)['status'], 'interrupted')
 

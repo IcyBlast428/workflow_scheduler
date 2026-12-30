@@ -151,7 +151,9 @@ export function useScheduleWorkspace({view,markBackendHealthy,handleRequestFailu
     } catch (error) {
       if (!isCurrent(seq, taskId)) return;
       // 版本过期也可能是 HTTP 200 返回的业务错误。保留原草稿和版本供用户核对。
-      const conflict = error.code === 'HTTP_409' || /配置已被其他操作修改|缺少配置版本|配置版本冲突/.test(error.message);
+      const conflict = error.errorCode
+        ? error.errorCode === 'VERSION_CONFLICT'
+        : error.code === 'HTTP_409' || /配置已被其他操作修改|缺少配置版本|配置版本冲突/.test(error.message);
       scheduleDialog.error = error.message;
       scheduleDialog.errorStage = conflict ? 'conflict' : 'save';
       await handleRequestFailure(error, { toastTitle: conflict ? '配置版本冲突' : '调度策略保存失败' });

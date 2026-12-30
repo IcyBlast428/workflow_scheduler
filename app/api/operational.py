@@ -79,8 +79,9 @@ def execution_requests():
         return success_msg({'id': identifier})
     kind = form.get('kind')
     context = dict(form.get('context') or {})
+    from app.bootstrap.release_controls import effective_entry
+    from app.bootstrap.task_packages import release
     if kind == 'trial':
-        from app.bootstrap.task_packages import release
         version = context.get('version')
         data = release(pid, version)
         if data['status'] not in ('ready', 'applied'):
@@ -90,11 +91,15 @@ def execution_requests():
         if not record.get('active_version'):
             raise ValueError('任务尚未发布。')
         context['version'] = record['active_version']
+        data = release(pid, context['version'])
     else:
         raise ValueError('请选择试运行、手动执行或按业务日期补跑。')
     # New requests cannot inject fields from older durable replay receipts.
     for field in ('replay_of', 'entry', 'entry_sha256', 'test_connections', 'original_source', 'downtime'):
         context.pop(field, None)
+    context['entry'] = effective_entry(data)
+    if kind == 'trial' and form.get('expected_entry', context['entry']) != context['entry']:
+        raise ValueError('试运行入口已变化，请刷新发布检查后重新确认。')
     identifier = requests.enqueue(pid, kind, context, g.identity['username'], form.get('request_id'))
     audit('request_' + kind, pid, identifier)
     return success_msg({'id': identifier, 'message': '请求已保存，调度器将按容量派发。'})
@@ -252,7 +257,7 @@ def isolation_probe():
 def dispatch_status():
     value = requests.queue_status(request.args.get('status', ''), request.args.get('query', ''),
                                   int(request.args.get('page', '1')), include_names=True,
-                                  pid=request.args.get('pid', ''))
+                                  pid=request.args.get('pid', ''), window_end=request.args.get('window_end', ''))
     if request.args.get('capacity') == '1':
         from app.bootstrap.runtime_metrics import capacity_snapshot
         from app.bootstrap.snapshot_cache import cached

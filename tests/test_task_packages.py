@@ -85,6 +85,48 @@ class PackageTests(unittest.TestCase):
         return packages.stage(archive(files or {'main.py': 'print("v1")\n', 'sql/query.sql': 'select 1;'}),
                               {'task_name': 'Demo', 'group_name': '包管理', 'folder_name': folder}, 'admin')
 
+    def test_release_pages_keep_current_version_addressable_and_break_ties(self):
+        original = self.new()
+        pid, current = original['pid'], original['version']
+        packages._write_task({**packages.task(pid), 'active_version': current})
+        for n in range(1, 60):
+            packages._write_release({**original, 'version': f'{n:032x}', 'created_at': '2099-01-01 00:00:00'}, insert=True)
+        url = '/api/taskinfo/packages'
+        first = self.client.get(url, query_string={'pid': pid}).json['data']
+        self.assertEqual(first['task']['active_version'], current)
+        self.assertEqual(len(first['versions']), 50)
+        self.assertEqual(first['next_cursor'], f'{10:032x}')
+        # A newer insertion must not shift the second page or duplicate the boundary.
+        packages._write_release({**original, 'version': f'{60:032x}', 'created_at': '2099-01-01 00:00:00'}, insert=True)
+        second = self.client.get(url, query_string={'pid': pid, 'before': first['next_cursor']}).json['data']
+        self.assertIsNone(second['next_cursor'])
+        self.assertEqual([v['version'] for v in first['versions'] + second['versions']],
+                         [f'{n:032x}' for n in range(59, 0, -1)] + [current])
+        self.assertEqual(self.client.get(url, query_string={'pid': pid, 'before': 'invalid'}).status_code, 400)
+        self.assertEqual(self.client.get(url, query_string={'pid': pid, 'before': 'f'*32}).status_code, 409)
+
+    def test_preview_separates_requests_from_runs_and_preserves_manual_requirements(self):
+        original = self.new({'main.py': 'pass', 'requirements.txt': 'some-pkg>=1\n'})
+        pid = original['pid']
+        packages._write_release({**original, 'requirements_source': 'manual', 'requirements': ['Some_Pkg==2', 'extra==1']})
+        packages._write_task({**packages.task(pid), 'active_version': original['version']})
+        new = packages.stage(archive({'main.py':'pass', 'requirements.txt':'some-pkg>=2'}), {'pid': pid}, 'admin')
+        with GaussDB() as db:
+            for i, status in enumerate(['pending', 'pending', 'dispatching', 'accepted']):
+                db.execute_sql('INSERT INTO wfs_state_admission_work_requests(id,pid,kind,status,payload) VALUES(?,?,?,?,?)',
+                               params=(str(i), pid, 'scheduled', status, '{}'))
+            for i, status in enumerate(['running', 'queued', 'success']):
+                db.execute_sql('INSERT INTO wfs_state_journal_journal(run_id,pid,status,created_at,payload) VALUES(?,?,?,?,?)',
+                               params=(str(i), pid, status, original['created_at'], '{}'))
+        info = packages.preview(pid, new['version'])['preflight']
+        self.assertEqual(info['execution_counts'], dict(pending=2, dispatching=1, queued=1, running=1))
+        self.assertEqual(info['dependency_origin'], dict(source='file', requirements=['some-pkg>=2']))
+        self.assertEqual(info['previous_additions'], ['extra==1'])
+        self.assertEqual(packages.release(pid, new['version'])['requirements'], ['some-pkg>=2'])
+        self.assertEqual(packages.task(pid)['active_version'], original['version'])
+        with patch.object(packages, '_execution_impact', side_effect=AssertionError):
+            self.assertIn('diff', packages.preview(pid, new['version'], 'main.py'))
+
     def ready(self, data):
         packages.prepare(data['pid'], data['version'], data['main_file'])
         # Windows ensurepip and antivirus scans can exceed 30 seconds.

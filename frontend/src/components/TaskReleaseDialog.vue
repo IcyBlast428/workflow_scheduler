@@ -14,14 +14,7 @@
           <span v-if="preview" class="tag" :class="releaseTone">{{ label(preview.release.status) }}</span>
         </div>
       </div>
-      <div v-if="!currentSummary" class="filter-actions">
-        <button v-if="canPrepare && !editingSource" class="btn primary" :disabled="locked || !entry || recoveryConflict" @click="prepare">识别并安装依赖</button>
-        <button v-else-if="canPublish && !blockedChecks.length" class="btn" :class="rollback ? 'warning' : 'primary'"
-          :disabled="locked" @click="publish">{{ rollback ? '回滚到此版本' : '发布此版本' }}</button>
-        <span v-else-if="preview?.release.status === 'preparing'" class="tag warning">{{ preview.release.prepare_stage || '正在准备依赖…' }}</span>
-        <button v-else-if="!editingSource && blockedChecks.length" class="btn warning" @click="jump(checklist)">查看阻止项（{{ blockedChecks.length }}）</button>
-        <button v-if="!embedded" class="btn" :disabled="busy" @click="close">关闭</button>
-      </div>
+      <button v-if="!embedded" class="btn" :disabled="busy" @click="close">关闭</button>
     </header>
     <div class="release-body" :class="embedded ? 'history-body' : 'modal-body'">
       <LoadingStatus :compact="embedded || (reinstall && !loading)"
@@ -35,13 +28,14 @@
         <section v-if="preview && sourceReady" class="reinstall-editor" aria-label="当前版本依赖">
           <div class="release-overview">
             <span>任务 <code>{{ pid }}</code></span>
-            <span>入口 <code>{{ preview.release.main_file }}</code></span>
+            <span>生效入口 <code>{{ effectiveEntry }}</code></span>
           </div>
           <label class="release-reason" for="reinstall-requirements">完整依赖清单
             <textarea id="reinstall-requirements" v-model="dependencyText" class="input mono" rows="6"
               aria-describedby="reinstall-hint" :disabled="locked" spellcheck="false" placeholder="每行一个包，例如 openpyxl>=3.1" />
           </label>
           <p id="reinstall-hint" class="hint">每行一个包。缺包时在末尾追加包名，保留原有依赖和版本要求。</p>
+          <DependencyChanges :plan="preview.preflight" :text="dependencyText" />
           <details v-if="preview.release.installed_dependencies?.length" class="disclosure">
             <summary>查看当前环境已安装的 {{ preview.release.installed_dependencies.length }} 个包</summary>
             <p class="disclosure-body mono">{{ preview.release.installed_dependencies.map(item => item.name + '==' + item.version).join('，') }}</p>
@@ -57,59 +51,74 @@
           {{ record?.pending ? '上次发布尚未完成，请稍后重新打开。' : '当前没有可重装依赖的已发布版本，或任务状态已变化。请核对版本历史后重试。' }}
         </p>
       </template>
-      <section v-if="candidate" class="surface-card release-candidate" :class="candidate.kind">
-        <div class="release-overview">
-          <span class="tag" :class="candidate.kind === 'delete' ? 'danger' : candidate.kind === 'new' ? 'success' : 'warning'">
-            {{ {new:'新任务待发布', update:'有更新待发布', delete:'GitLab 已删除', recover:'原任务待恢复关联'}[candidate.kind] }}
-          </span>
-          <span class="mono" :title="candidate.sha">{{ candidate.path }} @ {{ short(candidate.sha) }}</span>
-        </div>
-        <p v-if="candidate.error" class="danger-text">{{ candidate.error }}</p>
-        <p v-if="candidate.kind === 'delete'" class="hint">停止后续调度并移入回收站。</p>
-        <div v-if="!['delete','recover'].includes(candidate.kind)" class="gitlab-task-configuration">
-          <label>任务标识（自动生成）<input class="input mono" :value="candidate.pid" readonly /></label>
-          <label>发布任务名称<input class="input" v-model.trim="taskName" maxlength="200" :disabled="locked" /></label>
-          <label>发布 Python 入口<select class="select" v-model="sourceEntry" :disabled="locked"><option value="" disabled>请选择 Python 入口</option><option v-for="file in candidate.main_file_options" :key="file" :value="file">{{ file }}</option></select></label>
-          <p v-if="candidate.kind === 'update'" class="hint">名称和入口以调度配置为准。</p>
-        </div>
-        <p v-if="candidate.recovery" class="hint">原任务 {{ candidate.recovery.pid }} · 恢复后需重新发布</p>
-        <div class="filter-actions">
-          <template v-if="candidate.kind === 'recover'">
-            <button v-if="allowOperations" class="btn primary" :disabled="locked || candidate.blocked" @click="recoverIdentity">确认恢复原任务</button>
-            <span v-else class="hint">仅管理员可恢复</span>
-          </template>
-          <button v-else-if="candidate.kind === 'delete'" class="btn danger" :disabled="locked || candidate.blocked" @click="remove">确认删除任务</button>
-          <button v-else class="btn primary" :disabled="locked || candidate.blocked || !taskName || !sourceEntry" @click="stage">
-            {{ preview?.release.git_source?.sha === candidate.sha ? '重新获取 GitLab 版本' : '获取 GitLab 版本并查看差异' }}
-          </button>
-        </div>
-      </section>
-      <div v-if="record && !editingSource && !embedded" class="release-overview">
-        <span v-if="record.deleted_at || !record.active_version" class="tag info">{{ record.deleted_at ? '回收站' : '尚未发布' }}</span>
-        <span v-if="record.group_name || record.folder_name" class="hint">{{ record.group_name }} / {{ record.folder_name }}</span>
-        <button v-if="record.deleted_at" class="btn" :disabled="locked" @click="restore">恢复任务（暂停）</button>
-        <label v-if="!reinstall && versions.length > 8" class="version-filter">
-          <input class="input" type="search" aria-label="搜索代码版本" v-model="versionQuery" placeholder="版本号、操作人或发布说明">
-          <span class="hint">{{ matchingVersions.length }} / {{ versions.length }}</span>
-        </label>
-      </div>
-      <div v-if="embedded" v-show="!preview">
-        <slot name="history" :versions="versions" :current-code="record?.active_version"
-          :inspect="selectVersion" :busy="locked" :loading="loading" />
-      </div>
-      <section v-else-if="!reinstall && versions.length" class="release-history" aria-label="代码版本历史">
-        <button v-for="item in matchingVersions.slice(0, versionLimit)" :key="item.version" class="btn"
-          :aria-pressed="preview?.release.version === item.version" :title="item.version" :disabled="locked || item.status === 'cleaned'"
-          @click="selectVersion(item.version)">
-          <strong class="mono">{{ short(item.version) }}</strong>
-          <span>{{ record?.active_version === item.version ? '当前版本' : label(item.status) }}</span>
-          <small>{{ displayDateTime(item.published_at || item.created_at) }}</small>
+      <div v-if="reviewingSource" class="source-summary">
+        <span class="mono">{{ candidate.path }} @ {{ short(candidate.sha) }}</span>
+        <button class="btn" type="button" :aria-expanded="showChoices" @click="showChoices = !showChoices">
+          {{ showChoices ? '收起来源与版本' : '查看来源与其他版本' }}
         </button>
-        <button v-if="matchingVersions.length > versionLimit" class="btn" @click="versionLimit += 24">查看更多版本</button>
-      </section>
-      <p v-if="versionQuery && !matchingVersions.length" class="hint">未找到匹配的代码版本，当前预览保持不变。</p>
+      </div>
+      <div v-show="!reviewingSource || showChoices" class="release-choices">
+        <section v-if="candidate" class="surface-card release-candidate" :class="candidate.kind">
+          <div class="release-overview">
+            <span class="tag" :class="candidate.kind === 'delete' ? 'danger' : candidate.kind === 'new' ? 'success' : 'warning'">
+              {{ {new:'新任务待发布', update:'有更新待发布', delete:'GitLab 已删除', recover:'原任务待恢复关联'}[candidate.kind] }}
+            </span>
+            <span class="mono" :title="candidate.sha">{{ candidate.path }} @ {{ short(candidate.sha) }}</span>
+          </div>
+          <p v-if="candidate.error" class="danger-text">{{ candidate.error }}</p>
+          <p v-if="candidate.kind === 'delete'" class="hint">停止后续调度并移入回收站。</p>
+          <div v-if="!['delete','recover'].includes(candidate.kind)" class="gitlab-task-configuration">
+            <label>任务标识（自动生成）<input class="input mono" :value="candidate.pid" readonly /></label>
+            <label>发布任务名称<input class="input" v-model.trim="taskName" maxlength="200" :disabled="locked" /></label>
+            <label>发布 Python 入口<select class="select" v-model="sourceEntry" :disabled="locked"><option value="" disabled>请选择 Python 入口</option><option v-for="file in candidate.main_file_options" :key="file" :value="file">{{ file }}</option></select></label>
+            <p v-if="candidate.kind === 'update'" class="hint">名称和入口以调度配置为准。</p>
+          </div>
+          <p v-if="candidate.recovery" class="hint">原任务 {{ candidate.recovery.pid }} · 恢复后需重新发布</p>
+          <div class="filter-actions">
+            <template v-if="candidate.kind === 'recover'">
+              <button v-if="allowOperations" class="btn primary" :disabled="locked || candidate.blocked" @click="recoverIdentity">确认恢复原任务</button>
+              <span v-else class="hint">仅管理员可恢复</span>
+            </template>
+            <button v-else-if="candidate.kind === 'delete'" class="btn danger" :disabled="locked || candidate.blocked" @click="remove">确认删除任务</button>
+            <button v-else class="btn" :class="{primary: !preview || preview.release.git_source?.sha !== candidate.sha}" :disabled="locked || candidate.blocked || !taskName || !sourceEntry" @click="stage">
+              {{ preview?.release.git_source?.sha === candidate.sha ? '重新获取 GitLab 版本' : '获取 GitLab 版本并查看差异' }}
+            </button>
+          </div>
+        </section>
+        <div v-if="record && !editingSource && !embedded" class="release-overview">
+          <span v-if="record.deleted_at || !record.active_version" class="tag info">{{ record.deleted_at ? '回收站' : '尚未发布' }}</span>
+          <span v-if="record.group_name || record.folder_name" class="hint">{{ record.group_name }} / {{ record.folder_name }}</span>
+          <button v-if="record.deleted_at" class="btn" :disabled="locked" @click="restore">恢复任务（暂停）</button>
+          <label v-if="!reinstall && versions.length > 8" class="version-filter">
+            <input class="input" type="search" aria-label="搜索代码版本" v-model="versionQuery" placeholder="搜索已加载的代码版本">
+            <span class="hint">{{ matchingVersions.length }} / {{ versions.length }}</span>
+          </label>
+        </div>
+        <div v-if="embedded" v-show="!preview">
+          <slot name="history" :versions="versions" :current-code="record?.active_version"
+            :inspect="selectVersion" :busy="locked" :loading="loading" />
+        </div>
+        <section v-else-if="!reinstall && versions.length" class="release-history" aria-label="代码版本历史">
+          <button v-for="item in matchingVersions.slice(0, versionLimit)" :key="item.version" class="btn"
+            :aria-pressed="preview?.release.version === item.version" :title="item.version" :disabled="locked || item.status === 'cleaned'"
+            @click="selectVersion(item.version)">
+            <strong class="mono">{{ short(item.version) }}</strong>
+            <span>{{ record?.active_version === item.version ? '当前版本' : label(item.status) }}</span>
+            <small>{{ displayDateTime(item.published_at || item.created_at) }}</small>
+          </button>
+          <button v-if="matchingVersions.length > versionLimit" class="btn" @click="versionLimit += 24">查看更多版本</button>
+        </section>
+        <div v-if="!editingSource && !reinstall && (!embedded || !preview) && (nextCursor || showCurrentLink)" class="history-paging">
+          <button v-if="showCurrentLink" type="button" class="btn" :disabled="locked"
+            @click="selectVersion(record.active_version, $event.currentTarget)">查看当前版本</button>
+          <button v-if="nextCursor" type="button" class="btn" :disabled="locked" @click="loadEarlier">加载更早代码版本</button>
+          <span v-if="nextCursor" class="hint">已加载 {{ versions.length }} 个代码版本</span>
+        </div>
+        <p v-if="versionQuery && !matchingVersions.length" class="hint">未找到匹配的代码版本，当前预览保持不变。</p>
+      </div>
       <dl v-if="currentSummary" class="current-release" aria-label="当前代码详情">
-        <div><dt>Python 入口</dt><dd class="mono">{{ preview.release.main_file || '未指定' }}</dd></div>
+        <div><dt>生效 Python 入口</dt><dd class="mono">{{ effectiveEntry || '未指定' }}</dd></div>
+        <div v-if="entryOverridden"><dt>版本默认入口</dt><dd class="mono">{{ preview.release.main_file }}</dd></div>
         <div><dt>运行依赖</dt><dd>{{ preview.release.requirements?.join('，') || '无第三方依赖' }}</dd></div>
         <div v-if="preview.release.git_source?.sha"><dt>GitLab 提交</dt><dd class="mono">{{ preview.release.git_source.sha }}</dd></div>
         <div><dt>创建</dt><dd>{{ displayDateTime(preview.release.created_at) }} · {{ preview.release.actor || '—' }}</dd></div>
@@ -117,13 +126,14 @@
         <div v-if="preview.release.publish_reason"><dt>发布说明</dt><dd>{{ preview.release.publish_reason }}</dd></div>
         <div v-if="preview.release.installed_dependencies?.length"><dt>已安装的包</dt><dd class="mono">{{ preview.release.installed_dependencies.map(item => item.name + '==' + item.version).join('，') }}</dd></div>
       </dl>
-      <section v-if="!editingSource && !currentSummary && checkGroups.length" ref="checklist" tabindex="-1" class="surface-card release-check-summary" aria-label="发布检查摘要">
-        <h4>发布检查摘要</h4>
+      <section v-if="!editingSource && !currentSummary && preview" ref="checklist" tabindex="-1" class="surface-card release-check-summary" aria-label="发布检查摘要">
+        <ReleaseImpact :preview="preview" :entry="effectiveEntry" :overridden="Boolean(entryOverridden)"
+          :title="comparisonTitle + ' · 发布检查摘要'" @files="jump(fileControls)" />
         <div class="release-check-groups">
           <component v-for="group in checkGroups" :is="group.key === 'passed' ? 'details' : 'div'" :key="group.key" :class="['release-check-group', group.key]">
             <summary v-if="group.key === 'passed'">{{ group.label }} {{ group.items.length }} 项</summary>
             <strong v-else>{{ group.label }} {{ group.items.length }} 项</strong>
-            <ul><li v-for="item in group.items" :key="item.label"><span>{{ item.label }}：{{ item.message }}</span><button v-if="item.target && group.key!=='passed'" class="btn" @click="jump(item.target==='entry'?entryField:item.target==='trial'?trialSettings:gatesPanel)">{{ item.action }}</button></li></ul>
+            <ul><li v-for="item in group.items" :key="item.label"><span>{{ item.label }}：{{ item.message }}</span><button v-if="item.target && group.key!=='passed'" class="btn" @click="goToCheck(item.target)">{{ item.action }}</button></li></ul>
           </component>
         </div>
       </section>
@@ -137,9 +147,7 @@
           <span>文件变更 · 新增 {{ counts.added }} · 修改 {{ counts.modified }} · 删除 {{ counts.deleted }}</span>
           <span v-if="preview.release.git_source" class="hint mono" :title="preview.release.git_source.sha">GitLab {{ short(preview.release.git_source.sha) }}</span>
         </div>
-        <div class="release-impact" v-if="preview.preflight">
-          <span>{{ scheduleImpact }}</span>
-          <span>活动实例 {{ preview.preflight.active_instances ?? '—' }}</span>
+        <div class="release-impact" v-if="preview.preflight && (preview.preflight.entry_changed || preview.preflight.dependencies_changed || preview.preflight.shared_sdk_changed)">
           <span v-if="preview.preflight.entry_changed">入口变更</span>
           <span v-if="preview.preflight.dependencies_changed">依赖变更</span>
           <span v-if="preview.preflight.shared_sdk_changed">公共 SDK 变更</span>
@@ -147,9 +155,10 @@
         <p v-if="preview.release.task_name && preview.release.task_name !== (record?.task_name || candidate?.task_name)">发布任务名称 {{ preview.release.task_name }}</p>
         <p v-if="preview.release.message" :class="preview.release.status === 'failed' ? 'inline-alert danger' : 'hint'">{{ preview.release.message }}</p>
         <div ref="entryField" tabindex="-1" class="form-row"><label for="release-entry">Python 入口</label><select id="release-entry" v-model="entry" class="select" :disabled="locked || !['staged','failed'].includes(preview.release.status)"><option v-for="file in (preview.release.manifest || []).filter(f => f.path.endsWith('.py'))" :key="file.path" :value="file.path">{{ file.path }}</option></select></div>
-        <section class="release-dependencies" aria-label="任务依赖">
+        <section ref="dependencies" tabindex="-1" class="release-dependencies" aria-label="任务依赖">
           <h4>运行依赖</h4>
-          <p>{{ dependencySource }}：{{ preview.release.requirements?.join('，') || '未识别到第三方依赖' }}</p>
+          <p v-if="!preview.preflight?.dependency_origin">{{ dependencySource }}：{{ preview.release.requirements?.join('，') || '未识别到第三方依赖' }}</p>
+          <DependencyChanges :plan="preview.preflight" :text="dependencyText" />
           <details v-if="preview.release.dependency_report?.modules?.length" class="disclosure"><summary>查看识别依据</summary><ul><li v-for="item in preview.release.dependency_report.modules" :key="item.module"><code>{{ item.module }}</code> → {{ item.package }}<span class="hint"> · {{ item.sources.join('、') }}</span></li></ul></details>
           <p v-for="warning in preview.release.dependency_report?.warnings || []" :key="warning" class="hint">{{ warning }}</p>
           <details v-if="canPrepare" :open="reinstall" class="disclosure"><summary>补充或调整依赖（可选）</summary><div class="disclosure-body">
@@ -169,13 +178,12 @@
         </details>
         <section v-if="preview.gates" ref="gatesPanel" tabindex="-1" class="surface-card release-gates">
           <h4>发布门禁 · {{ preview.gates.environment }}</h4>
+          <p v-if="entryOverridden" class="inline-alert warning">调度配置覆盖了版本默认入口 <code>{{ preview.release.main_file }}</code>。生效入口和试运行入口均为 <code>{{ effectiveEntry }}</code>。</p>
+          <p v-else-if="effectiveEntry" class="hint">生效入口和试运行入口均为 <code>{{ effectiveEntry }}</code>。</p>
           <p>{{ preview.gates.window_open ? '发布窗口开放' : '当前窗口外' }} · 试运行{{ preview.gates.require_trial ? '必需' : '可选' }} · {{ preview.gates.trial?.passed ? '已有成功记录' : '尚无成功记录' }}</p>
-          <div class="filter-actions">
-            <button class="btn" :disabled="locked" @click="refreshChecks">刷新发布检查</button>
-          </div>
           <TrialFeedback v-if="allowTrialSettings && ['ready','applied'].includes(preview.release.status)"
             :key="preview.release.version" ref="trialFeedback" :pid="pid" :version="preview.release.version"
-            :first-release="!record.active_version" :locked="locked || Boolean(record.pending)"
+            :first-release="!record.active_version" :locked="locked || Boolean(record.pending) || preview.preflight?.entry_present === false"
             :snapshot="requestSnapshot" :receipt="trialReceipts.get(preview.release.version)"
             :evidence="preview.gates.trial" @submit="trial" @refresh="taskOperations?.loadRequests()"
             @settings="jump(trialSettings)" @execution="showTrialExecution" />
@@ -187,7 +195,7 @@
         </div>
         <AiAnalysis v-if="preview.changes?.length" :key="pid + ':' + preview.release.version + ':' + (record?.active_version || '')"
           kind="release" title="AI 解读本次变更" :context="{pid,version:preview.release.version}" automatic />
-        <div v-if="!reinstall || preview.changes?.length" class="file-controls">
+        <div v-if="!reinstall || preview.changes?.length" ref="fileControls" tabindex="-1" class="file-controls">
           <label class="checkbox-row"><input v-model="changedOnly" type="checkbox">仅显示变更文件</label>
           <input class="input" type="search" v-model="fileQuery" aria-label="筛选发布文件" placeholder="按文件路径筛选" />
           <span class="hint">{{ files.length }} 个文件</span>
@@ -228,6 +236,17 @@
       </details>
       <p v-if="!reinstall && !loading && !candidate && !versions.length && !embedded" class="hint">没有可用代码版本。</p>
     </div>
+    <footer v-if="preview && !editingSource && !currentSummary" class="release-next" :class="{inset:embedded}">
+      <span class="next-label">{{ decision }}</span>
+      <div class="filter-actions">
+        <button v-if="preview.gates" type="button" class="btn" :disabled="locked" @click="refreshChecks">刷新发布检查</button>
+        <button v-if="canPrepare && !editingSource" class="btn primary" :disabled="locked || !entry || recoveryConflict" @click="prepare">识别并安装依赖</button>
+        <button v-else-if="canPublish && !blockedChecks.length" class="btn" :class="rollback ? 'warning' : 'primary'"
+          :disabled="locked" @click="publish">{{ rollback ? '回滚到此版本' : '发布此版本' }}</button>
+        <span v-else-if="preview?.release.status === 'preparing'" class="tag warning">{{ preview.release.prepare_stage || '正在准备依赖…' }}</span>
+        <button v-else-if="!editingSource && blockedChecks.length" class="btn warning" @click="jump(checklist)">查看阻止项（{{ blockedChecks.length }}）</button>
+      </div>
+    </footer>
   </ModalShell>
 </template>
 <script setup>
@@ -235,23 +254,31 @@ import { computed, ref, watch, nextTick, onBeforeUnmount, defineAsyncComponent }
 import {useRefreshLoop} from '../composables/useRefreshLoop.js';
 import { api } from '../api';
 import { displayDateTime } from '../timebase.js';
-import {confirmUnsaved,useUnsavedChanges} from '../composables/useUnsavedChanges';
+import { confirmUnsaved } from '../composables/useUnsavedChanges';
+import { useReleaseChecks } from '../composables/useReleaseChecks.js';
+import { useReleaseDrafts } from '../composables/useReleaseDrafts.js';
+import { useReleaseTrial } from '../composables/useReleaseTrial.js';
+import { useReleaseActions } from '../composables/useReleaseActions.js';
 import ModalShell from './ModalShell.vue';
 import AiAnalysis from './AiAnalysis.vue';
 import LoadingStatus from './LoadingStatus.vue';
+import ReleaseImpact from './ReleaseImpact.vue';
+import DependencyChanges from './DependencyChanges.vue';
 import CodeDiff from './CodeDiff.vue';
 const TaskOperations=defineAsyncComponent(()=>import('./TaskOperations.vue'));
 const TrialFeedback = defineAsyncComponent(() => import('./TrialFeedback.vue'));
 const props = defineProps({ allowOperations:Boolean, embedded: Boolean, reinstall: Boolean, pid: { type: String, default: '' }, confirm: { type: Function, required: true } });
 const emit = defineEmits(['close', 'changed', 'execution']);
-const record = ref(null), candidate = ref(null), versions = ref([]), preview = ref(null), entry = ref('');
+const showChoices = ref(false);
+const record = ref(null), candidate = ref(null), versions = ref([]), preview = ref(null);
 const loading = ref(false), busy = ref(false), busyLabel = ref(''), error = ref(''), message = ref('');
 const path = ref(''), diff = ref(''), diffLoading = ref(false);
 let generation = 0, alive = true, diffSequence = 0, previewSequence = 0;
 const short = value => value?.slice(0, 8) || '—';
-const label = value => ({ staged:'待检查', preparing:'检查中', ready:'检查通过', applied:'已发布', failed:'检查失败',cleaned:'已清理' }[value] || value);
+const label = value => ({ staged:'待检查', preparing:'检查中', ready:'依赖已就绪', applied:'已发布', failed:'检查失败',cleaned:'已清理' }[value] || value);
 const pendingRead = ref(null), failure = ref(null), feedback = ref(null);
 const locked = computed(() => busy.value || loading.value || Boolean(pendingRead.value));
+const nextCursor = ref('');
 const versionQuery = ref(''), versionLimit = ref(24);
 const matchingVersions = computed(() => {
   const query = versionQuery.value.trim().toLowerCase();
@@ -259,17 +286,9 @@ const matchingVersions = computed(() => {
   return versions.value.filter(item => [item.version, item.actor, item.published_by, item.publish_reason, item.git_source?.sha]
     .some(value => value?.toLowerCase().includes(query)));
 });
+const showCurrentLink = computed(() => !props.embedded && record.value?.active_version &&
+  !matchingVersions.value.slice(0, versionLimit.value).some(item => item.version === record.value.active_version));
 watch(versionQuery, () => { versionLimit.value = 24; });
-const reasonDrafts = ref({});
-const reasonKey = computed(() => record.value?.deleted_at ? 'restore' : preview.value?.release.version);
-const publishReason = computed({
-  get: () => reasonDrafts.value[reasonKey.value] || '',
-  set(value) {
-    if (value) reasonDrafts.value[reasonKey.value] = value;
-    else delete reasonDrafts.value[reasonKey.value];
-  },
-});
-const reasonForm = useUnsavedChanges(() => reasonDrafts.value);
 const isDiff = ref(false), diffError = ref(''), staleFile = ref(false);
 const fileQuery = ref(''), fileLimit = ref(60), changedOnly = ref(true);
 const fileLabels = { added:'新增', modified:'修改', deleted:'删除' };
@@ -288,87 +307,64 @@ watch([fileQuery, changedOnly], () => {
   fileLimit.value = 60;
   if (path.value && !files.value.some(file => file.path === path.value)) resetFile();
 });
-const inspectingOtherVersion = computed(() => preview.value && preview.value.release.version !== record.value?.active_version);
-const currentSummary = computed(() => props.embedded && preview.value && !inspectingOtherVersion.value &&
-  ['applied','ready'].includes(preview.value.release.status));
+// Keep the source form available until this exact GitLab commit has been retrieved.
+const reviewingSource = computed(() => !props.embedded && !props.reinstall && !record.value?.deleted_at &&
+  ['new', 'update'].includes(candidate.value?.kind) && Boolean(candidate.value?.sha) &&
+  preview.value?.release.git_source?.sha === candidate.value.sha);
+watch(() => preview.value?.release.version, () => { showChoices.value = false; });
 const backButton = ref(null), operationsVisited = ref(false);
 let historyTrigger = null;
-// The shortcut must never pick an unpublished GitLab change or a newer draft.
-const rebuiltVersion = ref('');
-const editingSource = computed(() => props.reinstall && !rebuiltVersion.value);
-const rollback = computed(() => Boolean(preview.value?.release.published_at));
-const comparisonTitle = computed(() => !inspectingOtherVersion.value ? '当前版本' : rollback.value ? '回滚对比' : '发布对比');
-const releaseTone = computed(() => ({ failed:'danger', preparing:'warning', staged:'warning', ready:'success', applied:'success' })[preview.value?.release.status] || 'info');
-function differentBase(data) {
-  return (data.against_version !== undefined && (data.against_version || '') !== (record.value?.active_version || '')) ||
-    (data.current_revision != null && record.value?.revision != null && data.current_revision !== record.value.revision);
-}
-const staleBase = computed(() => staleFile.value || Boolean(preview.value && differentBase(preview.value)));
-const recoveryConflict = computed(() => {
-  if (!rebuiltVersion.value || !preview.value) return false;
-  const release = preview.value.release;
-  return staleBase.value || record.value?.pending || release.version !== rebuiltVersion.value ||
-    (inspectingOtherVersion.value && (release.base_version !== record.value?.active_version ||
-      release.base_revision !== record.value?.revision));
+const checks = useReleaseChecks({ props, record, preview, staleFile, pendingRead });
+const {
+  inspectingOtherVersion, currentSummary, rebuiltVersion, editingSource, rollback, comparisonTitle,
+  effectiveEntry, entryOverridden, releaseTone, differentBase, staleBase, recoveryConflict, canPublish,
+  canPrepare, canRebuild, sourceReady, allowTrialSettings, blockedChecks, checkGroups, decision, scheduleImpact,
+} = checks;
+const drafts = useReleaseDrafts({ record, preview, candidate, loading, checks });
+const {
+  entry, entryForm, dependencyText, dependencyForm, dependencySource, taskName, sourceEntry, publicationForm,
+  publishReason, resetDrafts, syncCandidate, syncInputs, leaveVersion,
+} = drafts;
+const {
+  taskOperations, trialFeedback, requestSnapshot, trialReceipts, updateRequests, showTrialExecution, trial, resetTrial,
+} = useReleaseTrial({ props, emit, api, preview, locked, checks, work, generation: () => generation, current });
+const { prepare, rebuild, publish } = useReleaseActions({
+  props, api, record, preview, locked, checks, drafts, work, written, generation: () => generation, current, short,
+  versionQuery, pendingRead, message, busyLabel,
 });
-const canPublish = computed(() => !editingSource.value && record.value && !record.value.deleted_at && inspectingOtherVersion.value &&
-  ['ready', 'applied'].includes(preview.value.release.status) && preview.value.preflight?.entry_present !== false);
-const canPrepare=computed(()=>['staged','failed'].includes(preview.value?.release.status) && !record.value?.deleted_at);
-const canRebuild=computed(()=>['ready','applied'].includes(preview.value?.release.status) && record.value && !record.value.deleted_at && !record.value.pending);
-const sourceReady = computed(() => canRebuild.value && !inspectingOtherVersion.value && !staleBase.value);
-const dependencySource=computed(()=>({auto:'自动识别',file:'requirements.txt',manual:'页面配置'}[preview.value?.release.requirements_source] || '原版本依赖'));
-const dependencyText=ref('');
-let dependencyVersion='';
-const dependencyForm=useUnsavedChanges(()=>dependencyText.value,()=>Boolean((canPrepare.value || editingSource.value) && !loading.value));
-const entryForm = useUnsavedChanges(() => entry.value, () => Boolean(canPrepare.value && !loading.value));
+
+const dependencies = ref(null), fileControls = ref(null);
+function goToCheck(target) {
+  jump({entry:entryField.value, trial:trialSettings.value, dependencies:dependencies.value, gates:gatesPanel.value}[target]);
+}
 const checklist=ref(null),entryField=ref(null),gatesPanel=ref(null),trialSettings=ref(null);
 function jump(element){if(!element)return;if(element.tagName==='DETAILS')element.open=true;(element.tagName==='DETAILS'?element.querySelector('summary'):element)?.focus({preventScroll:true});element.scrollIntoView({block:'nearest'});}
-const checks=computed(()=>{
-  const p=preview.value?.preflight,g=preview.value?.gates;
-  if(!preview.value)return [];
-  const items=[];
-  if (recoveryConflict.value) items.push({ label:'重装依赖', state:'blocked', message:'任务版本已变化，请关闭窗口并重新核对当前版本。' });
-  else if (staleBase.value) items.push({ label:'比较基准', state:'blocked', message:'任务状态已变化，请刷新发布检查后重新核对差异。' });
-  if (record.value?.pending) items.push({ label:'调度器', state:'blocked', message:'上一次版本切换尚未完成，请稍后刷新发布检查。' });
-  if(p){items.push({label:'任务入口',state:p.entry_present?'passed':'blocked',message:p.entry_present?p.entry:'缺少调度使用的入口文件',target:'entry',action:'查看入口'});items.push({label:'依赖环境',state:p.environment_ready?'passed':'pending',message:p.environment_ready?'检查通过':'请完成依赖环境检查',target:'entry',action:'查看依赖'});}
-  if(g){
-    items.push({label:'发布窗口',state:g.window_open?'passed':'blocked',message:g.window_open?'允许发布':'请等待允许发布的时间段',target:'gates',action:'查看发布窗口'});
-    if(g.require_trial)items.push({label:'候选版本试运行',state:g.trial?.passed?'passed':'blocked',message:g.trial?.passed?'已有成功记录':'需要同一版本的成功试运行',target:allowTrialSettings.value?'trial':'gates',action:allowTrialSettings.value?'打开试运行设置':'查看试运行条件'});
-  }
-  return items;
-});
-const allowTrialSettings=computed(()=>props.allowOperations && record.value && !record.value.deleted_at);
-const taskOperations = ref(null), trialFeedback = ref(null);
-const requestSnapshot = ref({ loading: true }), trialReceipts = ref(new Map());
-function updateRequests(snapshot) {
-  if (snapshot.pid === props.pid && allowTrialSettings.value) requestSnapshot.value = snapshot;
-}
-async function showTrialExecution(runId) {
-  const token = generation, version = preview.value.release.version;
-  if (props.embedded && !await confirmUnsaved(props.confirm)) return;
-  if (current(token) && allowTrialSettings.value && preview.value?.release.version === version) emit('execution', runId);
-}
-const blockedChecks=computed(()=>checks.value.filter(item=>item.state==='blocked'));
-const checkGroups=computed(()=>[['blocked','阻止发布'],['pending','待完成'],['passed','已通过']].map(([key,label])=>({key,label,items:checks.value.filter(item=>item.state===key)})).filter(group=>group.items.length));
-const scheduleImpact = computed(() => {
-  const plan = preview.value?.preflight;
-  if (!plan?.schedule_enabled) return '自动调度保持暂停或未配置';
-  if (plan.next_run_time) return `下次计划执行时间为 ${displayDateTime(plan.next_run_time)}`;
-  return '自动调度保持启用，暂无下次执行时间';
-});
 async function close() { if (!busy.value && await confirmUnsaved(props.confirm)) emit('close'); }
 function changed() { emit('changed'); window.dispatchEvent(new Event('wfs:task-releases-refresh')); }
-const taskName=ref(''),sourceEntry=ref('');
-const publicationForm=useUnsavedChanges(()=>({taskName:taskName.value,main_file:sourceEntry.value}),()=>Boolean(candidate.value && !['delete','recover'].includes(candidate.value.kind) && !loading.value));
-let configurationId='';
 async function refresh() {
   const token = generation, pid = props.pid;
   const [detail, state] = await Promise.all([api.packages(pid), props.embedded || props.reinstall ? null : api.gitlabTasks()]);
   if (!alive || token !== generation) return;
   candidate.value = state?.items.find(i => i.pid === pid) || null;
-  if(configurationId!==candidate.value?.id){configurationId=candidate.value?.id || '';taskName.value=candidate.value?.task_name || '';sourceEntry.value=candidate.value?.main_file || '';publicationForm.saved();}
+  syncCandidate(candidate.value);
   record.value = detail.task || null;
   versions.value = detail.versions || [];
+  nextCursor.value = detail.next_cursor || '';
+}
+async function loadEarlier() {
+  if (locked.value || !nextCursor.value) return;
+  const cursor = nextCursor.value;
+  await work('正在读取更早版本…', async token => {
+    const page = await api.packages(props.pid, cursor);
+    if (!current(token) || cursor !== nextCursor.value) return;
+    if (!page.task || page.task.revision !== record.value?.revision || page.task.active_version !== record.value?.active_version) {
+      throw new Error('任务版本已变化，请刷新后重新加载。');
+    }
+    const seen = new Set(versions.value.map(item => item.version));
+    versions.value.push(...page.versions.filter(item => !seen.has(item.version)));
+    nextCursor.value = page.next_cursor || '';
+    versionLimit.value = versions.value.length;
+  });
 }
 function resetFile() {
   diffSequence++;
@@ -380,20 +376,10 @@ async function inspect(version, resetDependencies = false) {
   const token = generation, request = ++previewSequence;
   const data = await api.packagePreview(props.pid, version);
   if (!alive || token !== generation || request !== previewSequence) return;
-  const changedVersion = dependencyVersion !== version;
-  const reset = resetDependencies || changedVersion;
+  const { reset, changedVersion } = syncInputs(version, data, resetDependencies);
   if (reset || staleFile.value || data.against_version !== preview.value?.against_version ||
       data.current_revision !== preview.value?.current_revision) resetFile();
   if (changedVersion) fileQuery.value = '';
-  if (reset || !entryForm.dirty.value) {
-    entry.value = data.release.main_file;
-    entryForm.saved();
-  }
-  if (reset || !dependencyForm.dirty.value) {
-    dependencyText.value = (data.release.requirements || []).join('\n');
-    dependencyForm.saved();
-  }
-  dependencyVersion = version;
   preview.value = data;
   staleFile.value = false;
 }
@@ -413,9 +399,9 @@ async function selectVersion(version, trigger) {
   if (props.embedded) {
     historyTrigger = trigger;
     backButton.value?.focus({ preventScroll:true });
-    backButton.value?.scrollIntoView({ block:'nearest' });
+    backButton.value?.scrollIntoView({ block:'start' });
   } else {
-    checklist.value?.scrollIntoView({ block:'nearest' });
+    checklist.value?.scrollIntoView({ block:'start' });
   }
 }
 async function backToHistory() {
@@ -423,7 +409,7 @@ async function backToHistory() {
   previewSequence++;
   resetFile();
   preview.value = null;
-  dependencyVersion = '';
+  leaveVersion();
   message.value = error.value = '';
   await nextTick();
   historyTrigger?.focus();
@@ -532,95 +518,6 @@ async function stage() {
     await written('已获取 GitLab 版本，请核对差异并检查依赖。', data.version);
   });
 }
-async function prepare() {
-  if (locked.value || editingSource.value || recoveryConflict.value || !canPrepare.value) return;
-  await work('正在识别并安装任务依赖…', submitPreparation);
-}
-async function submitPreparation(token) {
-  const fields = { action:'prepare', pid:props.pid, version:preview.value.release.version, main_file:entry.value };
-  if (dependencyForm.dirty.value) fields.requirements = dependencyText.value;
-  await api.packageAction(fields);
-  if (!current(token)) return;
-  dependencyForm.saved();
-  entryForm.saved();
-  await written('已提交依赖检查。', fields.version, 'check');
-}
-async function rebuild() {
-  if (locked.value || !canRebuild.value || (props.reinstall && (!editingSource.value || !sourceReady.value))) return;
-  await work('正在用原代码创建候选版本…', async token => {
-    const requirements = dependencyForm.dirty.value ? dependencyText.value : undefined;
-    const data = await api.packageAction({ action:'rebuild', pid:props.pid,
-      version:preview.value.release.version, revision:record.value.revision });
-    if (!current(token)) return;
-    versionQuery.value = '';
-    const notice = props.reinstall ? '已使用当前代码创建候选版本。' : '已使用原代码创建候选版本。核对依赖后点击“识别并安装依赖”，通过后再发布。';
-    await written(notice, data.version,
-      props.reinstall ? 'reinstall' : 'refresh', requirements);
-    if (!props.reinstall || !current(token) || pendingRead.value) return;
-    if (!canPrepare.value || recoveryConflict.value) {
-      throw new Error('候选版本已创建，但任务状态已变化。请先核对版本历史。');
-    }
-    message.value = '';
-    busyLabel.value = '正在识别并安装任务依赖…';
-    await submitPreparation(token);
-  });
-}
-async function publish() {
-  if (locked.value || !canPublish.value || blockedChecks.value.length) return;
-  const release = preview.value.release;
-  const { version } = release;
-  const { revision, active_version } = record.value;
-  const name = release.task_name || record.value.task_name || props.pid;
-  const pid = props.pid, reason = publishReason.value, token = generation;
-  const reverting = rollback.value;
-  const accepted = await props.confirm({
-    title: props.reinstall ? '发布依赖版本' : reverting ? '回滚任务代码' : '发布任务代码',
-    message: props.reinstall ? '确认用当前代码和新依赖环境发布「' + name + '」？' : '确认' + (reverting ? '回滚' : '发布') + ' ' + name + '？',
-    details: [
-      '任务编号 ' + pid + ' · 当前版本 ' + short(active_version) + ' → 所选版本 ' + short(version),
-      '入口 ' + (preview.value.preflight?.entry || release.main_file) + ' · ' + scheduleImpact.value,
-      '新的执行使用所选版本。已排队或运行的实例继续使用原版本。',
-      '保留调度配置、历史版本和业务输出。',
-      ...(reason ? ['发布说明 ' + reason] : []),
-    ],
-    confirmText: reverting ? '确认回滚' : '确认发布', danger: reverting,
-  });
-  if (!accepted || !current(token) || locked.value || !canPublish.value || blockedChecks.value.length ||
-      version !== preview.value?.release.version || revision !== record.value?.revision || reverting !== rollback.value) return;
-  await work(reverting ? '正在回滚并等待调度器确认…' : '正在发布并等待调度器确认…', async () => {
-    await api.packageAction({ action:reverting ? 'rollback' : 'publish', pid, version, revision, reason });
-    if (!current(token)) return;
-    publishReason.value = '';
-    const notice = props.reinstall ? '新依赖版本已发布。失败的任务不会自动重跑。' : reverting ? '代码已回滚。' : '任务代码已发布。';
-    await written(notice, version);
-  });
-}
-async function trial(requestId) {
-  if (!allowTrialSettings.value || !trialFeedback.value?.canSubmit) return;
-  const pid = props.pid, version = preview.value.release.version, token = generation;
-  if (!await props.confirm({
-    title:'试运行候选版本', message:'此操作会执行候选代码，只提供运行策略中配置的测试连接。',
-    details:['任务 ' + pid + ' · 版本 ' + version, '请先确认脚本不会自行连接生产系统或产生外部副作用。',
-      '使用已保存的运行策略和参数，不包含尚未保存的修改。',
-      '试运行结果单独记录，不替换当前发布版本。'],
-    confirmText:'提交试运行', danger:true,
-  })) return;
-  if (!current(token) || locked.value || version !== preview.value?.release.version || !allowTrialSettings.value || !trialFeedback.value?.canSubmit) return;
-  await work('正在提交试运行…', async () => {
-    try {
-      const result = await api.submitExecutionRequest(pid, { kind:'trial', context:{ version }, request_id:requestId });
-      if (!current(token)) return;
-      if (!result?.id) throw new Error('未收到请求编号。');
-      trialReceipts.value.set(version, { id: result.id });
-      taskOperations.value?.loadRequests();
-    } catch (err) {
-      if (!current(token)) return;
-      const rejected = ['HTTP_400','HTTP_401','HTTP_403','HTTP_404','HTTP_413'].includes(err.code);
-      trialReceipts.value.set(version, rejected ? { error: err.message } :
-        { id: err.requestId || requestId, uncertain: true, error: err.message });
-    }
-  });
-}
 async function remove() {
   const item = candidate.value, token = generation;
   if (!item || item.kind !== 'delete' || item.blocked || locked.value) return;
@@ -654,14 +551,13 @@ watch(() => props.pid, async pid => {
   rebuiltVersion.value = '';
   operationsVisited.value = false;
   historyTrigger = null;
-  requestSnapshot.value = { loading: true };
-  trialReceipts.value.clear();
+  resetTrial();
   resetFile();
   record.value = candidate.value = preview.value = pendingRead.value = null;
-  configurationId = dependencyVersion = entry.value = dependencyText.value = '';
-  reasonDrafts.value = {};
-  reasonForm.saved();
+  resetDrafts();
   versions.value = [];
+  nextCursor.value = '';
+  versionLimit.value = 24;
   versionQuery.value = fileQuery.value = error.value = message.value = '';
   loading.value = busy.value = staleFile.value = false;
   if (!pid) return;
@@ -687,6 +583,7 @@ onBeforeUnmount(() => { alive = false; generation++; });
 </script>
 <style>
 .task-release-modal { width: min(1200px,100%) !important; }
+.task-release-modal.modal:has(.release-next) { grid-template-rows:auto minmax(0,1fr) auto; }
 .task-release-modal.reinstall-modal { width: min(820px,100%) !important; }
 .task-release-modal.modal .release-top { padding-block: 12px; }
 .task-release-modal .release-top h3 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -701,6 +598,25 @@ onBeforeUnmount(() => { alive = false; generation++; });
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; min-width: 0;
 }
 .release-top { justify-content: space-between; flex-direction: row; }
+.release-choices { display:contents; }
+.source-summary { display:flex; align-items:center; gap:8px; justify-content:space-between; flex-wrap:wrap; color:var(--muted-strong); font-size:13px; }
+.release-next, .history-paging { display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap; }
+.release-next {
+  padding:10px var(--panel-padding); border-top:1px solid var(--line); gap:6px 14px;
+  background:var(--panel); min-width:0;
+}
+.release-next.inset { position:sticky;bottom:0;z-index:2;padding-inline:2px;margin-top:14px; }
+.release-next .filter-actions { margin-inline-start:auto;display:flex;flex-wrap:wrap;gap:8px; }
+.release-next .btn { font-size:13px;min-height:36px;padding:6px 12px;white-space:normal; }
+.next-label { font-size:13px;color:var(--muted-strong); }
+.release-check-summary { display:grid;gap:12px; }
+.file-controls, .release-dependencies, .release-gates, .trial-options, .release-reason { scroll-margin-block:12px 84px; }
+@media (max-width:600px) {
+  .release-next { padding:8px 12px; }
+  .release-next .filter-actions { width:100%; }
+  .release-next .btn { flex:1; min-height:40px; padding-inline:5px; }
+  .next-label { display:none; }
+}
 .history-top { gap:8px 14px; padding:0 0 10px; margin-bottom:10px; border-bottom:1px solid var(--line); }
 .history-top > .btn { padding:5px 9px; font-size:13px; min-height:32px; }
 .history-top .release-title { flex-basis:240px; }
@@ -758,7 +674,6 @@ onBeforeUnmount(() => { alive = false; generation++; });
 }
 .version-filter { margin-left: auto; flex-wrap: nowrap; }
 .version-filter .hint { white-space: nowrap; }
-.release-check-summary h4 { margin: 0 0 12px; }
 .release-check-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); gap: 12px; }
 .release-check-group { border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
 .release-check-group.blocked > strong { color: var(--danger); }
@@ -770,7 +685,7 @@ onBeforeUnmount(() => { alive = false; generation++; });
 .release-check-group ul { padding-left: 16px; }
 .release-check-group.passed:not([open]) { align-self: start; }
 .release-impact { background: var(--panel-soft); border-radius: var(--radius); padding: 10px 12px; font-size: 13px; }
-.release-impact span:nth-child(n+3) { color: var(--warning-ink); }
+.release-impact span { color: var(--warning-ink); }
 .release-impact, .release-metadata, .comparison-head { font-variant-numeric: tabular-nums; }
 .release-reason { gap: 8px; }
 .release-dependencies, .release-gates { gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
@@ -795,6 +710,11 @@ onBeforeUnmount(() => { alive = false; generation++; });
   .release-diff { grid-template-columns: minmax(0,1fr); }
   .release-files { max-height: 190px; }
   .version-filter, .version-filter .input { margin-left: 0; width: 100%; }
-  .release-top .filter-actions { gap: 6px; }
+  .release-body.history-body { padding:0; }
+  .release-body.history-body .surface-card { padding-inline:0; }
+  .release-body.history-body .release-check-summary { padding-block:0; }
+  .history-top .release-title { flex-basis:190px; }
+  .history-top .release-route { gap:4px 6px; }
+  .history-top { align-items:start; }
 }
 </style>

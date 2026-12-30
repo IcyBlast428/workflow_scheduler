@@ -55,8 +55,8 @@ def _latest_rows(db, pids):
 def failure_previews(failed):
     """Link only a unique latest completion matching the task's recorded exit code.
 
-    last_status follows history commit order. A later recovery of an older
-    failure can overwrite a success, so never search for a past matching error.
+    Older installations may still contain commit-ordered counters. Never
+    search backwards for a matching error when the latest result differs.
     """
     tasks = {}
     for item in failed:

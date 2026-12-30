@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import test_local_integration
 from app.bootstrap import admission, core, task_loader
+from app.bootstrap.running_state import ManualSubmissions
 
 
 class TaskSpecIndexTests(unittest.TestCase):
@@ -145,12 +146,12 @@ class TaskSpecIndexTests(unittest.TestCase):
         with (patch.object(task_loader, '_discover_task_specs', return_value=[]),
               patch.object(admission, 'ensure_open'),
               patch('app.bootstrap.task_packages.task', return_value=record),
-              patch('app.bootstrap.execution_requests.historical_invocation',
+              patch('app.bootstrap.invocation_resolver.historical_invocation',
                     return_value=('old/main.py', 'old/python')) as invocation,
               patch('app.bootstrap.operational_policy.load', return_value=dict(idempotent=True, parameters={})),
               patch.object(core.runnings, 'claim', return_value={'report': None}),
               patch.object(core, 'create_run', return_value={'run_id': 'queued'}),
-              patch.object(core, '_manual_reservations', {}),
+              patch.object(core, 'manual_submissions', ManualSubmissions()),
               patch.object(core.scheduler, 'add_job') as enqueue):
             self.assertEqual(core.call_task_once('report', context=context), 'queued')
             invocation.assert_called_once_with('report', context)

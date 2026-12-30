@@ -30,14 +30,17 @@
         <div v-if="taskIssue" class="inline-alert task-issue" :class="configurationIssue ? 'warning' : 'danger'">
           <strong>{{ configurationIssue ? '调度配置异常' : '最近执行异常' }}</strong>
           <span class="issue-reason">{{ taskIssue }}</span>
-          <button v-if="!configurationIssue && latestRunIssue && latestCompleted.run_id" type="button" class="btn subtle" @click="openLatestRun"><ActionIcon name="history" />查看最近执行</button>
+          <button v-if="!configurationIssue && latestRunIssue && latestCompleted.run_id" type="button" class="btn subtle" @click="openExecution(latestCompleted.run_id)"><ActionIcon name="history" />查看最近执行</button>
         </div>
         <div class="detail-toolbar">
           <div class="detail-tabs" role="tablist" aria-label="详情内容">
-            <button v-for="(item,index) in tabs" :key="item.id" :id="`${dialogId}-${item.id}`" role="tab"
-              :aria-controls="`${dialogId}-panel-${item.id}`" :disabled="!data.pid || loading" :aria-selected="tab === item.id"
-              :tabindex="tab === item.id ? 0 : -1" class="line-tab"
-              @keydown="tabKey($event,index)" @click="selectTab(item.id)">{{ item.label }}</button>
+            <div v-for="group in groups" :key="group.label" class="tab-group" role="presentation">
+              <span v-if="groups.length > 1" aria-hidden="true">{{ group.label }}</span>
+              <button v-for="item in group.items" :key="item.id" :id="`${dialogId}-${item.id}`" role="tab"
+                :aria-controls="`${dialogId}-panel-${item.id}`" :disabled="!data.pid || loading" :aria-selected="tab === item.id"
+                :tabindex="tab === item.id ? 0 : -1" class="line-tab"
+                @keydown="tabKey($event,tabs.indexOf(item))" @click="selectTab(item.id)">{{ item.label }}</button>
+            </div>
           </div>
           <button type="button" class="btn subtle refresh-detail" :aria-disabled="refreshBusy"
             :aria-label="refreshBusy ? '刷新中…' : '刷新详情'" title="刷新详情" @click="refreshDetail">
@@ -51,7 +54,7 @@
         <LoadingStatus compact :active="loading || Boolean(sectionLoading[tab])" label="正在读取任务详情…" />
         <div v-if="error" class="inline-alert danger" role="alert">{{ error }}</div>
         <div v-if="sectionErrors[tab]" class="inline-alert danger" role="alert">{{ sectionErrors[tab] }}</div>
-        <div class="detail-panels" :aria-busy="loading || sectionLoading[tab]">
+        <div ref="panels" class="detail-panels" :aria-busy="loading || sectionLoading[tab]">
         <div v-if="tab === 'description' && data.pid === pid" role="tabpanel" :id="`${dialogId}-panel-description`" :aria-labelledby="`${dialogId}-description`" tabindex="0" class="detail-tab-panel" aria-label="说明与配置">
           <header class="configuration-head">
             <h4>任务配置</h4>
@@ -91,13 +94,32 @@
             :fallback="data.schedule?.form?.description || data.description || ''"
             :can-view-code="Boolean(permitted('view_code'))" :confirm="confirm" @saved="acceptDescription" />
         </div>
+        <section v-if="tab === 'policy' && canManage && data.pid === pid" class="detail-tab-panel" role="tabpanel"
+          :id="`${dialogId}-panel-policy`" :aria-labelledby="`${dialogId}-policy`" tabindex="0">
+          <header class="configuration-head policy-plan">
+            <div><h4>{{ scheduleRule || scheduleType || '尚未配置调度' }}</h4>
+              <small>配置版本 {{ data.schedule?.version ?? '—' }} · 并发上限 {{ data.schedule?.max_instances ?? '—' }} ·
+                <span class="schedule-state" :class="scheduleStatus.tone">{{ scheduleStatus.label }}</span></small>
+            </div>
+            <div class="filter-actions">
+              <button type="button" class="btn" @click="$emit('investigate',{target:'queue',pid})">查看执行队列</button>
+              <button type="button" class="btn edit-schedule" @click="editSchedule">编辑调度配置</button>
+            </div>
+          </header>
+          <TaskOperations ref="operations" :key="pid" :pid="pid" :published="Boolean(data.current_version)" :focus-connections="focusConnections"
+            :confirm="confirm" @execution="openExecution" />
+        </section>
+        <section v-if="tab === 'access' && canManage && data.pid === pid" class="detail-tab-panel" role="tabpanel"
+          :id="`${dialogId}-panel-access`" :aria-labelledby="`${dialogId}-access`" tabindex="0">
+          <TaskAccess ref="access" :key="pid" :pid="pid" @policy="openMappings" />
+        </section>
         <div v-if="tab === 'schema'" class="detail-tab-panel" role="tabpanel" :id="`${dialogId}-panel-schema`" :aria-labelledby="`${dialogId}-schema`" tabindex="0"><TaskSchema :key="pid" :pid="pid" :editable="permitted('publish')" :confirm="confirm" /></div>
         <div v-show="tab === 'runs'" role="tabpanel" :id="`${dialogId}-panel-runs`" :aria-labelledby="`${dialogId}-runs`" tabindex="0" class="table-wrap detail-tab-panel" aria-label="执行记录"><table><thead><tr><th>执行编号</th><th>状态</th><th>来源 / 操作人</th><th>时间 / 耗时</th><th>操作</th></tr></thead><tbody>
           <tr v-for="run in sections.runs || []" :key="run.run_id"><td class="mono">{{ run.run_id.slice(0,12) }}</td><td><span class="tag" :class="statusClass(run.status)">{{ statusLabel(run.status) }}</span><small class="cell-subtitle">{{ run.reason }}</small></td><td>{{ executionSource(run) }} / {{ run.actor }}</td><td :title="run.created_at">{{ displayDateTime(run.created_at) }}<small class="cell-subtitle">{{ duration(run) }}</small></td><td><button class="btn subtle" @click="selectedRun = run.run_id"><ActionIcon name="log" />查看执行</button></td></tr>
         </tbody></table><p v-if="sections.runs && !sections.runs.length" class="hint">还没有新版本的执行记录；旧历史可在执行记录中查看。</p></div>
         <section v-if="tab === 'history'" class="detail-tab-panel history-panel" role="tabpanel" :id="`${dialogId}-panel-history`" :aria-labelledby="`${dialogId}-history`" tabindex="0">
           <TaskReleaseDialog v-if="permitted('publish')" ref="releasePanel" embedded :pid="pid" :allow-operations="canManage"
-            :confirm="confirm" @changed="load" @execution="selectedRun = $event; tab = 'runs'">
+            :confirm="confirm" @changed="load" @execution="openExecution">
             <template #history="releaseHistory">
               <TaskVersionHistory v-bind="releaseHistory" :configs="permitted('schedule') ? sections.history : undefined"
                 :current-config="data.schedule?.version" :loading="sectionLoading.history || releaseHistory.loading" @restore="restore" />
@@ -122,6 +144,9 @@ import ActionIcon from './ActionIcon.vue';
 import TaskDescription from './TaskDescription.vue';
 import { timestamp, displayDateTime } from '../timebase';
 const TaskReleaseDialog = defineAsyncComponent(() => import('./TaskReleaseDialog.vue'));
+const TaskOperations = defineAsyncComponent(() => import('./TaskOperations.vue'));
+const TaskAccess = defineAsyncComponent(() => import('./TaskAccess.vue'));
+const panels = ref(null), operations = ref(null), access = ref(null);
 import TaskSchema from './TaskSchema.vue';
 import TaskVersionHistory from './TaskVersionHistory.vue';
 import ExecutionDialog from './ExecutionDialog.vue';
@@ -134,7 +159,7 @@ import TaskCodeWorkspace from './TaskCodeWorkspace.vue';
 import LoadingStatus from './LoadingStatus.vue';
 import { scheduleRuleText, typeOptions } from '../scheduleForm.js';
 const props = defineProps({ pid: {type:String,default:''}, canManage:Boolean, confirm:Function });
-const emit = defineEmits(['close','confirmRestore','schedule','reinstall']);
+const emit = defineEmits(['close','confirmRestore','schedule','reinstall','investigate']);
 const data = ref({}), tab = ref('description'), error = ref(''), loading = ref(false);
 const sections = ref({}), sectionErrors = ref({}), sectionLoading = ref({});
 const releasePanel = ref(null), refreshing = ref(false);
@@ -164,7 +189,10 @@ async function loadSection(id, force = false) {
     if (generation === sectionGeneration) sectionLoading.value[id] = false;
   }
 }
-watch(tab, id => loadSection(id));
+watch(tab, id => {
+  if (panels.value) panels.value.scrollTop = 0;
+  loadSection(id);
+});
 const latestCompleted=computed(()=>data.value.runs?.find(run=>!['queued','running'].includes(run.status) && run.source!=='trial'));
 const scheduleStatus = computed(() => {
   const { configuration_error, schedule } = data.value;
@@ -188,18 +216,24 @@ const configurationIssue = computed(() => data.value.configuration_error ||
 const taskIssue = computed(() => configurationIssue.value ||
   (latestRunIssue.value ? latestCompleted.value.reason || statusLabel(latestCompleted.value.status) : ''));
 const selectedRun = ref('');
+const focusConnections = ref(false);
+async function openMappings() {
+  focusConnections.value = true;
+  if (!await selectTab('policy')) focusConnections.value = false;
+}
 const codeVisited = ref(false);
-watch(tab, id => { if (id === 'source') codeVisited.value = true; });
+watch(tab, id => {
+  if (id === 'source') codeVisited.value = true;
+  if (id !== 'policy') focusConnections.value = false;
+});
 async function close(){if(await confirmUnsaved(props.confirm))emit('close');}
 async function selectTab(id) {
   if (id !== tab.value && !await confirmUnsaved(props.confirm)) return false;
   tab.value = id;
   return true;
 }
-async function openLatestRun() {
-  const id = latestCompleted.value.run_id;
-  await selectTab('runs');
-  if (tab.value === 'runs') selectedRun.value = id;
+async function openExecution(id) {
+  if (await selectTab('runs')) selectedRun.value = id;
 }
 function acceptDescription(description, pid) {
   if (data.value.pid === pid) data.value.task_description = description;
@@ -209,14 +243,23 @@ function editSchedule() {
   if (data.value.pid !== props.pid || !permitted('schedule')) return;
   emit('schedule', { id: props.pid, name: data.value.task_name || props.pid });
 }
-const tabs = computed(() => [
-  {id:'description',label:'说明与配置',available:true},
-  {id:'runs',label:props.canManage ? '执行与输出' : '执行记录',available:true},
-  {id:'source',label:'查看代码',available:permitted('view_code')},
-  {id:'history',label:'版本历史',available:permitted('publish') || permitted('schedule')},
-  {id:'schema',label:'DDL 与标签',available:permitted('view_code') || permitted('publish')},
-  {id:'audit',label:'操作记录',available:props.canManage},
-].filter(item => item.available));
+const groups = computed(() => [
+  {label:'概况与执行',items:[
+    {id:'description',label:'说明与配置',available:true},
+    {id:'runs',label:props.canManage ? '执行与输出' : '执行记录',available:true},
+  ]},
+  {label:'调度与运行',items:[{id:'policy',label:'运行策略',available:props.canManage}]},
+  {label:'代码与发布',items:[
+    {id:'source',label:'查看代码',available:permitted('view_code')},
+    {id:'history',label:'版本历史',available:permitted('publish') || permitted('schedule')},
+  ]},
+  {label:'数据与权限',items:[
+    {id:'schema',label:'DDL 与标签',available:permitted('view_code') || permitted('publish')},
+    {id:'access',label:'业务连接',available:props.canManage},
+    {id:'audit',label:'操作记录',available:props.canManage},
+  ]},
+].map(group => ({ ...group, items:group.items.filter(item => item.available) })).filter(group => group.items.length));
+const tabs = computed(() => groups.value.flatMap(group => group.items));
 let restoringLocation=false;
 const legacyTabs = new Map([['optimization', 'source'], ['releases', 'history'], ['versions', 'history']]);
 function locationParams(){return new URLSearchParams(window.location.hash.split('?')[1] || '');}
@@ -281,7 +324,7 @@ async function refreshDetail() {
   refreshing.value = true;
   try {
     // The release list is loaded separately from the schedule history.
-    await Promise.all([releasePanel.value?.refreshHistory(), load()]);
+    await Promise.all([releasePanel.value?.refreshHistory(), operations.value?.refresh(), access.value?.refresh(), load()]);
   } finally {
     refreshing.value = false;
   }
@@ -362,8 +405,14 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
 .task-issue strong, .task-issue .btn { flex:none; }
 .task-issue .issue-reason { flex:1; min-width:0; max-height:4.5em; overflow:auto; overflow-wrap:anywhere; color:var(--ink); }
 .detail-toolbar { display:flex; align-items:center; flex:none; gap:18px; border-bottom:1px solid var(--line); }
-.detail-tabs { display:flex; flex-wrap:wrap; min-width:0; gap:2px clamp(12px, 1.65vw, 22px); }
-.detail-tabs .line-tab { margin-bottom:-1px; padding:10px 2px; }
+.detail-tabs { display:flex; flex:1; flex-wrap:wrap; min-width:0; gap:8px clamp(16px,2.5vw,32px); }
+.task-detail-body:has(.release-next) { padding-bottom:0; }
+.tab-group { display:flex; flex-wrap:wrap; min-width:0; gap:0 12px; }
+.tab-group > span { flex-basis:100%; color:var(--muted); font-size:12px; }
+.detail-tabs .line-tab { margin-bottom:-1px; padding:6px 1px 9px; }
+.policy-plan { margin-bottom:16px; padding-bottom:14px; border-bottom:1px solid var(--line); }
+.policy-plan small { color:var(--muted-strong); }
+.policy-plan .filter-actions { flex-wrap:wrap; }
 .refresh-detail, .task-issue .btn, .edit-schedule { min-height:32px; padding:4px 10px; }
 .refresh-detail { flex:none; padding-inline:8px; }
 .refresh-detail[aria-disabled="true"] { opacity:.65; cursor:progress; }
@@ -386,9 +435,11 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
   .task-overview { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:12px; padding:12px 0; }
   .task-overview > div:nth-child(odd) { border-inline-start:0; }
 }
-@media (max-width: 740px) {
+@media (max-width: 920px) {
   .detail-toolbar { gap:8px; }
-  .detail-tabs { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); flex:1; gap:2px 6px; }
+  .detail-tabs { display:grid; grid-template-columns:minmax(0, 4fr) minmax(0, 5fr); gap:6px; }
+  .tab-group { gap:0 8px; }
+  .tab-group:only-child { grid-column:1 / -1; }
   .detail-tabs .line-tab { padding:6px 1px; font-size:13px; }
   .refresh-detail { min-height:36px; min-width:36px; padding:6px; border-color:var(--line); }
   .refresh-detail span { display:none; }
@@ -406,12 +457,16 @@ onBeforeUnmount(() => {generation++;sectionGeneration++;window.removeEventListen
   .schedule-rule { grid-column:auto; }
   .schedule-rule small { display:block; margin:3px 0 0; }
 }
-@media (max-width: 420px) {
+@media (max-width: 520px) {
   .detail-toolbar, .detail-tabs { gap:4px; }
+  .detail-tabs { display:flex; gap:0 8px; }
+  .tab-group { display:contents; }
+  .tab-group > span { display:none; }
+  .detail-tabs .line-tab { flex:1 0 auto; min-height:36px; padding-inline:0; }
   .detail-toolbar :is(.btn, .line-tab) { font-size:12px; }
 }
 @media (max-width: 600px), (max-height: 600px) {
-  .task-detail-body { overflow:auto; }
+  .task-detail-body { overflow:auto;overflow-anchor:none; }
   .task-detail-body > * { flex-shrink:0; }
   .detail-panels { flex:0 0 auto; overflow:visible; }
   .detail-panels > .detail-tab-panel { min-height:0; height:auto; }

@@ -7,7 +7,9 @@ import threading
 import time
 
 from app.bootstrap import admission, recovery_files, schedule_spool
+from app.bootstrap.admission import check_downtime_maintenance as check_maintenance
 from app.bootstrap.connection_settings import _cipher
+from app.bootstrap.invocation_resolver import verify_downtime as verify
 from app.bootstrap.operational_policy import load
 from app.bootstrap.schedule_config import build_scheduler_trigger
 from app.bootstrap.timebase import BUSINESS_TZ, business_now, business_time
@@ -131,7 +133,7 @@ def reconcile(spec, plan, until, budget, *, spooled=None):
     mode = policy['missed_policy']
     version = spec.get('task_release')
     info = dict(downtime=mode, schedule_revision=plan['revision'], policy_revision=policy['revision'],
-                version=version, missed_count=len(missing), scheduled_time=str(missing[-1]))
+                version=version, entry=spec.get('main_file'), missed_count=len(missing), scheduled_time=str(missing[-1]))
     count = 0
     with admission.store() as db:
         db.execute('BEGIN')
@@ -158,21 +160,6 @@ def reconcile(spec, plan, until, budget, *, spooled=None):
                    "VALUES(?,?,'missed','expired',?,?,?,?,?)",
                    (key, pid, json.dumps(info), now, str(missing[-1]), now, message))
     return count
-
-
-def check_maintenance(planned):
-    state = admission.maintenance(fresh=True)
-    if state['enabled'] or (state.get('updated_at') or '') >= planned:
-        raise admission.PlanCancelled('停机补跑已跨过维护切换，取消旧请求。')
-
-
-def verify(spec, info, policy):
-    from app.bootstrap.global_vars import ignores
-    if (not spec or spec['pid'] in ignores or not spec.get('start_enabled') or not policy['idempotent']
-            or policy['revision'] != info['policy_revision'] or policy['missed_policy'] != info['downtime']
-            or (spec.get('config_record') or {}).get('version') != info['schedule_revision']
-            or spec.get('task_release') != info['version']):
-        raise admission.PlanCancelled('停机补跑的任务、版本或运行策略已改变，已取消。')
 
 
 def confirm(pid, key, actor):
@@ -211,7 +198,7 @@ def monitor(until):
     global _scan_failed, _checkpoint_failed
     from app.extensions import scheduler
     from app.bootstrap.task_loader import discover_task_specs
-    from app.bootstrap.core import _should_process_in_dev
+    from app.bootstrap.schedule_scope import should_process_in_dev
     try:
         plans = previous()
     except Exception:
@@ -228,7 +215,7 @@ def monitor(until):
                 spooled = set(recovery_files.recovery_ids(schedule_spool.directory(), None))
                 for pid, plan in list(plans.items())[:25]:
                     try:
-                        if pid in specs and _should_process_in_dev(pid):
+                        if pid in specs and should_process_in_dev(pid):
                             budget -= reconcile(specs[pid], plan, until, budget, spooled=spooled)
                     except Exception:
                         logger.exception('Cannot reconcile previous schedule for %s', pid)

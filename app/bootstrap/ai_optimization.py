@@ -7,6 +7,8 @@ import re
 import token
 import tokenize
 
+from app.shared.errors import PackageError
+from app.shared.redaction import redact_text
 from app.bootstrap.task_source import MAX_DEPTH, SourceError, list_source, read_source
 
 # Cap sanitized material held by a queued job. The worker packs model-specific requests later.
@@ -47,7 +49,7 @@ def _allowed_path(path):
 def _inventory(spec):
     """Published tasks have an immutable, already size-limited manifest. Loose tasks use the safe browser."""
     if spec.get('managed'):
-        from app.bootstrap.task_packages import PackageError, release
+        from app.bootstrap.task_packages import release
         try:
             manifest = release(spec['pid'], spec['task_release'])['manifest']
         except PackageError as exc:
@@ -259,7 +261,6 @@ def _line_cost(line_number, line):
 
 
 def _blocks(path, digest, lines, state):
-    from app.bootstrap.ai_evidence import redact_text
     base = len(json.dumps(path, ensure_ascii=False).encode()) + 96
     limit = max(BLOCK_BYTES, base + 700)
     part, hidden = [], []

@@ -6,24 +6,23 @@ import { renderToString } from '@vue/server-renderer';
 const compiledPath = new URL(`.package-workspace-test-${process.pid}.mjs`, import.meta.url);
 const mockPath = new URL(`.package-api-test-${process.pid}.mjs`, import.meta.url);
 const { descriptor } = parse(await readFile(new URL('../src/components/TaskReleaseDialog.vue', import.meta.url), 'utf8'));
-await writeFile(mockPath, `export const requests=[],actions=[],controls={failure:null}; export const api={packagePreview:(pid,version)=>new Promise((resolve,reject)=>requests.push({pid,version,resolve,reject})),gitlabTaskAction:async value=>actions.push(value),scanGitlab:async()=>actions.push('scan'),packageAction:async value=>{actions.push(value);if(controls.failure)throw new Error(controls.failure);return {version:'rebuilt'};},gitlabTasks:async()=>({items:[]}),packages:async()=>({task:{revision:3,active_version:'v1'},versions:[]})};`);
 const compiled = compileScript(descriptor, {id:'release-regression'}).content
-  .replace("import CodeDiff from './CodeDiff.vue';", 'const CodeDiff = {};')
-  .replace("import AiAnalysis from './AiAnalysis.vue';", 'const AiAnalysis = {};')
+  // Exercise the parent setup in isolation. Browser tests mount its real child components.
+  .replace(/^import (\w+) from '\.\/\w+\.vue';$/gm, 'const $1 = {};')
   .replace("'../api'", JSON.stringify(mockPath.href))
   .replace("'../timebase.js'", "'../src/timebase.js'")
-  .replace("'../composables/useRefreshLoop.js'", "'../src/composables/useRefreshLoop.js'")
-  .replace("'../composables/useUnsavedChanges'", "'../src/composables/useUnsavedChanges.js'")
-  .replace("import LoadingStatus from './LoadingStatus.vue';", 'const LoadingStatus = {};')
-  .replace("import ModalShell from './ModalShell.vue';", 'const ModalShell = {};');
+  .replaceAll("'../composables/", "'../src/composables/")
+  .replace("'../src/composables/useUnsavedChanges'", "'../src/composables/useUnsavedChanges.js'");
+await writeFile(mockPath, `export const requests=[],actions=[],controls={failure:null}; export const api={packagePreview:(pid,version)=>new Promise((resolve,reject)=>requests.push({pid,version,resolve,reject})),gitlabTaskAction:async value=>actions.push(value),scanGitlab:async()=>actions.push('scan'),packageAction:async value=>{actions.push(value);if(controls.failure)throw new Error(controls.failure);return {version:'rebuilt'};},gitlabTasks:async()=>({items:[]}),packages:async()=>({task:{revision:3,active_version:'v1'},versions:[]})};`);
 await writeFile(compiledPath, compiled);
 try {
   const { default: Component } = await import(compiledPath.href);
   const { requests, actions, controls } = await import(mockPath.href);
   const emitted=[];
   let workspace;
+  const props = {confirm:async()=>true, pid:'', allowOperations:true};
   await renderToString(createSSRApp({setup() {
-    workspace = Component.setup({confirm:async()=>true,pid:''}, {expose(){},emit(name){emitted.push(name);}});
+    workspace = Component.setup(props, {expose(){},emit(name){emitted.push(name);}});
     return ()=>null;
   }}));
   workspace.preview.value = {release:{version:'v1'}};
@@ -83,5 +82,25 @@ try {
     assert.equal(workspace.canPrepare.value,true);
     assert.equal(workspace.preview.value.release.version,'rebuilt');
   }finally{if(oldWindow===undefined)delete globalThis.window;else globalThis.window=oldWindow;}
-  console.log('Release workspace preserves dependency drafts, installs overrides and rebuilds immutable versions.');
+  workspace.preview.value = preview('candidate-a', 'ready');
+  workspace.publishReason.value = 'first';
+  workspace.preview.value = preview('candidate-b', 'ready');
+  assert.equal(workspace.publishReason.value, '');
+  workspace.publishReason.value = 'second';
+  workspace.preview.value = preview('candidate-a', 'ready');
+  assert.equal(workspace.publishReason.value, 'first');
+  workspace.preview.value.gates = {window_open:true, trial_entry:'before.py'};
+  workspace.trialFeedback.value = {canSubmit:true};
+  const actionCount = actions.length;
+  let confirmations = 0;
+  props.confirm = async () => {
+    workspace.preview.value.gates.trial_entry = 'after-' + (++confirmations) + '.py';
+    return true;
+  };
+  await workspace.publish();
+  await workspace.trial('trial-request');
+  assert.equal(confirmations, 2);
+  assert.equal(actions.length, actionCount, 'a changed entry invalidates the publish confirmation');
+  assert.equal(workspace.trialReceipts.value.size, 0, 'a changed entry invalidates the trial confirmation');
+  console.log('Release drafts, dependency overrides, version rebuilding and stale confirmations passed.');
 } finally { await Promise.all([unlink(compiledPath), unlink(mockPath)]); }

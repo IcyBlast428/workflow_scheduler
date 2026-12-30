@@ -21,6 +21,13 @@ test('queue shows scheduler capacity, minute totals and missing measurements', a
   await page.getByLabel('密码',{exact:true}).fill('browser-test-password');
   await page.getByRole('button',{name:'登录',exact:true}).click();
   const panel = page.getByRole('region',{name:'自动计划容量'});
+  const toggle = page.getByRole('button',{name:'容量详情',exact:true});
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(panel).toBeHidden();
+  await expect(page.getByRole('alert').filter({hasText:'积压预警'})).toBeVisible();
+  await toggle.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(panel).toBeVisible();
   await expect(panel).toContainText('理论上限 60 次/分');
   await expect(panel).toContainText('1 个已结束的分钟');
   await panel.locator('summary').click();
@@ -36,6 +43,7 @@ test('queue shows scheduler capacity, minute totals and missing measurements', a
   Object.assign(report.limits, {interval_mode:'adaptive', adaptive_min_ms:250,
     max_active:10, interval_reason:'主机负载偏高'});
   await page.reload();
+  await toggle.click();
   await expect(panel).toContainText('自适应间隔 1000 ms');
   await expect(panel).toContainText('最短间隔 250 ms · 主机负载偏高');
   await expect(panel).not.toContainText('1 个已结束的分钟');

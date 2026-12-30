@@ -5,7 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import test_local_integration as shared
 from app.bootstrap import journal, operations
@@ -60,21 +60,25 @@ class MaintenanceResilienceTests(unittest.TestCase):
                 patch.object(operations.threading, 'Thread') as worker, \
                 patch.object(operations, '_lease', None, create=True), \
                 patch.object(journal, 'expire') as expire, patch('app.bootstrap.run_summary.backfill') as backfill:
-            operations.start_operations()
+            reconcile = Mock()
+            operations.start_operations(reconcile=reconcile)
             try:
                 expire.assert_not_called()
                 backfill.assert_not_called()
                 self.assertTrue(path.exists())
                 loop = worker.call_args.kwargs['target']
+                args = worker.call_args.kwargs['args']
                 with patch.object(operations, 'maintenance') as maintain, patch.object(operations, 'time') as clock:
                     clock.sleep.side_effect = StopIteration()
                     with self.assertRaises(StopIteration):
-                        loop()
+                        loop(*args)
                     maintain.assert_not_called()
+                    reconcile.assert_not_called()
                     operations.mark_ready()
                     with self.assertRaises(StopIteration):
-                        loop()
+                        loop(*args)
                     maintain.assert_called_once_with()
+                    reconcile.assert_called_once_with()
             finally:
                 if operations._lease:
                     operations._lease.close()

@@ -4,7 +4,7 @@ import json
 
 from app.bootstrap.database import GaussDB
 from app.bootstrap.task_loader import invalidate_task_cache
-from app.bootstrap.task_packages import PackageError
+from app.shared.errors import PackageError
 from app.bootstrap.task_source import SourceError, read_source
 
 MAX_LENGTH = 10000

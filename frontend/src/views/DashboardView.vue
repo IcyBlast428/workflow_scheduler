@@ -1,5 +1,5 @@
 <template>
-  <div class="dashboard-overview">
+  <div class="dashboard-overview" @focusin="layoutPinned = true" @pointerdown="layoutPinned = true">
     <LoadingStatus v-if="dashboard.loading && !dashboard.loaded" :active="dashboard.loading" label="正在读取总览…" />
     <div v-if="dashboard.error" class="error-state" role="alert">{{ dashboard.error }}</div>
     <template v-if="!dashboard.error || dashboard.loaded">
@@ -7,49 +7,57 @@
         :task-counts="legacy" :can-manage="canManage"
         @tasks="$emit('tasks', $event)" @logs="$emit('logs', $event)" @queue="$emit('queue')" />
 
-      <div class="dashboard-resources" role="region" :aria-label="resources ? '资源使用' : '执行趋势'">
-        <div class="surface-card dashboard-chart">
-          <header class="chart-head">
-            <h2 v-if="legacy">资源使用</h2>
-            <div v-else class="dashboard-tabs" role="group" aria-label="总览图表">
-              <button type="button" :aria-pressed="!resources" @click="chart = 'trend'">执行趋势</button>
-              <button ref="resourcesTab" type="button" :aria-pressed="resources" @click="chart = 'resources'">资源使用</button>
-            </div>
-            <span v-if="resources" class="resource-period">
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="8" cy="8" r="6.25" /><path d="M8 4.5V8l2.5 1.5" />
-              </svg>
-              最近 1 小时
-            </span>
-            <div v-else-if="insights?.trend?.length" class="dashboard-tabs range" role="group" aria-label="趋势范围">
-              <button v-for="value in [0, 7, 30]" :key="value" type="button"
-                :aria-pressed="value === days" @click="days = value">{{ value ? value + ' 天' : '24 小时' }}</button>
-            </div>
-          </header>
-          <ResourcePeakReview v-if="resources" :metrics="dashboard.cpu_timeline" :timeline="timeline" />
-          <ExecutionTrend v-if="insights?.trend?.length" v-show="!resources" :active="!resources"
-            :days="days" :hours="insights.trend" @logs="$emit('logs', $event)" />
-          <p v-else-if="!resources" class="chart-placeholder" role="status">
-            {{ dashboard.loaded ? '暂时无法读取执行趋势' : '正在读取执行趋势…' }}
-          </p>
+      <template v-for="panel in panels" :key="panel">
+        <div v-if="panel === 'chart'" class="dashboard-resources" role="region" :aria-label="resources ? '资源使用' : '执行趋势'">
+          <div class="surface-card dashboard-chart">
+            <header class="chart-head" :class="{ folded: hideTrend }">
+              <h2 v-if="legacy">资源使用</h2>
+              <div v-else class="dashboard-tabs" role="group" aria-label="总览图表">
+                <button type="button" :aria-pressed="!resources" @click="chart = 'trend'; folded = false">执行趋势</button>
+                <button :ref="el => resourcesTab = el" type="button" :aria-pressed="resources" @click="chart = 'resources'">资源使用</button>
+              </div>
+              <span v-if="resources" class="resource-period">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6.25" /><path d="M8 4.5V8l2.5 1.5" />
+                </svg>
+                最近 1 小时
+              </span>
+              <button v-else-if="insights?.trend?.length" type="button" class="btn subtle fold-chart"
+                :aria-expanded="!hideTrend" aria-controls="dashboard-trend" @click="folded = !folded">
+                {{ hideTrend ? '展开趋势' : '收起趋势' }}<ActionIcon :name="hideTrend ? 'down' : 'up'" />
+              </button>
+              <div v-if="!resources && !hideTrend && insights?.trend?.length" class="dashboard-tabs range" role="group" aria-label="趋势范围">
+                <button v-for="value in [0, 7, 30]" :key="value" type="button"
+                  :aria-pressed="value === days" @click="days = value">{{ value ? value + ' 天' : '24 小时' }}</button>
+              </div>
+            </header>
+            <ResourcePeakReview v-if="resources" :metrics="dashboard.cpu_timeline" :timeline="timeline" />
+            <ExecutionTrend v-if="insights?.trend?.length" id="dashboard-trend" v-show="!resources && !hideTrend"
+              :active="!resources && !hideTrend"
+              :days="days" :hours="insights.trend" @logs="$emit('logs', $event)" />
+            <p v-else-if="!resources" class="chart-placeholder" role="status">
+              {{ dashboard.loaded ? '暂时无法读取执行趋势' : '正在读取执行趋势…' }}
+            </p>
+          </div>
+          <ResourceRuns v-if="reviewing" :timeline="timeline" @clear="clearSelection"
+            @execution="(runId, history) => $emit('execution', runId, history)" />
         </div>
-        <ResourceRuns v-if="reviewing" :timeline="timeline" @clear="clearSelection"
-          @execution="(runId, history) => $emit('execution', runId, history)" />
-      </div>
 
-      <DashboardInsights v-if="insights" v-show="!reviewing" :insights="insights" :summary="dashboard.summary"
-        :has-distribution="hasDistribution" :can-manage="canManage && !dashboard.error"
-        :pending-actions="pendingActions" @rerun="$emit('rerun', $event)"
-        @record="$emit('record', $event)" @detail="$emit('detail', $event)"
-        @tasks="$emit('tasks', $event)" @logs="$emit('logs', $event)" />
-      <ScheduleDistribution v-else-if="hasDistribution" class="surface-card" :summary="dashboard.summary"
-        @tasks="$emit('tasks', $event)" />
+        <DashboardInsights v-else-if="insights" v-show="!reviewing" :insights="insights" :summary="dashboard.summary"
+          :has-distribution="hasDistribution" :can-manage="canManage && !dashboard.error"
+          :pending-actions="pendingActions" @rerun="$emit('rerun', $event)"
+          @record="$emit('record', $event)" @detail="$emit('detail', $event)"
+          @tasks="$emit('tasks', $event)" @logs="$emit('logs', $event)" />
+        <ScheduleDistribution v-else-if="hasDistribution" class="surface-card" :summary="dashboard.summary"
+          @tasks="$emit('tasks', $event)" />
+      </template>
     </template>
   </div>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
+import ActionIcon from '../components/ActionIcon.vue';
 import DashboardSummary from '../components/DashboardSummary.vue';
 import DashboardInsights from '../components/DashboardInsights.vue';
 import ExecutionTrend from '../components/ExecutionTrend.vue';
@@ -69,8 +77,25 @@ const days = ref(0);
 const chart = ref('trend');
 const resourcesTab = ref(null);
 const insights = computed(() => props.dashboard.insights);
+// Keep DOM and keyboard order together. A new incident can take priority until
+// the user starts inspecting the dashboard, including a cached previous visit.
+const panels = ref(['chart', 'tasks']);
+const folded = ref(false);
+const layoutPinned = ref(false);
+const hasIssues = computed(() => {
+  const { failed_jobs, invalid } = props.dashboard.summary;
+  return Boolean(insights.value && (failed_jobs || invalid || insights.value.failures?.length));
+});
+watch(hasIssues, priority => {
+  if (layoutPinned.value) return;
+  panels.value = priority ? ['tasks', 'chart'] : ['chart', 'tasks'];
+  // A count can survive a failed preview read. Keep the usable chart open then.
+  const hasPreview = Boolean(insights.value?.failures?.length || props.dashboard.summary.invalid);
+  folded.value = priority && hasPreview && window.matchMedia('(max-width: 760px)').matches;
+}, { immediate: true });
 const legacy = computed(() => props.dashboard.loaded && !insights.value);
 const resources = computed(() => legacy.value || chart.value === 'resources');
+const hideTrend = computed(() => !resources.value && folded.value && !!insights.value?.trend?.length);
 const timeline = useResourceTimeline(computed(() => props.dashboard.cpu_timeline));
 const reviewing = computed(() => resources.value && Boolean(timeline.selected));
 
@@ -111,6 +136,8 @@ html[data-theme='light'] .dashboard-overview {
 }
 .dashboard-chart { min-width: 0; }
 .chart-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 16px; }
+.chart-head.folded { margin-bottom: 0; }
+.fold-chart { margin-left: auto; align-self: flex-start; }
 h2 { font-size: 17px; margin: 0; }
 .dashboard-overview :deep(.dashboard-tabs) { display: flex; flex-wrap: wrap; gap: 4px clamp(18px, 2vw, 36px); }
 .dashboard-overview :deep(.dashboard-tabs button) {

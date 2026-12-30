@@ -63,7 +63,8 @@ def package_error(exc):
 def index():
     pid = request.args.get('pid')
     try:
-        return success_msg(packages.overview(pid))
+        before = request.args.get('before')
+        return success_msg(packages.overview(pid, before=before) if before else packages.overview(pid))
     except packages.PackageError as exc:
         if exc.status == 404:
             return success_msg({'task': None, 'versions': []})
@@ -203,7 +204,8 @@ def action():
         if action == 'rebuild':
             result = packages.rebuild(pid, version, revision, actor)
         elif action in ('publish', 'rollback'):
-            result = packages.publish(pid, version, revision, actor, rollback=action == 'rollback', reason=body.get('reason', ''))
+            result = packages.publish(pid, version, revision, actor, rollback=action == 'rollback',
+                                      reason=body.get('reason', ''), expected_entry=body.get('expected_entry'))
         else:
             result = packages.recycle(pid, revision, actor, restore=action == 'restore')
     else:

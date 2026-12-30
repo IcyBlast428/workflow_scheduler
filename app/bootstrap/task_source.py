@@ -10,6 +10,7 @@ import stat
 import tokenize
 
 from app.bootstrap.global_vars import TASK_DIR
+from app.shared.errors import SourceError
 
 MAX_BYTES = 1024 * 1024
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
@@ -19,12 +20,6 @@ MAX_ENTRIES = 20000
 MAX_DEPTH = 32
 IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
                '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp'}
-
-
-class SourceError(ValueError):
-    def __init__(self, message, status=400):
-        super().__init__(message)
-        self.status = status
 
 
 def _parts(filename, directory=False):

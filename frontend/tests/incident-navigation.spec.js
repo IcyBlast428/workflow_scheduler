@@ -173,7 +173,7 @@ test('overview attention links select a specific queue or notification status', 
   await page.route('**/api/taskinfo/attention', route => route.fulfill({ json: { code: 20000, data: {
     scheduler: { healthy: true }, issues: [
       { key:'alerts-unknown', title:'通知需要核对' },
-      { key:'queue-expired', title:'计划未能启动' },
+      { key:'queue-expired', title:'计划未能启动', window_end:'2026-12-29 10:01:13.103947' },
     ],
   } } }));
   await page.goto('/#dashboard');
@@ -187,8 +187,46 @@ test('overview attention links select a specific queue or notification status', 
   await page.getByRole('button', { name:'查看未接收' }).click();
   await expect(page.getByLabel('请求状态', { exact:true })).toHaveValue('rejected');
   await expect.poll(() => calls.queues.at(-1)?.status).toBe('rejected');
+  expect(calls.queues.at(-1).window_end).toBe('2026-12-29 10:01:13.103947');
+  await expect(page.locator('.queue-context')).toContainText('2026-12-28 10:01:13 至 2026-12-29 10:01:13');
   expect(calls.writes).toEqual([]);
   expect(calls.faults).toEqual([]);
+});
+
+test('an acknowledgement stays with the observed requests and cannot close an active incident', async ({page}) => {
+  await workspace(page);
+  const writes = [];
+  const issue = { key:'queue-unknown', active:true, title:'执行请求需要核对', resolution_key:'event-first' };
+  await page.route('**/api/taskinfo/attention', route => route.fulfill({ json: { code:20000,
+    data:{ scheduler:{healthy:true}, issues:[issue] } } }));
+  await page.route('**/api/admin/operational/issue', route => {
+    const body = route.request().postDataJSON();
+    writes.push(body);
+    issue.resolution = {note:body.note, actor:'admin'};
+    return route.fulfill({ json:{code:20000, data:issue.resolution} });
+  });
+  await page.goto('/#dashboard');
+  const trigger = page.getByRole('button', {name:'待处理 1 项', exact:true});
+  await trigger.click();
+  const drawer = page.getByRole('dialog', {name:'需要处理'});
+  await drawer.getByText('记录处理结果').click();
+  await drawer.getByLabel('异常处理说明').fill('仅核对第一批');
+  await drawer.getByText('保存处理结果').click();
+  await expect(drawer).toContainText('已记录，仍待核对');
+  expect(writes).toEqual([{key:'event-first', note:'仅核对第一批'}]);
+  issue.resolution_key = 'event-second';
+  issue.resolution = {};
+  const refresh = drawer.getByRole('button', {name:'刷新', exact:true});
+  await refresh.click();
+  await expect(drawer).not.toContainText('仅核对第一批');
+  await drawer.getByText('记录处理结果').click();
+  await drawer.getByLabel('异常处理说明').fill('未提交的第二批说明');
+  issue.resolution_key = 'event-third';
+  await refresh.click();
+  await expect(drawer.getByLabel('异常处理说明')).toBeHidden();
+  await drawer.getByRole('button', {name:'关闭', exact:true}).click();
+  await expect(trigger).toBeVisible();
+  expect(writes).toHaveLength(1);
 });
 
 test('viewer links cannot load administrator events, alerts or dispatch', async ({page}) => {

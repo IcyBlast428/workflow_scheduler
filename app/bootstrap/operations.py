@@ -10,10 +10,9 @@ import re
 import threading
 import time
 import uuid
-import signal
 import shutil
-from app.bootstrap import journal, recovery_files
-from app.bootstrap.execution_state import is_failure
+from app.bootstrap import execution_recovery, journal, recovery_files
+from app.bootstrap import completion_stats
 
 from app.bootstrap.database import GaussDB
 from app.bootstrap.global_vars import DATA_DIR
@@ -21,6 +20,9 @@ from app.bootstrap.global_vars import DATA_DIR
 logger = logging.getLogger(__name__)
 TERMINAL = {'success', 'failed', 'timed_out', 'cancelled', 'interrupted', 'skipped', 'missed'}
 _locks = journal._locks
+# The scheduler is the sole history writer. Serialize a task's completion and
+# recovery before borrowing a connection, including tasks without a stats row.
+_completion_locks = tuple(threading.Lock() for _ in range(256))
 _heartbeats = {}
 _heartbeat_lock = threading.Lock()
 _directory = Path(DATA_DIR) / 'executions'
@@ -44,6 +46,14 @@ def touch_run(run_id):
 def forget_run_heartbeat(run_id):
     with _heartbeat_lock:
         _heartbeats.pop(run_id, None)
+
+
+def clear_finished_heartbeat(run_id):
+    """Live telemetry is best effort and must never invalidate a terminal record."""
+    try:
+        forget_run_heartbeat(run_id)
+    except Exception:
+        logger.exception('heartbeat cleanup failed: %s', run_id)
 
 
 def _with_heartbeat(record):
@@ -97,12 +107,12 @@ def update_run(run_id, persist=True, *, active_record=None, **changes):
                 raise ValueError('Invalid active execution checkpoint')
             record = dict(active_record)
         record.update(changes, heartbeat=now())
-        if record['status'] in TERMINAL:
-            forget_run_heartbeat(run_id)
         if persist:
             _persist_record(record)
         else:
             journal.write(_directory, record, TERMINAL)
+        if record['status'] in TERMINAL:
+            clear_finished_heartbeat(run_id)
         return record
 
 
@@ -240,22 +250,15 @@ def save_history(record, *, failure_tail=None):
         # 数据库摘要与告警输入分开：缩小历史占用不应同步削减告警排障内容。
         excerpt = history_excerpt(record, output)
         stored_end = None
-        with GaussDB() as db:
+        with _completion_locks[hash(record['pid']) % len(_completion_locks)], GaussDB() as db:
             db.begin_transaction()
             try:
-                if not db.execute_query_sql('SELECT 1 FROM wfs_run_history WHERE id=?', params=(record['run_id'],)):
+                if not completion_stats.already_saved(db, record['run_id']):
                     db.execute_sql('INSERT INTO wfs_run_history(id,pid,taskname,dirname,group_name,folder_name,state,tasklog,start_time,end_time) VALUES(?,?,?,?,?,?,?,?,?,?)',
                                    params=(record['run_id'], record['pid'], record['task_name'], record.get('dir_name',''), record.get('group_name',''), record.get('folder_name',''), record.get('state',1), excerpt, record.get('start_time') or record['created_at'], record['end_time']))
-                    if record.get('state') == 0:
-                        db.execute_sql('UPDATE wfs_job_stats SET last_status=0, last_sms_alarm=NULL, failed_times=0 WHERE pid=?', params=(record['pid'],))
-                    elif not is_failure(record.get('state')):
-                        db.execute_sql('UPDATE wfs_job_stats SET last_status=? WHERE pid=?', params=(record.get('state'), record['pid']))
-                    else:
-                        db.execute_sql('UPDATE wfs_job_stats SET last_status=?, failed_times=failed_times+1 WHERE pid=?', params=(record.get('state',1), record['pid']))
                     from app.bootstrap.run_summary import summarize_row
                     stored_end = summarize_row(db, record['run_id'], record['pid'], record.get('state'))
-                    from app.bootstrap.notifications import enqueue_result
-                    enqueue_result(db, record, output)
+                    completion_stats.apply_result(db, record, stored_end, output)
                 db.set_commit()
             except Exception:
                 db.set_rollback()
@@ -320,60 +323,37 @@ def service_state():
 def _recover_record(record):
     if record['status'] in TERMINAL:
         return
-    if record.get('systemd_unit'):
-        from app.bootstrap.task_isolation import stop, unit_name
-        if record['systemd_unit'] == unit_name(record['run_id']):
-            stop(record['systemd_unit'])
-    process_id = record.get('process_id')
-    if process_id and os.name != 'nt':
-        proc = Path(f'/proc/{process_id}')
-        try:
-            # PID 可能已被系统重用，启动标识和 worker 命令同时匹配才清理进程组。
-            if proc.exists() and record.get('process_identity') == proc.joinpath('stat').read_text().split()[21] and b'worker.py' in proc.joinpath('cmdline').read_bytes():
-                os.killpg(process_id, signal.SIGKILL)
-        except (ProcessLookupError, OSError):
-            logger.warning('orphan process cleanup unavailable: %s', process_id)
+    execution_recovery.stop_orphan(record)
     result = update_run(record['run_id'], status='interrupted', state=-1, exit_cause='scheduler_restart',
                         end_time=now(), reason='调度服务重启，执行未正常完成；请确认业务数据后再补跑。')
     save_history(result)
 
 
-def _reconcile_configuration():
-    from app.bootstrap.core import _configuration_lock, aps_start
-    # Serialize the check and refresh with recycle/restore. A recycled task's
-    # disabled configuration remains in the database for a future restore.
-    with _configuration_lock:
-        with GaussDB() as db:
-            pending = db.execute_query_sql(
-                'SELECT c.pid, t.payload FROM wfs_task_config c '
-                'LEFT JOIN wfs_config_application a ON c.pid=a.pid '
-                'LEFT JOIN wfs_package_tasks t ON c.pid=t.pid '
-                'WHERE a.pid IS NULL OR c.version<>a.version OR a.status<>?',
-                params=('applied',),
-            )
-        for pid, task_payload in pending:
-            try:
-                if task_payload and json.loads(task_payload).get('deleted_at'):
-                    continue
-                aps_start(task_pid=pid, action='refresh')
-            except Exception:
-                logger.exception('configuration reconciliation failed: %s', pid)
-
-
 def _recover_active():
-    """Before accepting new work, reconcile both indexes and every local recovery file."""
     with GaussDB() as db:
         rows = db.execute_query_sql("SELECT run_id FROM wfs_executions WHERE status IN ('running','queued')")
-    from app.bootstrap.global_vars import runnings
-    for record in journal.cleanup_pending(_directory):
-        if record.get('cleanup_pending'):
-            runnings.block_cleanup(record['pid'], record['run_id'])
-    run_ids = dict.fromkeys(run_id for (run_id,) in rows)
-    active = journal.active(_directory, spool_limit=None, strict=True)
-    run_ids.update(dict.fromkeys(record['run_id'] for record in active))
-    for run_id in run_ids:
-        with journal.run_lock(run_id):
-            _recover_record(read_run(run_id))
+    execution_recovery.recover_active(_directory, (run_id for run_id, in rows),
+                                      read_run=read_run, recover_record=_recover_record)
+
+
+def _repair_record(run_id):
+    """Under the run lock, persist the latest checkpoint before completing its history."""
+    record = read_run(run_id)
+    if record.get('cleanup_pending'):
+        from app.bootstrap import process_guard
+        from app.bootstrap.running_state import runnings
+        if process_guard.stopped(record):
+            record = update_run(run_id, cleanup_pending=False, cleanup_confirmed_at=now(),
+                                reason=record['reason'].removesuffix(' 进程清理尚未确认，该任务暂缓再次启动。'))
+            runnings.confirm_cleanup(run_id)
+    if not record.get('db_synced') and not _persist_record(record):
+        return False
+    completed = complete_run(record)
+    if (record.get('cleanup_pending') or not completed
+            or (record['status'] in TERMINAL and not read_run(run_id).get('history_saved'))):
+        # A persisted checkpoint counts as processed even if history or cleanup must wait.
+        journal.defer(_directory, run_id)
+    return True
 
 
 def _prune_config_versions(db, keep, batch):
@@ -399,37 +379,8 @@ def maintenance(recover=False):
         return
 
     deadline = began + max(1, int(os.environ.get('WFS_MAINTENANCE_SECONDS', '10')))
-    processed = 0
-    # Files have already had their own bounded pass above. Never restage a
-    # failed file from an older SQL row or retry it twice in this pass.
-    for record in journal.pending(_directory, batch, include_spooled=False):
-        if time.monotonic() >= deadline:
-            break
-        try:
-            with journal.run_lock(record['run_id']):
-                if run_path(record['run_id']).exists():
-                    journal.defer(_directory, record['run_id'], seconds=300)
-                    continue
-                record = read_run(record['run_id'])
-                if record.get('cleanup_pending'):
-                    from app.bootstrap import process_guard
-                    from app.bootstrap.global_vars import runnings
-                    if process_guard.stopped(record):
-                        record = update_run(record['run_id'], cleanup_pending=False, cleanup_confirmed_at=now(),
-                                            reason=record['reason'].removesuffix(' 进程清理尚未确认，该任务暂缓再次启动。'))
-                        runnings.confirm_cleanup(record['run_id'])
-                if not record.get('db_synced') and not _persist_record(record):
-                    journal.defer(_directory, record['run_id'])
-                    continue
-                completed = complete_run(record)
-                if (record.get('cleanup_pending') or not completed
-                        or (record['status'] in TERMINAL and not read_run(record['run_id']).get('history_saved'))):
-                    # Keep unconfirmed processes blocked, but rotate them behind fresh completions.
-                    journal.defer(_directory, record['run_id'])
-            processed += 1
-        except Exception:
-            journal.defer(_directory, record['run_id'])
-            logger.exception('journal maintenance failed: %s', record['run_id'])
+    processed = execution_recovery.replay_pending(_directory, batch, deadline,
+                                                   run_path=run_path, repair=_repair_record)
     days = max(60, int(os.environ.get('WFS_LOG_RETENTION_DAYS', '90')))
     expired = journal.expire(_directory, (business_now()-dt.timedelta(days=days)).isoformat(' '),
                              batch, deadline=deadline)
@@ -459,8 +410,6 @@ def maintenance(recover=False):
         receipt_retention.run(storage_policy.load()['receipt_days'])
     except Exception:
         logger.exception('Accepted receipt retention failed')
-    if _service_state['ready']:
-        _reconcile_configuration()
 
 
 def _scheduler_lease():
@@ -483,7 +432,28 @@ def _scheduler_lease():
     return stream
 
 
-def start_operations():
+def _maintenance_loop(reconcile):
+    from app.bootstrap.scheduler_health import monitor
+    monitor.watch('maintenance')
+    # Initial registration and statistics must finish before any routine maintenance.
+    while not _service_state.get('ready'):
+        time.sleep(1)
+    while True:
+        _service_state['heartbeat'] = now()
+        try:
+            maintenance()
+            if reconcile is not None and _service_state['ready']:
+                reconcile()
+        except Exception:
+            monitor.pulse('maintenance', success=False)
+            logger.exception('operations maintenance unavailable')
+        else:
+            monitor.pulse('maintenance')
+        _service_state['heartbeat'] = now()
+        time.sleep(60)
+
+
+def start_operations(*, reconcile=None):
     """调度器独占恢复工作，启动恢复失败时不得转入正常接收任务。"""
     global _started, _lease
     with _start_lock:
@@ -500,24 +470,7 @@ def start_operations():
             raise
         _lease = lease
         _started = True
-    def loop():
-        from app.bootstrap.scheduler_health import monitor
-        monitor.watch('maintenance')
-        # aps_start marks readiness only after registering the initial schedules.
-        while not _service_state.get('ready'):
-            time.sleep(1)
-        while True:
-            _service_state['heartbeat'] = now()
-            try:
-                maintenance()
-            except Exception:
-                monitor.pulse('maintenance', success=False)
-                logger.exception('operations maintenance unavailable')
-            else:
-                monitor.pulse('maintenance')
-            _service_state['heartbeat'] = now()
-            time.sleep(60)
-    threading.Thread(target=loop, name='wfs-journal', daemon=True).start()
+    threading.Thread(target=_maintenance_loop, args=(reconcile,), name='wfs-journal', daemon=True).start()
     from app.bootstrap.notifications import start_notifications
     start_notifications()
     from app.bootstrap.execution_requests import start as start_requests

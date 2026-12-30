@@ -10,7 +10,7 @@ import unittest
 
 import test_local_integration
 from app.bootstrap import (admission, core, dispatch_control as control, execution_requests as queue,
-                           global_vars, operational_policy as policy, operations, queue_monitor, schedule_spool)
+                           running_state, operational_policy as policy, operations, queue_monitor, schedule_spool)
 from app.bootstrap.database import GaussDB
 from app.bootstrap.timebase import business_now
 
@@ -67,7 +67,7 @@ class QueueProtectionTests(unittest.TestCase):
     def test_long_cap_leaves_short_jobs_and_existing_reservations_alone(self):
         self.configure(max_active=4,max_long_active=2)
         self.task('heavy',long_task=True,queue_priority=1)
-        state=global_vars.RunningState()
+        state=running_state.RunningState()
         first=state.claim('active',2,long_task=True)
         second=state.claim('active',2,long_task=True)
         self.configure(max_long_active=1)
@@ -75,7 +75,7 @@ class QueueProtectionTests(unittest.TestCase):
         self.assertEqual(state.long_count(),2)
         queue.enqueue('heavy','manual',{},'admin')
         queue.enqueue('fast','manual',{},'admin')
-        with patch.object(global_vars,'runnings',state),patch.object(core,'call_task_once',return_value='run') as start:
+        with patch.object(running_state,'runnings',state),patch.object(core,'call_task_once',return_value='run') as start:
             queue.dispatch()
             self.assertEqual([c.args[0] for c in start.call_args_list],['fast'])
             waiting=queue.queue_status(status='pending')

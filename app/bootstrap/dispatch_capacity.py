@@ -1,6 +1,8 @@
 """Minute counters for automatic scheduling. No task identifiers leave the process."""
 import math
 
+from app.shared.statistics import summarize
+
 MINUTES = 15
 # The fastest supported start interval is 100 ms (600 starts per minute).
 DELAY_LIMIT = 640
@@ -38,7 +40,6 @@ def aggregate(payloads, now):
     A heartbeat distinguishes an observed idle minute from an unobserved one.
     Older workers may publish runtime metrics without the optional capacity key.
     """
-    from app.bootstrap.runtime_metrics import summarize
     end = int(now // 60)
     rows = {m: dict(minute=m, observed=False, planned=0, started=0, expired=0, delays=[])
             for m in range(end - MINUTES + 1, end + 1)}
