@@ -225,6 +225,9 @@ test('favorites persist and batch controls preview effects before applying', asy
   await page.keyboard.press('Escape');
   for (const width of [1400, 761, 760, 601, 600, 390]) {
     await page.setViewportSize({width,height:900});
+    // CSS can switch before Vue receives the media-query change. Measure the completed
+    // layout so this assertion detects movement caused by selection alone.
+    await expect(page.locator('details.list-settings')).toHaveJSProperty('open', width > 600);
     const position = () => row.evaluate(el => el.getBoundingClientRect().top + window.scrollY);
     const before = await position();
     await row.getByRole('checkbox',{name:'选择任务 acceptance__slow'}).check();

@@ -29,7 +29,11 @@ test('recent results group columns horizontally, preserve selection and buffer h
  await page.getByRole('button',{name:'执行记录',exact:true}).click();
  const logs = page.locator('.execution-records-pane');
  const taskId = logs.getByLabel('任务编号', { exact: true });
- if (!await taskId.isVisible()) await logs.getByText('更多筛选', { exact: true }).click();
+ // The logs pane is kept mounted while its tab is hidden. The retained task filter
+ // already expands the advanced fields when navigation completes.
+ await expect(logs).toBeVisible();
+ await expect(taskId).toBeVisible();
+ await expect(taskId).toHaveValue('task-0');
  await taskId.fill('');
  await logs.getByRole('button', { name: '搜索', exact: true }).click();
  await expect(page).toHaveURL(/scope=all/);
